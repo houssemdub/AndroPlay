@@ -62,6 +62,220 @@ impl fmt::Display for GpuBackend {
     }
 }
 
+/// Host GPU power preference for adapter selection and driver scheduling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum GpuPowerMode {
+    /// Prefer maximum GPU clocks and discrete adapter selection.
+    #[default]
+    HighPerformance,
+    /// Balance power consumption and frame-rate stability.
+    Balanced,
+    /// Prefer integrated graphics / low-power operation.
+    PowerSaver,
+}
+
+impl fmt::Display for GpuPowerMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::HighPerformance => write!(f, "High Performance"),
+            Self::Balanced => write!(f, "Balanced"),
+            Self::PowerSaver => write!(f, "Power Saver"),
+        }
+    }
+}
+
+/// ANGLE translation backend for OpenGL ES rendering on Windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum AngleBackend {
+    /// Automatically choose the best ANGLE backend.
+    #[default]
+    Auto,
+    /// Direct3D 11 ANGLE backend.
+    D3d11,
+    /// Legacy Direct3D 9 ANGLE backend.
+    D3d9,
+    /// Vulkan ANGLE backend.
+    Vulkan,
+    /// CPU SwiftShader software fallback.
+    SwiftShader,
+}
+
+impl fmt::Display for AngleBackend {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Auto => write!(f, "Auto"),
+            Self::D3d11 => write!(f, "Direct3D 11"),
+            Self::D3d9 => write!(f, "Direct3D 9"),
+            Self::Vulkan => write!(f, "Vulkan"),
+            Self::SwiftShader => write!(f, "SwiftShader (CPU)"),
+        }
+    }
+}
+
+/// ASTC texture decoding mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum AstcMode {
+    /// Decode ASTC textures on the host GPU when supported.
+    #[default]
+    GpuHardware,
+    /// Decode ASTC textures on the CPU.
+    Cpu,
+    /// Disable ASTC decoding.
+    Off,
+}
+
+impl fmt::Display for AstcMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::GpuHardware => write!(f, "GPU Hardware"),
+            Self::Cpu => write!(f, "CPU"),
+            Self::Off => write!(f, "Off"),
+        }
+    }
+}
+
+/// Preferred guest-to-host texture compression format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum TextureCompressionMode {
+    /// Automatically negotiate supported compression formats.
+    #[default]
+    Auto,
+    /// Adaptive Scalable Texture Compression (ASTC).
+    Astc,
+    /// Block Compression 7 (BPTC / BC7).
+    Bptc,
+    /// Ericsson Texture Compression 2 (ETC2).
+    Etc2,
+}
+
+impl fmt::Display for TextureCompressionMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Auto => write!(f, "Auto"),
+            Self::Astc => write!(f, "ASTC"),
+            Self::Bptc => write!(f, "BPTC (BC7)"),
+            Self::Etc2 => write!(f, "ETC2"),
+        }
+    }
+}
+
+/// Target OpenGL ES feature level exposed to the Android guest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum GlEsVersion {
+    /// Automatically expose the highest supported OpenGL ES version.
+    #[default]
+    Auto,
+    /// OpenGL ES 3.0.
+    Es30,
+    /// OpenGL ES 3.1.
+    Es31,
+    /// OpenGL ES 3.2.
+    Es32,
+}
+
+impl fmt::Display for GlEsVersion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Auto => write!(f, "Auto"),
+            Self::Es30 => write!(f, "OpenGL ES 3.0"),
+            Self::Es31 => write!(f, "OpenGL ES 3.1"),
+            Self::Es32 => write!(f, "OpenGL ES 3.2"),
+        }
+    }
+}
+
+/// High-level graphics preset profiles that configure GPU, FPS cap, and advanced graphics options.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum GraphicsPresetKind {
+    /// Minimize input-to-photon latency with 240 FPS cap and no VSync.
+    EsportsLowLatency,
+    /// Maximize visual quality with 1.5x render scale, 4x MSAA, and 16x AF.
+    MaxFidelity,
+    /// Balanced 120 FPS preset with 1.0x render scale and light anti-aliasing.
+    #[default]
+    Balanced120Fps,
+    /// Low-overhead 30 FPS preset optimized for running many concurrent instances.
+    MultiInstanceLite,
+}
+
+impl fmt::Display for GraphicsPresetKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EsportsLowLatency => write!(f, "Esports Low Latency"),
+            Self::MaxFidelity => write!(f, "Max Fidelity"),
+            Self::Balanced120Fps => write!(f, "Balanced 120 FPS"),
+            Self::MultiInstanceLite => write!(f, "Multi-Instance Lite"),
+        }
+    }
+}
+
+/// Advanced GPU, rendering, presentation, and spoofing options for an instance.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AdvancedGraphicsConfig {
+    /// Optional explicit DXGI GPU adapter index (`None` lets the runtime pick automatically).
+    pub gpu_adapter_index: Option<u32>,
+    /// Host GPU power preference.
+    pub gpu_power_mode: GpuPowerMode,
+    /// ANGLE translation backend when using D3D/ANGLE paths.
+    pub angle_backend: AngleBackend,
+    /// Enable Vulkan API passthrough / translation.
+    pub vulkan_enabled: bool,
+    /// OpenGL ES version exposed to guest applications.
+    pub gl_es_version: GlEsVersion,
+    /// Internal rendering resolution scale factor (clamped to `0.5..=2.0`).
+    pub render_scale: f32,
+    /// Multisample anti-aliasing sample count (`0`, `2`, `4`, or `8`).
+    pub msaa_samples: u8,
+    /// Anisotropic texture filtering level (`1`, `2`, `4`, `8`, or `16`).
+    pub anisotropic_filtering: u8,
+    /// ASTC texture decoding strategy.
+    pub astc_decoding: AstcMode,
+    /// Preferred texture compression mode.
+    pub texture_compression: TextureCompressionMode,
+    /// Enable vertical synchronization in the graphics pipeline.
+    pub vsync: bool,
+    /// Enable triple buffering for smoother frame pacing when VSync is active.
+    pub triple_buffering: bool,
+    /// Enable low-latency swapchain presentation (e.g., DXGI waitable swapchain).
+    pub low_latency_present: bool,
+    /// Persist compiled host shaders on disk across launches.
+    pub shader_cache: bool,
+    /// Maximum on-disk GPU shader/pipeline cache size in megabytes.
+    pub gpu_cache_size_mb: u32,
+    /// Enable hardware-accelerated video decoding.
+    pub hw_video_decode: bool,
+    /// Optional override for the reported OpenGL/Vulkan GPU renderer string.
+    pub spoof_gpu_renderer: Option<String>,
+    /// Optional override for the reported GPU vendor string.
+    pub spoof_gpu_vendor: Option<String>,
+}
+
+impl Default for AdvancedGraphicsConfig {
+    fn default() -> Self {
+        Self {
+            gpu_adapter_index: None,
+            gpu_power_mode: GpuPowerMode::HighPerformance,
+            angle_backend: AngleBackend::Auto,
+            vulkan_enabled: true,
+            gl_es_version: GlEsVersion::Auto,
+            render_scale: 1.0,
+            msaa_samples: 0,
+            anisotropic_filtering: 4,
+            astc_decoding: AstcMode::GpuHardware,
+            texture_compression: TextureCompressionMode::Auto,
+            vsync: false,
+            triple_buffering: false,
+            low_latency_present: true,
+            shader_cache: true,
+            gpu_cache_size_mb: 512,
+            hw_video_decode: true,
+            spoof_gpu_renderer: None,
+            spoof_gpu_vendor: None,
+        }
+    }
+}
+
 /// Screen orientation for an Android instance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum Orientation {
@@ -215,7 +429,7 @@ impl Default for DeviceProfile {
 }
 
 /// Complete configuration for a single Android emulator instance.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InstanceConfig {
     /// Unique stable identifier for the instance.
     pub id: Uuid,
@@ -247,6 +461,9 @@ pub struct InstanceConfig {
     pub vsync: bool,
     /// Host/guest GPU acceleration backend.
     pub gpu: GpuBackend,
+    /// Advanced graphics, rendering, presentation, and spoofing options.
+    #[serde(default)]
+    pub graphics: AdvancedGraphicsConfig,
     /// Enable ARM-to-x86 binary translation (e.g., Houdini/ndk_translation).
     pub arm_translation: bool,
     /// Enable root access inside the guest.
@@ -292,6 +509,7 @@ impl InstanceConfig {
             fps_cap: FpsCap::Fps165,
             vsync: false,
             gpu: GpuBackend::VulkanHost,
+            graphics: AdvancedGraphicsConfig::default(),
             arm_translation: true,
             root_enabled: false,
             play_store: true,
@@ -317,6 +535,119 @@ impl InstanceConfig {
         cloned.device_profile.android_id = DeviceProfile::generate_android_id();
         cloned
     }
+}
+
+/// Applies a high-level [`GraphicsPresetKind`] to an [`InstanceConfig`],
+/// coherently updating `gpu`, `fps_cap`, `vsync`, and `graphics` while
+/// preserving user-selected adapter index and GPU spoof overrides.
+pub fn apply_graphics_preset(instance: &mut InstanceConfig, preset: GraphicsPresetKind) {
+    let adapter_index = instance.graphics.gpu_adapter_index;
+    let spoof_renderer = instance.graphics.spoof_gpu_renderer.clone();
+    let spoof_vendor = instance.graphics.spoof_gpu_vendor.clone();
+
+    match preset {
+        GraphicsPresetKind::EsportsLowLatency => {
+            instance.gpu = GpuBackend::VulkanHost;
+            instance.fps_cap = FpsCap::Fps240;
+            instance.vsync = false;
+            instance.graphics = AdvancedGraphicsConfig {
+                gpu_adapter_index: adapter_index,
+                gpu_power_mode: GpuPowerMode::HighPerformance,
+                angle_backend: AngleBackend::D3d11,
+                vulkan_enabled: true,
+                gl_es_version: GlEsVersion::Es32,
+                render_scale: 1.0,
+                msaa_samples: 0,
+                anisotropic_filtering: 2,
+                astc_decoding: AstcMode::GpuHardware,
+                texture_compression: TextureCompressionMode::Auto,
+                vsync: false,
+                triple_buffering: false,
+                low_latency_present: true,
+                shader_cache: true,
+                gpu_cache_size_mb: 512,
+                hw_video_decode: true,
+                spoof_gpu_renderer: spoof_renderer,
+                spoof_gpu_vendor: spoof_vendor,
+            };
+        }
+        GraphicsPresetKind::MaxFidelity => {
+            instance.gpu = GpuBackend::VulkanHost;
+            instance.fps_cap = FpsCap::Fps120;
+            instance.vsync = false;
+            instance.graphics = AdvancedGraphicsConfig {
+                gpu_adapter_index: adapter_index,
+                gpu_power_mode: GpuPowerMode::HighPerformance,
+                angle_backend: AngleBackend::Vulkan,
+                vulkan_enabled: true,
+                gl_es_version: GlEsVersion::Es32,
+                render_scale: 1.5,
+                msaa_samples: 4,
+                anisotropic_filtering: 16,
+                astc_decoding: AstcMode::GpuHardware,
+                texture_compression: TextureCompressionMode::Astc,
+                vsync: false,
+                triple_buffering: true,
+                low_latency_present: false,
+                shader_cache: true,
+                gpu_cache_size_mb: 1024,
+                hw_video_decode: true,
+                spoof_gpu_renderer: spoof_renderer,
+                spoof_gpu_vendor: spoof_vendor,
+            };
+        }
+        GraphicsPresetKind::Balanced120Fps => {
+            instance.gpu = GpuBackend::Auto;
+            instance.fps_cap = FpsCap::Fps120;
+            instance.vsync = false;
+            instance.graphics = AdvancedGraphicsConfig {
+                gpu_adapter_index: adapter_index,
+                gpu_power_mode: GpuPowerMode::Balanced,
+                angle_backend: AngleBackend::Auto,
+                vulkan_enabled: true,
+                gl_es_version: GlEsVersion::Auto,
+                render_scale: 1.0,
+                msaa_samples: 2,
+                anisotropic_filtering: 4,
+                astc_decoding: AstcMode::GpuHardware,
+                texture_compression: TextureCompressionMode::Auto,
+                vsync: false,
+                triple_buffering: false,
+                low_latency_present: true,
+                shader_cache: true,
+                gpu_cache_size_mb: 512,
+                hw_video_decode: true,
+                spoof_gpu_renderer: spoof_renderer,
+                spoof_gpu_vendor: spoof_vendor,
+            };
+        }
+        GraphicsPresetKind::MultiInstanceLite => {
+            instance.gpu = GpuBackend::AngleD3d11;
+            instance.fps_cap = FpsCap::Fps30;
+            instance.vsync = true;
+            instance.graphics = AdvancedGraphicsConfig {
+                gpu_adapter_index: adapter_index,
+                gpu_power_mode: GpuPowerMode::PowerSaver,
+                angle_backend: AngleBackend::D3d11,
+                vulkan_enabled: false,
+                gl_es_version: GlEsVersion::Es30,
+                render_scale: 0.75,
+                msaa_samples: 0,
+                anisotropic_filtering: 1,
+                astc_decoding: AstcMode::Cpu,
+                texture_compression: TextureCompressionMode::Etc2,
+                vsync: true,
+                triple_buffering: false,
+                low_latency_present: false,
+                shader_cache: true,
+                gpu_cache_size_mb: 256,
+                hw_video_decode: false,
+                spoof_gpu_renderer: spoof_renderer,
+                spoof_gpu_vendor: spoof_vendor,
+            };
+        }
+    }
+    instance.graphics.render_scale = instance.graphics.render_scale.clamp(0.5, 2.0);
 }
 
 impl Default for InstanceConfig {
@@ -352,7 +683,7 @@ pub fn format_last_used(dt: Option<DateTime<Utc>>) -> String {
 }
 
 /// Top-level application configuration persisted as TOML.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppConfig {
     /// Name of the active UI theme preset or custom theme.
     pub active_theme_name: String,
@@ -542,5 +873,109 @@ mod tests {
         let cloned = original.clone_instance("Cloned");
         assert_eq!(cloned.last_used_at, None);
         assert_eq!(cloned.total_runtime_secs, 0);
+    }
+
+    #[test]
+    fn advanced_graphics_config_defaults_and_toml_roundtrip() {
+        let defaults = AdvancedGraphicsConfig::default();
+        assert_eq!(defaults.gpu_adapter_index, None);
+        assert_eq!(defaults.gpu_power_mode, GpuPowerMode::HighPerformance);
+        assert_eq!(defaults.angle_backend, AngleBackend::Auto);
+        assert!(defaults.vulkan_enabled);
+        assert_eq!(defaults.gl_es_version, GlEsVersion::Auto);
+        assert!((defaults.render_scale - 1.0).abs() < f32::EPSILON);
+        assert_eq!(defaults.msaa_samples, 0);
+        assert_eq!(defaults.anisotropic_filtering, 4);
+        assert_eq!(defaults.astc_decoding, AstcMode::GpuHardware);
+        assert_eq!(defaults.texture_compression, TextureCompressionMode::Auto);
+        assert!(!defaults.vsync);
+        assert!(!defaults.triple_buffering);
+        assert!(defaults.low_latency_present);
+        assert!(defaults.shader_cache);
+        assert_eq!(defaults.gpu_cache_size_mb, 512);
+        assert!(defaults.hw_video_decode);
+        assert_eq!(defaults.spoof_gpu_renderer, None);
+        assert_eq!(defaults.spoof_gpu_vendor, None);
+
+        let custom = AdvancedGraphicsConfig {
+            gpu_adapter_index: Some(1),
+            gpu_power_mode: GpuPowerMode::Balanced,
+            angle_backend: AngleBackend::Vulkan,
+            vulkan_enabled: false,
+            gl_es_version: GlEsVersion::Es31,
+            render_scale: 1.25,
+            msaa_samples: 4,
+            anisotropic_filtering: 8,
+            astc_decoding: AstcMode::Cpu,
+            texture_compression: TextureCompressionMode::Bptc,
+            vsync: true,
+            triple_buffering: true,
+            low_latency_present: false,
+            shader_cache: false,
+            gpu_cache_size_mb: 1024,
+            hw_video_decode: false,
+            spoof_gpu_renderer: Some("Adreno (TM) 750".to_string()),
+            spoof_gpu_vendor: Some("Qualcomm".to_string()),
+        };
+
+        let toml_str = toml::to_string_pretty(&custom).unwrap();
+        let decoded: AdvancedGraphicsConfig = toml::from_str(&toml_str).unwrap();
+        assert_eq!(custom, decoded);
+    }
+
+    #[test]
+    fn legacy_instance_config_without_graphics_deserializes_with_defaults() {
+        let inst = InstanceConfig::create_preset_gaming_portrait("Legacy");
+        let mut value = toml::Value::try_from(&inst).unwrap();
+        let table = value.as_table_mut().unwrap();
+        assert!(table.remove("graphics").is_some());
+        let legacy_toml = toml::to_string_pretty(&value).unwrap();
+
+        let parsed: InstanceConfig = toml::from_str(&legacy_toml).unwrap();
+        assert_eq!(parsed.name, "Legacy");
+        assert_eq!(parsed.graphics, AdvancedGraphicsConfig::default());
+    }
+
+    #[test]
+    fn apply_graphics_preset_configures_instance_coherently() {
+        let mut inst = InstanceConfig::create_preset_gaming_portrait("PresetTest");
+        inst.graphics.gpu_adapter_index = Some(2);
+        inst.graphics.spoof_gpu_renderer = Some("Mali-G715".to_string());
+        inst.graphics.spoof_gpu_vendor = Some("ARM".to_string());
+
+        apply_graphics_preset(&mut inst, GraphicsPresetKind::EsportsLowLatency);
+        assert_eq!(inst.gpu, GpuBackend::VulkanHost);
+        assert_eq!(inst.fps_cap, FpsCap::Fps240);
+        assert!(!inst.vsync);
+        assert!(!inst.graphics.vsync);
+        assert!(inst.graphics.low_latency_present);
+        assert_eq!(inst.graphics.msaa_samples, 0);
+        assert_eq!(inst.graphics.gpu_adapter_index, Some(2));
+        assert_eq!(inst.graphics.spoof_gpu_renderer.as_deref(), Some("Mali-G715"));
+        assert_eq!(inst.graphics.spoof_gpu_vendor.as_deref(), Some("ARM"));
+
+        apply_graphics_preset(&mut inst, GraphicsPresetKind::MaxFidelity);
+        assert_eq!(inst.gpu, GpuBackend::VulkanHost);
+        assert_eq!(inst.fps_cap, FpsCap::Fps120);
+        assert!((inst.graphics.render_scale - 1.5).abs() < f32::EPSILON);
+        assert_eq!(inst.graphics.msaa_samples, 4);
+        assert_eq!(inst.graphics.anisotropic_filtering, 16);
+        assert_eq!(inst.graphics.gpu_cache_size_mb, 1024);
+
+        apply_graphics_preset(&mut inst, GraphicsPresetKind::Balanced120Fps);
+        assert_eq!(inst.gpu, GpuBackend::Auto);
+        assert_eq!(inst.fps_cap, FpsCap::Fps120);
+        assert_eq!(inst.graphics.gpu_power_mode, GpuPowerMode::Balanced);
+        assert!((inst.graphics.render_scale - 1.0).abs() < f32::EPSILON);
+
+        apply_graphics_preset(&mut inst, GraphicsPresetKind::MultiInstanceLite);
+        assert_eq!(inst.gpu, GpuBackend::AngleD3d11);
+        assert_eq!(inst.fps_cap, FpsCap::Fps30);
+        assert!(inst.vsync);
+        assert!(inst.graphics.vsync);
+        assert!(!inst.graphics.vulkan_enabled);
+        assert!((inst.graphics.render_scale - 0.75).abs() < f32::EPSILON);
+        assert_eq!(inst.graphics.gpu_power_mode, GpuPowerMode::PowerSaver);
+        assert_eq!(inst.graphics.gpu_adapter_index, Some(2));
     }
 }

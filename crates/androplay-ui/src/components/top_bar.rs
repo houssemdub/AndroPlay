@@ -87,7 +87,10 @@ pub fn render_top_bar(state: &mut AppState, ctx: &egui::Context) {
                                 .color(muted),
                         );
 
-                        if matches!(state.active_tab, NavTab::Instances | NavTab::Tuning) {
+                        if matches!(
+                            state.active_tab,
+                            NavTab::Instances | NavTab::Tuning | NavTab::Graphics
+                        ) {
                             if let Some(inst) = state.current_instance() {
                                 ui.label(RichText::new("›").size(12.5).color(muted));
                                 ui.add(

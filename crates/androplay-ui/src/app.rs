@@ -45,6 +45,8 @@ impl AndroPlayApp {
                     Some(5)
                 } else if i.key_pressed(egui::Key::Num7) {
                     Some(6)
+                } else if i.key_pressed(egui::Key::Num8) {
+                    Some(7)
                 } else {
                     None
                 }
@@ -94,6 +96,7 @@ impl eframe::App for AndroPlayApp {
             .show(ctx, |ui| match self.state.active_tab {
                 NavTab::Instances => views::instances::render_instances_view(&mut self.state, ui),
                 NavTab::Tuning => views::tuning::render_tuning_view(&mut self.state, ui),
+                NavTab::Graphics => views::graphics::render_graphics_view(&mut self.state, ui),
                 NavTab::Keymapper => views::keymapper::render_keymapper_view(&mut self.state, ui),
                 NavTab::Accounts => views::accounts::render_accounts_view(&mut self.state, ui),
                 NavTab::Store => views::store::render_store_view(&mut self.state, ui),

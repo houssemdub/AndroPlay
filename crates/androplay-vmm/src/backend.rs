@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use std::process::{Child, Command};
 
 use androplay_core::{
-    apply_process_tuning, BackendKind, CpuAffinityMode, GpuBackend, InstanceConfig,
+    apply_process_tuning, AngleBackend, BackendKind, CpuAffinityMode, GlEsVersion, GpuBackend,
+    InstanceConfig,
 };
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
@@ -88,6 +89,18 @@ impl InstanceManager {
         }
 
         let plan = build_launch_plan(instance, discovery)?;
+        if let Err(err) = crate::gpu_tuning::set_windows_gpu_preference(
+            &plan.program,
+            instance.graphics.gpu_power_mode,
+        ) {
+            warn!(
+                instance_id = %instance.id,
+                program = %plan.program.display(),
+                error = %err,
+                "failed to set Windows GPU preference"
+            );
+        }
+
         let mut cmd = Command::new(&plan.program);
         cmd.args(&plan.args);
         for (key, value) in &plan.env {
@@ -235,14 +248,27 @@ impl InstanceManager {
     }
 }
 
+fn resolve_android_gpu_mode(instance: &InstanceConfig) -> &'static str {
+    if instance.graphics.angle_backend == AngleBackend::SwiftShader {
+        return "swiftshader_indirect";
+    }
+    match instance.gpu {
+        GpuBackend::AngleD3d11 => "angle_indirect",
+        GpuBackend::VulkanHost | GpuBackend::OpenGlHost | GpuBackend::VirtioGpu => "host",
+        GpuBackend::Auto => "auto",
+    }
+}
+
+fn should_enable_vulkan(instance: &InstanceConfig) -> bool {
+    instance.graphics.vulkan_enabled
+        && !matches!(instance.gpu, GpuBackend::AngleD3d11)
+        && instance.graphics.angle_backend != AngleBackend::SwiftShader
+}
+
 /// Generates clean Android AVD `config.ini` overrides for CPU, RAM, display, and GPU settings.
 pub fn generate_avd_config_ini(instance: &InstanceConfig) -> String {
-    let gpu_mode = match instance.gpu {
-        GpuBackend::AngleD3d11 => "angle_indirect",
-        GpuBackend::VulkanHost | GpuBackend::OpenGlHost | GpuBackend::VirtioGpu | GpuBackend::Auto => {
-            "host"
-        }
-    };
+    let gpu_mode = resolve_android_gpu_mode(instance);
+    let cache_mb = instance.graphics.gpu_cache_size_mb.max(64);
 
     [
         format!("hw.cpu.ncore={}", instance.cpu_cores),
@@ -252,6 +278,9 @@ pub fn generate_avd_config_ini(instance: &InstanceConfig) -> String {
         format!("hw.lcd.density={}", instance.dpi),
         "hw.gpu.enabled=yes".to_string(),
         format!("hw.gpu.mode={gpu_mode}"),
+        "hw.gpu.blacklisted=no".to_string(),
+        "hw.gltransport=pipe".to_string(),
+        format!("disk.cachePartition.size={cache_mb}M"),
         "hw.keyboard=yes".to_string(),
         "hw.keyboard.lid=no".to_string(),
     ]
@@ -286,12 +315,8 @@ fn build_android_sdk_plan(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(&instance.name);
 
-    let gpu_flag = match instance.gpu {
-        GpuBackend::AngleD3d11 => "angle_indirect",
-        GpuBackend::VulkanHost | GpuBackend::OpenGlHost | GpuBackend::VirtioGpu | GpuBackend::Auto => {
-            "host"
-        }
-    };
+    let gpu_flag = resolve_android_gpu_mode(instance);
+    let use_vulkan = should_enable_vulkan(instance);
 
     let mut args = vec![
         "-avd".to_string(),
@@ -304,9 +329,21 @@ fn build_android_sdk_plan(
         gpu_flag.to_string(),
     ];
 
-    if matches!(instance.gpu, GpuBackend::VulkanHost | GpuBackend::Auto) {
+    if use_vulkan {
         args.push("-feature".to_string());
         args.push("Vulkan".to_string());
+    }
+    if instance.graphics.angle_backend != AngleBackend::SwiftShader {
+        args.push("-feature".to_string());
+        args.push("GLDirectMem".to_string());
+    }
+    if instance.graphics.gl_es_version != GlEsVersion::Auto || use_vulkan {
+        args.push("-feature".to_string());
+        args.push("GLESDynamicVersion".to_string());
+    }
+    if instance.graphics.hw_video_decode {
+        args.push("-feature".to_string());
+        args.push("HWDecoder".to_string());
     }
 
     args.push("-netspeed".to_string());
@@ -325,16 +362,47 @@ fn build_android_sdk_plan(
         env.push(("ANDROID_SDK_ROOT".to_string(), sdk_str.clone()));
         env.push(("ANDROID_HOME".to_string(), sdk_str));
     }
+    env.push((
+        "MESA_SHADER_CACHE_DISABLE".to_string(),
+        if instance.graphics.shader_cache {
+            "0".to_string()
+        } else {
+            "1".to_string()
+        },
+    ));
+    env.push((
+        "MESA_SHADER_CACHE_MAX_SIZE".to_string(),
+        format!("{}M", instance.graphics.gpu_cache_size_mb),
+    ));
+    env.push((
+        "ANDROID_EMU_ENABLE_VULKAN".to_string(),
+        if use_vulkan {
+            "1".to_string()
+        } else {
+            "0".to_string()
+        },
+    ));
+
+    let adapter_note = match instance.graphics.gpu_adapter_index {
+        Some(idx) => format!("adapter #{idx}"),
+        None => "auto adapter".to_string(),
+    };
 
     Ok(LaunchPlan {
         program,
         args,
         env,
         working_dir: None,
-        notes: vec![format!(
-            "Apply AVD config.ini overrides before boot for {} ({}x{} @ {} DPI)",
-            avd_name, instance.width, instance.height, instance.dpi
-        )],
+        notes: vec![
+            format!(
+                "Apply AVD config.ini overrides before boot for {} ({}x{} @ {} DPI)",
+                avd_name, instance.width, instance.height, instance.dpi
+            ),
+            format!(
+                "Graphics: -gpu {gpu_flag}, power={}, {adapter_note}, vulkan={use_vulkan}, cache={}MB",
+                instance.graphics.gpu_power_mode, instance.graphics.gpu_cache_size_mb
+            ),
+        ],
     })
 }
 
@@ -359,7 +427,7 @@ fn build_qemu_whpx_plan(
         "qcow2"
     };
 
-    let args = vec![
+    let mut args = vec![
         "-accel".to_string(),
         "whpx".to_string(),
         "-smp".to_string(),
@@ -370,23 +438,44 @@ fn build_qemu_whpx_plan(
         "virtio".to_string(),
         "-display".to_string(),
         "sdl,gl=on".to_string(),
+    ];
+
+    if instance.graphics.vulkan_enabled
+        || matches!(instance.gpu, GpuBackend::VirtioGpu | GpuBackend::VulkanHost)
+    {
+        args.push("-device".to_string());
+        args.push("virtio-gpu-gl-pci".to_string());
+    }
+
+    args.extend([
         "-netdev".to_string(),
         "user,id=net0".to_string(),
         "-device".to_string(),
         "virtio-net-pci,netdev=net0".to_string(),
         "-drive".to_string(),
         format!("file={disk_image},if=virtio,format={format}"),
-    ];
+    ]);
+
+    let adapter_note = match instance.graphics.gpu_adapter_index {
+        Some(idx) => format!("adapter #{idx}"),
+        None => "auto adapter".to_string(),
+    };
 
     Ok(LaunchPlan {
         program,
         args,
         env: Vec::new(),
         working_dir: None,
-        notes: vec![format!(
-            "Target guest display: {}x{} @ {} DPI (GPU: {})",
-            instance.width, instance.height, instance.dpi, instance.gpu
-        )],
+        notes: vec![
+            format!(
+                "Target guest display: {}x{} @ {} DPI (GPU: {})",
+                instance.width, instance.height, instance.dpi, instance.gpu
+            ),
+            format!(
+                "QEMU GPU tuning: power={}, {adapter_note}, vulkan={}",
+                instance.graphics.gpu_power_mode, instance.graphics.vulkan_enabled
+            ),
+        ],
     })
 }
 

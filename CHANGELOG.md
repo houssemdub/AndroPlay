@@ -5,6 +5,11 @@ All notable changes to **AndroPlay** are documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Graphics & Advanced GPU Studio (`androplay-core`, `androplay-vmm`, `androplay-ui`)**
+  - DXGI GPU adapter enumeration (`GpuAdapterInfo` in `probe_host_hardware`) reporting adapter index, vendor ID, dedicated VRAM, shared memory, and discrete/software flags.
+  - Backwards-compatible `AdvancedGraphicsConfig` (`gpu_adapter_index`, `gpu_power_mode`, `angle_backend`, `vulkan_enabled`, `gl_es_version`, `render_scale`, `msaa_samples`, `anisotropic_filtering`, `astc_decoding`, `texture_compression`, `vsync`, `triple_buffering`, `low_latency_present`, `shader_cache`, `gpu_cache_size_mb`, `hw_video_decode`, `spoof_gpu_renderer`, `spoof_gpu_vendor`) and `apply_graphics_preset` (`EsportsLowLatency`, `MaxFidelity`, `Balanced120Fps`, `MultiInstanceLite`).
+  - Windows `UserGpuPreferences` discrete GPU pinning (`set_windows_gpu_preference`), VMM `LaunchPlan` / `config.ini` GPU wiring, and live ADB graphics tweaks (`apply_graphics_tweaks`) + `dumpsys gfxinfo` frame-time sampling (`query_gfxinfo`).
+  - Dedicated **Graphics** tab (`NavTab::Graphics`, `Ctrl+3`) with Host GPU & VRAM Inventory, 1-click presets, Renderer & API Pipeline, Image Quality & Frame Pacing, Mobile GPU Spoofer, and LaunchPlan/`config.ini` preview.
 - **Low-Latency & Multi-Target Input (`androplay-input`)**
   - `PersistentAdbShellDispatcher` for persistent `adb shell` stdin streaming (`input motionevent DOWN/MOVE/UP` and `tap`/`swipe`) eliminating per-event process spawn overhead.
   - `ContinuousJoystickTracker` for smooth `DOWN`/`MOVE`/`UP` joystick drag streaming and `MotionAction` / `InputCommand::MotionPx`.

@@ -391,6 +391,8 @@ pub enum NavIcon {
     Monitor,
     /// Tuning sliders icon.
     Sliders,
+    /// GPU / graphics chip icon.
+    Gpu,
     /// Gamepad / keymapper icon.
     Gamepad,
     /// Color palette / themes icon.
@@ -539,6 +541,43 @@ pub fn draw_nav_icon(painter: &egui::Painter, rect: Rect, icon: NavIcon, color: 
                 ],
                 stroke,
             );
+        }
+        NavIcon::Gpu => {
+            // GPU chip / card body
+            let chip = Rect::from_center_size(c, Vec2::new(9.2 * s, 9.2 * s));
+            painter.rect_stroke(chip, Rounding::same(1.6 * s), stroke);
+            // Inner GPU core / fan circle
+            painter.circle_stroke(c, 2.3 * s, stroke);
+            // Top & bottom chip pins
+            for dx in [-2.6, 0.0, 2.6] {
+                let x = c.x + dx * s;
+                painter.line_segment(
+                    [Pos2::new(x, chip.top() - 1.9 * s), Pos2::new(x, chip.top())],
+                    stroke,
+                );
+                painter.line_segment(
+                    [
+                        Pos2::new(x, chip.bottom()),
+                        Pos2::new(x, chip.bottom() + 1.9 * s),
+                    ],
+                    stroke,
+                );
+            }
+            // Left & right chip pins
+            for dy in [-2.2, 2.2] {
+                let y = c.y + dy * s;
+                painter.line_segment(
+                    [Pos2::new(chip.left() - 1.9 * s, y), Pos2::new(chip.left(), y)],
+                    stroke,
+                );
+                painter.line_segment(
+                    [
+                        Pos2::new(chip.right(), y),
+                        Pos2::new(chip.right() + 1.9 * s, y),
+                    ],
+                    stroke,
+                );
+            }
         }
     }
 }

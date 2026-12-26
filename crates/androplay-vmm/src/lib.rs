@@ -4,10 +4,14 @@ pub mod adb;
 pub mod backend;
 pub mod bootstrap;
 pub mod discovery;
+pub mod gpu_tuning;
 pub mod snapshots;
 pub mod window_embed;
 
-pub use adb::{parse_adb_devices, AdbClient, AdbDevice};
+pub use adb::{
+    build_graphics_tweak_commands, parse_adb_devices, parse_gfxinfo_stats, AdbClient, AdbDevice,
+    GfxFrameStats,
+};
 pub use backend::{
     build_launch_plan, generate_avd_config_ini, InstanceManager, LaunchPlan, RunningInstance,
 };
@@ -16,6 +20,7 @@ pub use bootstrap::{
     merge_config_ini, sanitize_avd_name,
 };
 pub use discovery::{discover_runtimes, RuntimeDiscovery};
+pub use gpu_tuning::{format_gpu_preference_value, set_windows_gpu_preference};
 pub use snapshots::{
     delete_avd_snapshot, list_avd_snapshots, load_avd_snapshot, parse_avd_snapshot_list,
     save_avd_snapshot, SnapshotInfo,
@@ -171,6 +176,66 @@ mod tests {
         assert!(ini.contains("hw.lcd.density=420"));
         assert!(ini.contains("hw.gpu.enabled=yes"));
         assert!(ini.contains("hw.gpu.mode=host"));
+        assert!(ini.contains("hw.gpu.blacklisted=no"));
+        assert!(ini.contains("hw.gltransport=pipe"));
+        assert!(ini.contains("disk.cachePartition.size=512M"));
+    }
+
+    #[test]
+    fn build_launch_plan_wires_advanced_graphics_config() {
+        use androplay_core::{AngleBackend, GlEsVersion, GpuPowerMode};
+
+        let mut instance = InstanceConfig::create_preset_gaming_portrait("AdvGfx");
+        instance.backend = BackendKind::AndroidSdk;
+        instance.gpu = GpuBackend::VulkanHost;
+        instance.graphics.shader_cache = false;
+        instance.graphics.gpu_cache_size_mb = 1024;
+        instance.graphics.hw_video_decode = true;
+        instance.graphics.gl_es_version = GlEsVersion::Es32;
+        instance.graphics.gpu_power_mode = GpuPowerMode::HighPerformance;
+        instance.graphics.gpu_adapter_index = Some(1);
+
+        let plan = build_launch_plan(&instance, &mock_discovery()).unwrap();
+        assert!(plan.args.windows(2).any(|w| w == ["-feature", "Vulkan"]));
+        assert!(plan.args.windows(2).any(|w| w == ["-feature", "GLDirectMem"]));
+        assert!(plan.args.windows(2).any(|w| w == ["-feature", "GLESDynamicVersion"]));
+        assert!(plan.args.windows(2).any(|w| w == ["-feature", "HWDecoder"]));
+        assert!(plan
+            .env
+            .iter()
+            .any(|(k, v)| k == "MESA_SHADER_CACHE_DISABLE" && v == "1"));
+        assert!(plan
+            .env
+            .iter()
+            .any(|(k, v)| k == "MESA_SHADER_CACHE_MAX_SIZE" && v == "1024M"));
+        assert!(plan
+            .env
+            .iter()
+            .any(|(k, v)| k == "ANDROID_EMU_ENABLE_VULKAN" && v == "1"));
+
+        // SwiftShader overrides GPU mode and disables Vulkan.
+        instance.graphics.angle_backend = AngleBackend::SwiftShader;
+        let swift_plan = build_launch_plan(&instance, &mock_discovery()).unwrap();
+        assert!(swift_plan
+            .args
+            .windows(2)
+            .any(|w| w == ["-gpu", "swiftshader_indirect"]));
+        assert!(!swift_plan.args.contains(&"Vulkan".to_string()));
+        assert!(swift_plan
+            .env
+            .iter()
+            .any(|(k, v)| k == "ANDROID_EMU_ENABLE_VULKAN" && v == "0"));
+
+        // QEMU WHPX includes virtio-gpu-gl-pci when Vulkan/VirtioGpu is enabled.
+        instance.backend = BackendKind::QemuWhpx;
+        instance.graphics.angle_backend = AngleBackend::Auto;
+        instance.graphics.vulkan_enabled = true;
+        let qemu_plan = build_launch_plan(&instance, &mock_discovery()).unwrap();
+        assert!(qemu_plan
+            .args
+            .windows(2)
+            .any(|w| w == ["-device", "virtio-gpu-gl-pci"]));
+        assert!(qemu_plan.notes.iter().any(|n| n.contains("adapter #1")));
     }
 
     #[test]

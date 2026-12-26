@@ -21,6 +21,26 @@ AndroPlay stores its configuration at:
 | `fps_cap` | `30`, `60`, `120`, `165`, `240`, `Unlimited` | Target frame rate cap |
 | `vsync` | `bool` | VSync toggle |
 | `device_profile` | `Pixel 8 Pro`, `ROG Phone 8`, `Galaxy S24 Ultra`, `Custom` | Device model & GPU string spoofing |
+| `graphics` | `AdvancedGraphicsConfig` | Advanced GPU adapter, Vulkan/ANGLE, render scale, MSAA/AF, frame pacing, and GPU spoof settings |
+
+## Advanced Graphics (`InstanceConfig.graphics`)
+
+| Field | Options / Range | Description |
+| :--- | :--- | :--- |
+| `gpu_adapter_index` | `Option<u32>` | DXGI adapter index (`None` = Auto best discrete GPU) |
+| `gpu_power_mode` | `HighPerformance`, `Balanced`, `PowerSaver` | Windows `UserGpuPreferences` routing mode |
+| `angle_backend` | `Auto`, `D3d11`, `D3d9`, `Vulkan`, `SwiftShader` | ANGLE translation backend |
+| `vulkan_enabled` | `bool` | Enable Vulkan passthrough & `-feature Vulkan` |
+| `gl_es_version` | `Auto`, `Es30`, `Es31`, `Es32` | Guest OpenGL ES version target |
+| `render_scale` | `0.50..=2.00` | Internal resolution multiplier |
+| `msaa_samples` | `0`, `2`, `4`, `8` | Multisample anti-aliasing sample count |
+| `anisotropic_filtering` | `1`, `2`, `4`, `8`, `16` | Anisotropic texture filtering level |
+| `astc_decoding` | `GpuHardware`, `Cpu`, `Off` | ASTC texture decoding mode |
+| `texture_compression` | `Auto`, `Astc`, `Bptc`, `Etc2` | Preferred GPU texture compression |
+| `vsync` / `triple_buffering` / `low_latency_present` | `bool` | Frame pacing and swapchain queue depth |
+| `shader_cache` / `gpu_cache_size_mb` | `bool` / `64..=2048` | Persistent shader cache and size limit |
+| `hw_video_decode` | `bool` | Hardware-accelerated video decoding |
+| `spoof_gpu_renderer` / `spoof_gpu_vendor` | `Option<String>` | Spoofed mobile GPU strings (e.g., `Adreno (TM) 750`) |
 
 ## Theme Configuration (`ThemeConfig`)
 

@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use androplay_core::AdvancedGraphicsConfig;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +18,25 @@ pub struct AdbDevice {
     pub state: String,
     /// Optional device model name parsed from `model:<name>`.
     pub model: Option<String>,
+}
+
+/// Frame-timing telemetry parsed from `adb shell dumpsys gfxinfo <package>`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct GfxFrameStats {
+    /// Total frames rendered in the sampled window.
+    pub total_frames: u32,
+    /// Number of janky frames that missed the VSync deadline.
+    pub janky_frames: u32,
+    /// Percentage of frames that were janky (`0.0..=100.0`).
+    pub janky_percent: f32,
+    /// 50th-percentile frame duration in milliseconds.
+    pub p50_ms: f32,
+    /// 90th-percentile frame duration in milliseconds.
+    pub p90_ms: f32,
+    /// 95th-percentile frame duration in milliseconds.
+    pub p95_ms: f32,
+    /// 99th-percentile frame duration in milliseconds.
+    pub p99_ms: f32,
 }
 
 /// Wrapper around `adb.exe` for querying devices, installing APKs, and running shell commands.
@@ -222,6 +242,30 @@ impl AdbClient {
         ))
     }
 
+    /// Applies live Android graphics `setprop` tweaks derived from [`AdvancedGraphicsConfig`]
+    /// and returns the executed shell commands.
+    pub fn apply_graphics_tweaks(
+        &self,
+        serial: &str,
+        cfg: &AdvancedGraphicsConfig,
+    ) -> Result<Vec<String>> {
+        let commands = build_graphics_tweak_commands(cfg);
+        for cmd in &commands {
+            self.shell(serial, cmd)?;
+        }
+        Ok(commands)
+    }
+
+    /// Queries frame-timing telemetry for `package` via `dumpsys gfxinfo <package>`.
+    pub fn query_gfxinfo(&self, serial: &str, package: &str) -> Result<GfxFrameStats> {
+        let pkg = package.trim();
+        if pkg.is_empty() {
+            bail!("package name cannot be empty for dumpsys gfxinfo");
+        }
+        let output = self.shell(serial, &format!("dumpsys gfxinfo {pkg}"))?;
+        Ok(parse_gfxinfo_stats(&output))
+    }
+
     /// Executes an arbitrary shell command on the target device (`adb -s <serial> shell <cmd>`).
     pub fn shell(&self, serial: &str, cmd: &str) -> Result<String> {
         self.run_adb(&["-s", serial, "shell", cmd])
@@ -343,6 +387,97 @@ pub fn parse_adb_devices(output: &str) -> Vec<AdbDevice> {
     devices
 }
 
+/// Builds Android `setprop` shell commands for live graphics tuning from [`AdvancedGraphicsConfig`].
+pub fn build_graphics_tweak_commands(cfg: &AdvancedGraphicsConfig) -> Vec<String> {
+    let mut cmds = vec![
+        format!(
+            "setprop debug.hwui.renderer {}",
+            if cfg.vulkan_enabled { "skiavk" } else { "skiagl" }
+        ),
+        format!(
+            "setprop debug.egl.force_msaa {}",
+            if cfg.msaa_samples > 0 { 1 } else { 0 }
+        ),
+        format!(
+            "setprop debug.sf.disable_backpressure {}",
+            if cfg.low_latency_present { 1 } else { 0 }
+        ),
+        format!(
+            "setprop debug.hwui.use_buffer_age {}",
+            if cfg.triple_buffering { 1 } else { 0 }
+        ),
+    ];
+
+    if let Some(renderer) = cfg
+        .spoof_gpu_renderer
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let escaped = renderer.replace('\'', "'\\''");
+        cmds.push(format!("setprop ro.hardware.egl '{escaped}'"));
+        cmds.push("setprop debug.egl.hw 1".to_string());
+    }
+
+    cmds
+}
+
+/// Parses `adb shell dumpsys gfxinfo <package>` output into [`GfxFrameStats`].
+pub fn parse_gfxinfo_stats(output: &str) -> GfxFrameStats {
+    let mut stats = GfxFrameStats::default();
+    let mut parsed_janky_pct = false;
+
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("Total frames rendered:") {
+            if let Ok(val) = rest.trim().parse::<u32>() {
+                stats.total_frames = val;
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("Janky frames:") {
+            let mut tokens = rest.split_whitespace();
+            if let Some(count_str) = tokens.next() {
+                if let Ok(count) = count_str.parse::<u32>() {
+                    stats.janky_frames = count;
+                }
+            }
+            if let Some(pct_token) = tokens.next() {
+                let cleaned = pct_token.trim_matches(|c| c == '(' || c == ')' || c == '%');
+                if let Ok(pct) = cleaned.parse::<f32>() {
+                    stats.janky_percent = pct;
+                    parsed_janky_pct = true;
+                }
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("50th percentile:") {
+            if let Some(ms) = parse_ms_value(rest) {
+                stats.p50_ms = ms;
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("90th percentile:") {
+            if let Some(ms) = parse_ms_value(rest) {
+                stats.p90_ms = ms;
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("95th percentile:") {
+            if let Some(ms) = parse_ms_value(rest) {
+                stats.p95_ms = ms;
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("99th percentile:") {
+            if let Some(ms) = parse_ms_value(rest) {
+                stats.p99_ms = ms;
+            }
+        }
+    }
+
+    if !parsed_janky_pct && stats.total_frames > 0 {
+        stats.janky_percent = (stats.janky_frames as f32 / stats.total_frames as f32) * 100.0;
+    }
+
+    stats
+}
+
+fn parse_ms_value(raw: &str) -> Option<f32> {
+    let trimmed = raw.trim().trim_end_matches("ms").trim();
+    trimmed.parse::<f32>().ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -396,5 +531,74 @@ emulator-5554          device product:sdk_gphone64_x86_64 model:Pixel_8_Pro devi
             Some((540, 829))
         );
         assert_eq!(find_node_center(xml, "password=\"true\""), None);
+    }
+
+    #[test]
+    fn parse_gfxinfo_stats_extracts_frame_metrics() {
+        let sample = "\
+Applications Graphics Acceleration Info:
+Uptime: 984231 Realtime: 984231
+
+** Graphics info for pid 4120 [com.example.game] **
+
+Stats since: 123456789ns
+Total frames rendered: 1200
+Janky frames: 42 (3.50%)
+50th percentile: 6ms
+90th percentile: 11.5ms
+95th percentile: 14ms
+99th percentile: 22ms
+Number Missed Vsync: 10
+";
+        let stats = parse_gfxinfo_stats(sample);
+        assert_eq!(stats.total_frames, 1200);
+        assert_eq!(stats.janky_frames, 42);
+        assert!((stats.janky_percent - 3.50).abs() < 0.001);
+        assert!((stats.p50_ms - 6.0).abs() < 0.001);
+        assert!((stats.p90_ms - 11.5).abs() < 0.001);
+        assert!((stats.p95_ms - 14.0).abs() < 0.001);
+        assert!((stats.p99_ms - 22.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn parse_gfxinfo_stats_handles_empty_output() {
+        let stats = parse_gfxinfo_stats("");
+        assert_eq!(stats, GfxFrameStats::default());
+    }
+
+    #[test]
+    fn build_graphics_tweak_commands_reflects_advanced_config() {
+        let mut cfg = AdvancedGraphicsConfig::default();
+        cfg.vulkan_enabled = true;
+        cfg.msaa_samples = 4;
+        cfg.low_latency_present = true;
+        cfg.triple_buffering = true;
+        cfg.spoof_gpu_renderer = Some("Adreno (TM) 750".to_string());
+
+        let cmds = build_graphics_tweak_commands(&cfg);
+        assert_eq!(cmds.len(), 6);
+        assert_eq!(cmds[0], "setprop debug.hwui.renderer skiavk");
+        assert_eq!(cmds[1], "setprop debug.egl.force_msaa 1");
+        assert_eq!(cmds[2], "setprop debug.sf.disable_backpressure 1");
+        assert_eq!(cmds[3], "setprop debug.hwui.use_buffer_age 1");
+        assert_eq!(cmds[4], "setprop ro.hardware.egl 'Adreno (TM) 750'");
+        assert_eq!(cmds[5], "setprop debug.egl.hw 1");
+
+        cfg.vulkan_enabled = false;
+        cfg.msaa_samples = 0;
+        cfg.low_latency_present = false;
+        cfg.triple_buffering = false;
+        cfg.spoof_gpu_renderer = None;
+
+        let cmds_off = build_graphics_tweak_commands(&cfg);
+        assert_eq!(
+            cmds_off,
+            vec![
+                "setprop debug.hwui.renderer skiagl",
+                "setprop debug.egl.force_msaa 0",
+                "setprop debug.sf.disable_backpressure 0",
+                "setprop debug.hwui.use_buffer_age 0",
+            ]
+        );
     }
 }

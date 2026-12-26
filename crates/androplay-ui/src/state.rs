@@ -23,8 +23,9 @@ use androplay_store::{
 use androplay_vmm::{
     arrange_windows_grid, clone_avd_data, create_avd_if_missing, delete_avd_snapshot,
     discover_runtimes, find_main_window_by_pid, install_qemu_via_winget, list_avd_snapshots,
-    load_avd_snapshot, sanitize_avd_name, save_avd_snapshot, toggle_borderless_window, AdbClient,
-    AdbDevice, InstanceManager, RuntimeDiscovery, SnapshotInfo,
+    load_avd_snapshot, sanitize_avd_name, save_avd_snapshot, set_windows_gpu_preference,
+    toggle_borderless_window, AdbClient, AdbDevice, GfxFrameStats, InstanceManager,
+    RuntimeDiscovery, SnapshotInfo,
 };
 use chrono::Utc;
 use egui::{Color32, TextureHandle};
@@ -67,6 +68,8 @@ pub enum NavTab {
     Instances,
     /// Compute, GPU, display, and device spoofing settings.
     Tuning,
+    /// Dedicated DXGI GPU hardware, Vulkan/ANGLE pipeline, image fidelity, and frame telemetry.
+    Graphics,
     /// Visual touch-to-keyboard/mouse keymapper and macro editor.
     Keymapper,
     /// DPAPI-encrypted Google accounts and Golden AVD auto-login.
@@ -81,9 +84,10 @@ pub enum NavTab {
 
 impl NavTab {
     /// Ordered list of all navigation tabs for rendering the rail and handling shortcuts.
-    pub const ALL: [NavTab; 7] = [
+    pub const ALL: [NavTab; 8] = [
         NavTab::Instances,
         NavTab::Tuning,
+        NavTab::Graphics,
         NavTab::Keymapper,
         NavTab::Accounts,
         NavTab::Store,
@@ -96,6 +100,7 @@ impl NavTab {
         match self {
             Self::Instances => "Instances",
             Self::Tuning => "Tuning",
+            Self::Graphics => "Graphics",
             Self::Keymapper => "Keymapper",
             Self::Accounts => "Accounts",
             Self::Store => "Store",
@@ -109,6 +114,7 @@ impl NavTab {
         match self {
             Self::Instances => NavIcon::Monitor,
             Self::Tuning => NavIcon::Sliders,
+            Self::Graphics => NavIcon::Gpu,
             Self::Keymapper => NavIcon::Gamepad,
             Self::Accounts => NavIcon::User,
             Self::Store => NavIcon::Store,
@@ -117,16 +123,17 @@ impl NavTab {
         }
     }
 
-    /// Numeric keyboard shortcut hint (`"1"`..`"7"`).
+    /// Numeric keyboard shortcut hint (`"1"`..`"8"`).
     pub const fn shortcut_hint(self) -> &'static str {
         match self {
             Self::Instances => "1",
             Self::Tuning => "2",
-            Self::Keymapper => "3",
-            Self::Accounts => "4",
-            Self::Store => "5",
-            Self::Themes => "6",
-            Self::RuntimesAndLogs => "7",
+            Self::Graphics => "3",
+            Self::Keymapper => "4",
+            Self::Accounts => "5",
+            Self::Store => "6",
+            Self::Themes => "7",
+            Self::RuntimesAndLogs => "8",
         }
     }
 }
@@ -292,6 +299,14 @@ pub struct AppState {
     pub qemu_install_rx: Option<Receiver<Result<String, String>>>,
     /// Channel receiving completion status for background ADB Google Auto Sign-In.
     pub adb_signin_rx: Option<Receiver<Result<String, String>>>,
+    /// Latest parsed frame-timing telemetry from `adb shell dumpsys gfxinfo`.
+    pub gfx_stats: Option<GfxFrameStats>,
+    /// Target Android package name for `dumpsys gfxinfo` frame-time sampling.
+    pub gfx_stats_package: String,
+    /// Channel receiving background `dumpsys gfxinfo` results.
+    pub gfx_stats_rx: Option<Receiver<Result<GfxFrameStats, String>>>,
+    /// Channel receiving background `apply_graphics_tweaks` results.
+    pub gfx_tweaks_rx: Option<Receiver<Result<String, String>>>,
     /// Configured application store repositories.
     pub repo_config: RepoConfig,
     /// Path to `repos.toml` on disk.
@@ -508,6 +523,10 @@ impl AppState {
             keymapper_engine: None,
             qemu_install_rx: None,
             adb_signin_rx: None,
+            gfx_stats: None,
+            gfx_stats_package: "com.xq.archeroii".to_string(),
+            gfx_stats_rx: None,
+            gfx_tweaks_rx: None,
             repo_config,
             repos_path,
             store_entries,
@@ -1835,6 +1854,61 @@ impl AppState {
             }
         }
 
+        if let Some(rx) = self.gfx_stats_rx.as_ref() {
+            match rx.try_recv() {
+                Ok(Ok(stats)) => {
+                    self.gfx_stats_rx = None;
+                    let summary = format!(
+                        "gfxinfo {}: {} frames, {:.1}% janky (P50 {:.1}ms / P95 {:.1}ms)",
+                        self.gfx_stats_package,
+                        stats.total_frames,
+                        stats.janky_percent,
+                        stats.p50_ms,
+                        stats.p95_ms
+                    );
+                    self.gfx_stats = Some(stats);
+                    self.notify(StatusLevel::Success, summary);
+                }
+                Ok(Err(err)) => {
+                    self.gfx_stats_rx = None;
+                    self.notify(StatusLevel::Error, format!("gfxinfo failed: {err}"));
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(120));
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.gfx_stats_rx = None;
+                    self.notify(
+                        StatusLevel::Error,
+                        "gfxinfo worker disconnected unexpectedly.",
+                    );
+                }
+            }
+        }
+
+        if let Some(rx) = self.gfx_tweaks_rx.as_ref() {
+            match rx.try_recv() {
+                Ok(Ok(msg)) => {
+                    self.gfx_tweaks_rx = None;
+                    self.notify(StatusLevel::Success, msg);
+                }
+                Ok(Err(err)) => {
+                    self.gfx_tweaks_rx = None;
+                    self.notify(StatusLevel::Error, format!("ADB graphics tweaks failed: {err}"));
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(120));
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.gfx_tweaks_rx = None;
+                    self.notify(
+                        StatusLevel::Error,
+                        "ADB graphics tweaks worker disconnected unexpectedly.",
+                    );
+                }
+            }
+        }
+
         if let Some(rx) = self.store_install_rx.as_ref() {
             match rx.try_recv() {
                 Ok(Ok(msg)) => {
@@ -1874,6 +1948,179 @@ impl AppState {
         {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
+    }
+
+    /// Pins discovered emulator executables (`emulator.exe`, `qemu-system-x86_64.exe`, `crosvm.exe`)
+    /// to the selected instance's Windows GPU power preference in the Windows Registry.
+    pub fn pin_discrete_gpu_in_windows(&mut self) {
+        let mode = self
+            .current_instance()
+            .map(|inst| inst.graphics.gpu_power_mode)
+            .unwrap_or_default();
+
+        let paths: Vec<PathBuf> = [
+            self.runtimes.android_emulator_path.clone(),
+            self.runtimes.qemu_path.clone(),
+            self.runtimes.crosvm_path.clone(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+
+        if paths.is_empty() {
+            self.notify(
+                StatusLevel::Warning,
+                "No emulator executables discovered to pin in Windows GPU preferences.",
+            );
+            return;
+        }
+
+        let mut pinned = 0usize;
+        let mut errors = Vec::new();
+        for path in &paths {
+            match set_windows_gpu_preference(path, mode) {
+                Ok(()) => {
+                    pinned += 1;
+                    self.log(format!(
+                        "Set Windows GPU preference ({mode}) for {}",
+                        path.display()
+                    ));
+                }
+                Err(err) => {
+                    errors.push(format!("{}: {err}", path.display()));
+                }
+            }
+        }
+
+        if errors.is_empty() {
+            self.notify(
+                StatusLevel::Success,
+                format!("Pinned {pinned} runtime executable(s) to '{mode}' in Windows."),
+            );
+        } else {
+            self.notify(
+                StatusLevel::Warning,
+                format!(
+                    "Pinned {pinned} executable(s), {} failed: {}",
+                    errors.len(),
+                    errors.join("; ")
+                ),
+            );
+        }
+    }
+
+    /// Applies the selected instance's [`AdvancedGraphicsConfig`] live via ADB `setprop` commands
+    /// on a background thread so the UI never stalls.
+    pub fn apply_graphics_tweaks_to_active_adb(&mut self) {
+        if self.gfx_tweaks_rx.is_some() {
+            self.notify(
+                StatusLevel::Info,
+                "ADB graphics tweak application is already in progress.",
+            );
+            return;
+        }
+
+        let Some(cfg) = self.current_instance().map(|i| i.graphics.clone()) else {
+            self.notify(StatusLevel::Warning, "No instance selected.");
+            return;
+        };
+
+        let adb = match AdbClient::from_discovery(&self.runtimes) {
+            Ok(client) => client,
+            Err(err) => {
+                self.notify(StatusLevel::Error, format!("ADB unavailable: {err}"));
+                return;
+            }
+        };
+
+        let serials: Vec<String> = if !self.sync_serials.is_empty() {
+            self.sync_serials.clone()
+        } else if let Some(dev) = self.adb_devices.iter().find(|d| d.state == "device") {
+            vec![dev.serial.clone()]
+        } else {
+            Vec::new()
+        };
+
+        if serials.is_empty() {
+            self.notify(StatusLevel::Warning, "No online ADB device connected.");
+            return;
+        }
+
+        let (tx, rx) = mpsc::channel();
+        self.gfx_tweaks_rx = Some(rx);
+        self.notify(
+            StatusLevel::Info,
+            format!("Applying live graphics tweaks to {}...", serials.join(", ")),
+        );
+
+        std::thread::spawn(move || {
+            let mut applied_cmds = 0usize;
+            for serial in &serials {
+                match adb.apply_graphics_tweaks(serial, &cfg) {
+                    Ok(cmds) => {
+                        applied_cmds = cmds.len();
+                    }
+                    Err(err) => {
+                        let _ = tx.send(Err(format!("{serial}: {err}")));
+                        return;
+                    }
+                }
+            }
+            let _ = tx.send(Ok(format!(
+                "Applied {applied_cmds} live graphics prop(s) to {} device(s).",
+                serials.len()
+            )));
+        });
+    }
+
+    /// Queries `adb shell dumpsys gfxinfo <package>` on a background thread and updates `gfx_stats`.
+    pub fn refresh_gfx_stats(&mut self) {
+        if self.gfx_stats_rx.is_some() {
+            return;
+        }
+
+        let pkg = self.gfx_stats_package.trim().to_string();
+        if pkg.is_empty() {
+            self.notify(
+                StatusLevel::Warning,
+                "Enter an Android package name before sampling frame times.",
+            );
+            return;
+        }
+
+        let adb = match AdbClient::from_discovery(&self.runtimes) {
+            Ok(client) => client,
+            Err(err) => {
+                self.notify(StatusLevel::Error, format!("ADB unavailable: {err}"));
+                return;
+            }
+        };
+
+        let serial = self
+            .sync_serials
+            .first()
+            .cloned()
+            .or_else(|| {
+                self.adb_devices
+                    .iter()
+                    .find(|d| d.state == "device")
+                    .map(|d| d.serial.clone())
+            });
+
+        let Some(serial) = serial else {
+            self.notify(StatusLevel::Warning, "No online ADB device connected.");
+            return;
+        };
+
+        let (tx, rx) = mpsc::channel();
+        self.gfx_stats_rx = Some(rx);
+
+        std::thread::spawn(move || {
+            let res = adb
+                .query_gfxinfo(&serial, &pkg)
+                .map_err(|err| format!("{err:#}"));
+            let _ = tx.send(res);
+        });
     }
 }
 
@@ -2032,7 +2279,7 @@ mod tests {
 
     #[test]
     fn nav_tab_metadata_is_consistent() {
-        assert_eq!(NavTab::ALL.len(), 7);
+        assert_eq!(NavTab::ALL.len(), 8);
         for (idx, tab) in NavTab::ALL.iter().enumerate() {
             assert_eq!(tab.shortcut_hint(), (idx + 1).to_string());
             assert!(!tab.label().is_empty());
