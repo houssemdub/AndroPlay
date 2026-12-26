@@ -3,7 +3,7 @@
 use androplay_core::ThemeConfig;
 use androplay_input::{
     archero2_default_profile, GameInputProfile, GamepadBind, GamepadButton, KeyBindNode,
-    MacroSequence, MacroStep, NormPos,
+    MacroSequence, MacroStep, MovementPreset, NormPos,
 };
 use egui::{
     Align2, Color32, FontFamily, FontId, Pos2, Rect, RichText, Rounding, Sense, Stroke, Ui, Vec2,
@@ -168,6 +168,17 @@ impl KeymapperView {
                     };
                     self.drag_target = None;
                 }
+            }
+
+            ui.separator();
+
+            if ui.button("WASD").clicked() {
+                self.profile.set_movement_preset(MovementPreset::Wasd);
+                status_log = Some("Switched movement joystick to WASD (QWERTY)".to_string());
+            }
+            if ui.button("ZQSD").clicked() {
+                self.profile.set_movement_preset(MovementPreset::Zqsd);
+                status_log = Some("Switched movement joystick to ZQSD (AZERTY)".to_string());
             }
 
             ui.separator();
@@ -692,7 +703,29 @@ impl KeymapperView {
                             radius,
                         } => {
                             ui.label("Type:");
-                            ui.strong("WASD Joystick");
+                            ui.strong("Movement Joystick");
+                            ui.end_row();
+                            ui.label("Preset:");
+                            ui.horizontal(|ui| {
+                                if ui.small_button("WASD").clicked() {
+                                    *up = "W".to_string();
+                                    *down = "S".to_string();
+                                    *left = "A".to_string();
+                                    *right = "D".to_string();
+                                }
+                                if ui.small_button("ZQSD").clicked() {
+                                    *up = "Z".to_string();
+                                    *down = "S".to_string();
+                                    *left = "Q".to_string();
+                                    *right = "D".to_string();
+                                }
+                                if ui.small_button("Arrows").clicked() {
+                                    *up = "Up".to_string();
+                                    *down = "Down".to_string();
+                                    *left = "Left".to_string();
+                                    *right = "Right".to_string();
+                                }
+                            });
                             ui.end_row();
                             ui.label("Keys (U/D/L/R):");
                             ui.horizontal(|ui| {

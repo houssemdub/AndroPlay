@@ -20,7 +20,7 @@ pub use manager::ProfileLibrary;
 pub use profile::{
     all_presets, archero2_default_profile, blank_portrait_preset, fps_shooter_preset,
     moba_brawl_preset, GameInputProfile, GamepadBind, GamepadButton, KeyBindNode, MacroSequence,
-    MacroStep, NormPos, ProfileError,
+    MacroStep, MovementPreset, NormPos, ProfileError,
 };
 
 #[cfg(test)]

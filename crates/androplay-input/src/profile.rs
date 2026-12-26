@@ -226,6 +226,28 @@ pub enum KeyBindNode {
     },
 }
 
+/// Quick directional layout presets for virtual movement joysticks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MovementPreset {
+    /// Standard QWERTY `W / S / A / D` layout.
+    Wasd,
+    /// French AZERTY `Z / S / Q / D` layout.
+    Zqsd,
+    /// Arrow keys `Up / Down / Left / Right` layout.
+    Arrows,
+}
+
+impl MovementPreset {
+    /// Returns `(up, down, left, right)` key names for this movement preset.
+    pub const fn keys(self) -> (&'static str, &'static str, &'static str, &'static str) {
+        match self {
+            Self::Wasd => ("W", "S", "A", "D"),
+            Self::Zqsd => ("Z", "S", "Q", "D"),
+            Self::Arrows => ("Up", "Down", "Left", "Right"),
+        }
+    }
+}
+
 /// An individual action step inside a [`MacroSequence`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
@@ -370,6 +392,26 @@ impl GameInputProfile {
     pub fn load_json(path: impl AsRef<Path>) -> Result<Self, ProfileError> {
         let content = fs::read_to_string(path)?;
         Self::from_json(&content)
+    }
+
+    /// Updates all `WasdJoystick` nodes in this profile to the given [`MovementPreset`].
+    pub fn set_movement_preset(&mut self, preset: MovementPreset) {
+        let (u, d, l, r) = preset.keys();
+        for node in &mut self.nodes {
+            if let KeyBindNode::WasdJoystick {
+                up,
+                down,
+                left,
+                right,
+                ..
+            } = node
+            {
+                *up = u.to_string();
+                *down = d.to_string();
+                *left = l.to_string();
+                *right = r.to_string();
+            }
+        }
     }
 }
 
