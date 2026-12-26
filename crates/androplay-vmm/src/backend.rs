@@ -43,6 +43,16 @@ pub struct RunningInstance {
     pub backend: BackendKind,
     /// RFC 3339 UTC timestamp when the process was started.
     pub started_at: String,
+    /// Monotonic host instant when the process was started (not serialized).
+    #[serde(skip, default = "std::time::Instant::now")]
+    pub started_instant: std::time::Instant,
+}
+
+impl RunningInstance {
+    /// Returns the elapsed runtime in whole seconds since this instance was started.
+    pub fn elapsed_secs(&self) -> u64 {
+        self.started_instant.elapsed().as_secs()
+    }
 }
 
 struct ManagedProcess {
@@ -54,6 +64,7 @@ struct ManagedProcess {
 #[derive(Default)]
 pub struct InstanceManager {
     processes: HashMap<Uuid, ManagedProcess>,
+    recently_exited: Vec<(Uuid, u64)>,
 }
 
 impl InstanceManager {
@@ -61,6 +72,7 @@ impl InstanceManager {
     pub fn new() -> Self {
         Self {
             processes: HashMap::new(),
+            recently_exited: Vec::new(),
         }
     }
 
@@ -139,6 +151,7 @@ impl InstanceManager {
             pid,
             backend: instance.backend,
             started_at: Utc::now().to_rfc3339(),
+            started_instant: std::time::Instant::now(),
         };
 
         self.processes.insert(
@@ -152,8 +165,9 @@ impl InstanceManager {
         Ok(info)
     }
 
-    /// Terminates a running instance by ID and waits for process exit.
-    pub fn stop_instance(&mut self, instance_id: Uuid) -> Result<()> {
+    /// Terminates a running instance by ID, waits for process exit, and returns
+    /// the elapsed session runtime in seconds.
+    pub fn stop_instance(&mut self, instance_id: Uuid) -> Result<u64> {
         let Some(mut managed) = self.processes.remove(&instance_id) else {
             bail!("instance {instance_id} is not running");
         };
@@ -167,8 +181,9 @@ impl InstanceManager {
         }
 
         let _ = managed.child.wait();
-        info!(instance_id = %instance_id, pid = managed.info.pid, "stopped instance");
-        Ok(())
+        let elapsed = managed.info.elapsed_secs();
+        info!(instance_id = %instance_id, pid = managed.info.pid, elapsed_secs = elapsed, "stopped instance");
+        Ok(elapsed)
     }
 
     /// Returns `true` if the given instance has a live child process; reaps exited processes.
@@ -177,15 +192,35 @@ impl InstanceManager {
         self.processes.contains_key(&instance_id)
     }
 
+    /// Returns metadata for a specific running instance after reaping exited processes.
+    pub fn running_info(&mut self, id: Uuid) -> Option<RunningInstance> {
+        self.reap_exited();
+        self.processes.get(&id).map(|p| p.info.clone())
+    }
+
     /// Returns metadata for all currently running instances after reaping exited processes.
     pub fn active_instances(&mut self) -> Vec<RunningInstance> {
         self.reap_exited();
         self.processes.values().map(|p| p.info.clone()).collect()
     }
 
+    /// Reaps any exited child processes and returns `(instance_id, elapsed_secs)` for each
+    /// process that exited since the last call.
+    pub fn take_recently_exited(&mut self) -> Vec<(Uuid, u64)> {
+        self.reap_exited();
+        std::mem::take(&mut self.recently_exited)
+    }
+
     fn reap_exited(&mut self) {
-        self.processes
-            .retain(|_, managed| matches!(managed.child.try_wait(), Ok(None)));
+        let mut exited = Vec::new();
+        self.processes.retain(|id, managed| {
+            let alive = matches!(managed.child.try_wait(), Ok(None));
+            if !alive {
+                exited.push((*id, managed.info.elapsed_secs()));
+            }
+            alive
+        });
+        self.recently_exited.extend(exited);
     }
 }
 
@@ -423,4 +458,32 @@ fn build_crosvm_plan(
             instance.width, instance.height, instance.dpi
         )],
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn running_instance_elapsed_secs_is_non_negative() {
+        let info = RunningInstance {
+            instance_id: Uuid::new_v4(),
+            pid: 1234,
+            backend: BackendKind::QemuWhpx,
+            started_at: Utc::now().to_rfc3339(),
+            started_instant: std::time::Instant::now(),
+        };
+        assert!(info.elapsed_secs() < 5);
+    }
+
+    #[test]
+    fn instance_manager_take_recently_exited_drains_queue() {
+        let mut manager = InstanceManager::new();
+        let id = Uuid::new_v4();
+        manager.recently_exited.push((id, 42));
+
+        let drained = manager.take_recently_exited();
+        assert_eq!(drained, vec![(id, 42)]);
+        assert!(manager.take_recently_exited().is_empty());
+    }
 }

@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Local, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -259,6 +259,12 @@ pub struct InstanceConfig {
     pub avd_or_image_path: Option<String>,
     /// UTC timestamp when the instance was created.
     pub created_at: DateTime<Utc>,
+    /// UTC timestamp when the instance was last launched.
+    #[serde(default)]
+    pub last_used_at: Option<DateTime<Utc>>,
+    /// Cumulative runtime of this instance in seconds.
+    #[serde(default)]
+    pub total_runtime_secs: u64,
     /// Free-form user notes.
     pub notes: String,
 }
@@ -289,19 +295,55 @@ impl InstanceConfig {
             device_profile: DeviceProfile::rog_phone_8(),
             avd_or_image_path: None,
             created_at: Utc::now(),
+            last_used_at: None,
+            total_runtime_secs: 0,
             notes: String::new(),
         }
     }
 
     /// Clones this instance configuration with a new UUID, creation timestamp,
-    /// Android ID, and instance name.
+    /// Android ID, and instance name, resetting usage statistics.
     pub fn clone_instance(&self, new_name: impl Into<String>) -> Self {
         let mut cloned = self.clone();
         cloned.id = Uuid::new_v4();
         cloned.name = new_name.into();
         cloned.created_at = Utc::now();
+        cloned.last_used_at = None;
+        cloned.total_runtime_secs = 0;
         cloned.device_profile.android_id = DeviceProfile::generate_android_id();
         cloned
+    }
+}
+
+impl Default for InstanceConfig {
+    fn default() -> Self {
+        Self::create_preset_gaming_portrait("Default")
+    }
+}
+
+/// Formats a duration in seconds as `HH:MM:SS` (e.g., `00:12:45` or `01:24:05`).
+pub fn format_duration_hms(secs: u64) -> String {
+    let hours = secs / 3600;
+    let minutes = (secs % 3600) / 60;
+    let seconds = secs % 60;
+    format!("{hours:02}:{minutes:02}:{seconds:02}")
+}
+
+/// Formats an optional UTC timestamp in local time (e.g., `Today at 11:18 AM`,
+/// `Yesterday at 4:05 PM`, `Dec 26, 11:18`, or `Never`).
+pub fn format_last_used(dt: Option<DateTime<Utc>>) -> String {
+    let Some(utc) = dt else {
+        return "Never".to_string();
+    };
+    let local = utc.with_timezone(&Local);
+    let date = local.date_naive();
+    let today = Local::now().date_naive();
+    if date == today {
+        local.format("Today at %-I:%M %p").to_string()
+    } else if today.pred_opt() == Some(date) {
+        local.format("Yesterday at %-I:%M %p").to_string()
+    } else {
+        local.format("%b %d, %H:%M").to_string()
     }
 }
 
@@ -451,5 +493,50 @@ mod tests {
         assert_eq!(cfg, reloaded);
 
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn format_duration_hms_formats_correctly() {
+        assert_eq!(format_duration_hms(0), "00:00:00");
+        assert_eq!(format_duration_hms(59), "00:00:59");
+        assert_eq!(format_duration_hms(765), "00:12:45");
+        assert_eq!(format_duration_hms(5045), "01:24:05");
+        assert_eq!(format_duration_hms(360_000), "100:00:00");
+    }
+
+    #[test]
+    fn format_last_used_formats_relative_and_never() {
+        assert_eq!(format_last_used(None), "Never");
+
+        let now = Utc::now();
+        let today_str = format_last_used(Some(now));
+        assert!(today_str.starts_with("Today at "), "got: {today_str}");
+
+        let yesterday = now - chrono::Duration::days(1);
+        let yesterday_str = format_last_used(Some(yesterday));
+        assert!(
+            yesterday_str.starts_with("Yesterday at "),
+            "got: {yesterday_str}"
+        );
+
+        let older = now - chrono::Duration::days(10);
+        let older_str = format_last_used(Some(older));
+        assert!(!older_str.starts_with("Today"), "got: {older_str}");
+        assert!(!older_str.starts_with("Yesterday"), "got: {older_str}");
+        assert!(older_str.contains(','), "got: {older_str}");
+    }
+
+    #[test]
+    fn clone_resets_usage_fields_and_default_initializes_them() {
+        let mut original = InstanceConfig::default();
+        assert_eq!(original.last_used_at, None);
+        assert_eq!(original.total_runtime_secs, 0);
+
+        original.last_used_at = Some(Utc::now());
+        original.total_runtime_secs = 420;
+
+        let cloned = original.clone_instance("Cloned");
+        assert_eq!(cloned.last_used_at, None);
+        assert_eq!(cloned.total_runtime_secs, 0);
     }
 }

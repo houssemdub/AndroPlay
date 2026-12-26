@@ -5,6 +5,15 @@
 <h1 align="center">AndroPlay</h1>
 
 <p align="center">
+  <img src="https://img.shields.io/badge/Rust-1.99+-00E5A3?style=for-the-badge&logo=rust&logoColor=0A0E14&labelColor=10161F" alt="Rust" />
+  <img src="https://img.shields.io/badge/Windows_11-WHPX-00E5A3?style=for-the-badge&logo=windows&logoColor=0A0E14&labelColor=10161F" alt="Windows 11 WHPX" />
+  <img src="https://img.shields.io/badge/UI-egui_%2F_eframe-00E5A3?style=for-the-badge&labelColor=10161F" alt="egui eframe" />
+  <img src="https://img.shields.io/badge/GPU-Vulkan_%2F_DX12-00E5A3?style=for-the-badge&labelColor=10161F" alt="GPU Vulkan DX12" />
+  <img src="https://img.shields.io/badge/License-GPLv3+-00E5A3?style=for-the-badge&labelColor=10161F" alt="License GPLv3+" />
+  <img src="https://img.shields.io/badge/Version-0.1.0-00E5A3?style=for-the-badge&labelColor=10161F" alt="Version 0.1.0" />
+</p>
+
+<p align="center">
   A 100% free, open-source, zero-bloat, GPU-accelerated <strong>Rust</strong> Android emulator manager, VMM launcher, and low-latency gaming input/macro studio for Windows 11.
 </p>
 

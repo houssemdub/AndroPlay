@@ -5,9 +5,11 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use androplay_core::{
-    probe_host_hardware, AppConfig, BackendKind, CpuAffinityMode, DeviceProfile, FpsCap,
-    GpuBackend, HostHardwareInfo, InstanceConfig, Orientation, ThemeConfig,
+    format_duration_hms, format_last_used, probe_host_hardware, AppConfig, BackendKind,
+    CpuAffinityMode, DeviceProfile, FpsCap, GpuBackend, HostHardwareInfo, InstanceConfig,
+    Orientation, ThemeConfig,
 };
+use chrono::Utc;
 use androplay_input::KeymapperEngine;
 use androplay_vmm::{
     build_launch_plan, create_avd_if_missing, discover_runtimes, generate_avd_config_ini,
@@ -211,6 +213,24 @@ impl AndroPlayApp {
                 }
             }
         }
+
+        let exited = self.instance_manager.take_recently_exited();
+        if !exited.is_empty() {
+            for (id, elapsed) in exited {
+                if let Some(inst) = self.config.instances.iter_mut().find(|i| i.id == id) {
+                    inst.total_runtime_secs = inst.total_runtime_secs.saturating_add(elapsed);
+                    let name = inst.name.clone();
+                    self.log(format!(
+                        "Instance '{name}' exited (session {})",
+                        format_duration_hms(elapsed)
+                    ));
+                }
+            }
+            if let Err(err) = self.config.save(&self.config_path) {
+                self.log(format!("Failed to persist runtime on exit: {err}"));
+            }
+        }
+
         ctx.request_repaint_after(Duration::from_secs(1));
     }
 
@@ -290,97 +310,98 @@ impl AndroPlayApp {
                     .inner_margin(egui::Margin::symmetric(14.0, 8.0)),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    // Brand emblem
-                    if let Some(tex) = &self.logo_texture {
-                        ui.add(
-                            egui::Image::new(tex)
-                                .fit_to_exact_size(Vec2::splat(28.0)),
-                        );
-                    } else {
-                        pill_badge(ui, "AP", accent, true);
+                ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                    if accent_button(ui, &self.theme, "Save").clicked() {
+                        self.save_config();
                     }
-                    ui.label(
-                        RichText::new("ANDROPLAY")
-                            .size(16.0)
-                            .color(primary)
-                            .strong(),
-                    );
-                    ui.label(
-                        RichText::new("v0.1 // RUST")
-                            .font(FontId::new(11.0, FontFamily::Monospace))
-                            .color(muted),
-                    );
+                    ui.add_space(6.0);
 
-                    ui.separator();
-
-                    // Live CPU sparkline + RAM %
-                    ui.allocate_ui(Vec2::new(68.0, 20.0), |ui| {
-                        sparkline(ui, &self.cpu_history, accent, 20.0, 100.0);
-                    });
-                    ui.label(
-                        RichText::new(format!("CPU {:>2.0}%", self.current_cpu_pct))
-                            .font(FontId::new(11.5, FontFamily::Monospace))
-                            .color(primary),
-                    );
-
-                    let ram_pct = self.ram_history.last().copied().unwrap_or(0.0);
-                    let ram_ratio = (ram_pct / 100.0).clamp(0.0, 1.0);
-                    ui.add(
-                        egui::ProgressBar::new(ram_ratio)
-                            .desired_width(52.0)
-                            .desired_height(8.0)
-                            .fill(Color32::from_rgb(94, 178, 255)),
-                    );
-                    ui.label(
-                        RichText::new(format!("RAM {:>2.0}%", ram_pct))
-                            .font(FontId::new(11.5, FontFamily::Monospace))
-                            .color(primary),
-                    );
-
-                    ui.separator();
-
-                    // Hardware pills
-                    let gpu_label = self
-                        .host_info
-                        .gpu_names
-                        .first()
-                        .map(|g| compact_gpu_label(g))
-                        .unwrap_or_else(|| "Unknown GPU".to_string());
-                    pill_badge(ui, &gpu_label, muted, false);
-
-                    let hz = self.host_info.primary_refresh_hz;
-                    let hz_color = if hz >= 120 {
-                        GREEN
-                    } else if hz <= 60 {
-                        AMBER
-                    } else {
-                        accent
-                    };
-                    pill_badge(ui, &format!("{hz} Hz"), hz_color, false);
-
-                    if self.host_info.whpx_supported {
-                        pill_badge(ui, "WHPX READY", GREEN, false);
-                    } else {
-                        pill_badge(ui, "NO WHPX", AMBER, false);
-                    }
-
-                    let adb_color = if self.adb_devices.is_empty() {
-                        muted
-                    } else {
-                        accent
-                    };
-                    pill_badge(
-                        ui,
-                        &format!("ADB: {}", self.adb_devices.len()),
-                        adb_color,
-                        false,
-                    );
-
-                    ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                        if accent_button(ui, &self.theme, "Save").clicked() {
-                            self.save_config();
+                    ui.with_layout(Layout::left_to_right(egui::Align::Center), |ui| {
+                        // Brand emblem
+                        if let Some(tex) = &self.logo_texture {
+                            ui.add(
+                                egui::Image::new(tex)
+                                    .fit_to_exact_size(Vec2::splat(28.0)),
+                            );
+                        } else {
+                            pill_badge(ui, "AP", accent, true);
                         }
+                        ui.label(
+                            RichText::new("ANDROPLAY")
+                                .size(16.0)
+                                .color(primary)
+                                .strong(),
+                        );
+                        ui.label(
+                            RichText::new("v0.1 // RUST")
+                                .font(FontId::new(11.0, FontFamily::Monospace))
+                                .color(muted),
+                        );
+
+                        ui.separator();
+
+                        // Live CPU sparkline + RAM %
+                        ui.allocate_ui(Vec2::new(68.0, 20.0), |ui| {
+                            sparkline(ui, &self.cpu_history, accent, 20.0, 100.0);
+                        });
+                        ui.label(
+                            RichText::new(format!("CPU {:>2.0}%", self.current_cpu_pct))
+                                .font(FontId::new(11.5, FontFamily::Monospace))
+                                .color(primary),
+                        );
+
+                        let ram_pct = self.ram_history.last().copied().unwrap_or(0.0);
+                        let ram_ratio = (ram_pct / 100.0).clamp(0.0, 1.0);
+                        ui.add(
+                            egui::ProgressBar::new(ram_ratio)
+                                .desired_width(52.0)
+                                .desired_height(8.0)
+                                .fill(Color32::from_rgb(94, 178, 255)),
+                        );
+                        ui.label(
+                            RichText::new(format!("RAM {:>2.0}%", ram_pct))
+                                .font(FontId::new(11.5, FontFamily::Monospace))
+                                .color(primary),
+                        );
+
+                        ui.separator();
+
+                        // Hardware pills
+                        let gpu_label = self
+                            .host_info
+                            .gpu_names
+                            .first()
+                            .map(|g| compact_gpu_label(g))
+                            .unwrap_or_else(|| "Unknown GPU".to_string());
+                        pill_badge(ui, &gpu_label, muted, false);
+
+                        let hz = self.host_info.primary_refresh_hz;
+                        let hz_color = if hz >= 120 {
+                            GREEN
+                        } else if hz <= 60 {
+                            AMBER
+                        } else {
+                            accent
+                        };
+                        pill_badge(ui, &format!("{hz} Hz"), hz_color, false);
+
+                        if self.host_info.whpx_supported {
+                            pill_badge(ui, "WHPX READY", GREEN, false);
+                        } else {
+                            pill_badge(ui, "NO WHPX", AMBER, false);
+                        }
+
+                        let adb_color = if self.adb_devices.is_empty() {
+                            muted
+                        } else {
+                            accent
+                        };
+                        pill_badge(
+                            ui,
+                            &format!("ADB: {}", self.adb_devices.len()),
+                            adb_color,
+                            false,
+                        );
                     });
                 });
             });
@@ -720,35 +741,45 @@ impl AndroPlayApp {
                             });
                         });
 
-                        ui.add_space(3.0);
-                        ui.label(
-                            RichText::new(format!(
-                                "{}×{} · {} DPI · {} · {}C / {} MB · {}",
-                                inst.width,
-                                inst.height,
-                                inst.dpi,
-                                format_fps(inst.fps_cap),
-                                inst.cpu_cores,
-                                inst.ram_mb,
-                                inst.gpu,
-                            ))
-                            .font(FontId::new(11.5, FontFamily::Monospace))
-                            .color(muted),
-                        );
-                        ui.label(
-                            RichText::new(format!(
-                                "Spoof: {} {}",
-                                inst.device_profile.manufacturer, inst.device_profile.model
-                            ))
-                            .font(FontId::new(11.5, FontFamily::Proportional))
-                            .color(muted),
-                        );
-
                         ui.add_space(4.0);
-                        let uptime_str = active_info
-                            .map(|info| format!("PID {}", info.pid))
-                            .unwrap_or_else(|| "00:00".to_string());
-                        let status_str = if running { "ONLINE" } else { "IDLE" };
+                        ui.horizontal_wrapped(|ui| {
+                            pill_badge(
+                                ui,
+                                &format!("{}×{}", inst.width, inst.height),
+                                primary,
+                                false,
+                            );
+                            pill_badge(ui, &format!("{} DPI", inst.dpi), muted, false);
+                            pill_badge(ui, format_fps(inst.fps_cap), accent, false);
+                            pill_badge(
+                                ui,
+                                &format!("{}C / {} MB", inst.cpu_cores, inst.ram_mb),
+                                muted,
+                                false,
+                            );
+                            pill_badge(ui, &inst.gpu.to_string(), muted, false);
+                            pill_badge(
+                                ui,
+                                &format!(
+                                    "Spoof: {} {}",
+                                    inst.device_profile.manufacturer, inst.device_profile.model
+                                ),
+                                muted,
+                                false,
+                            );
+                        });
+
+                        ui.add_space(6.0);
+                        let live_elapsed = active_info.map(|info| info.elapsed_secs()).unwrap_or(0);
+                        let total_playtime = inst.total_runtime_secs.saturating_add(live_elapsed);
+                        let uptime_text = if running {
+                            format!("Uptime: {}", format_duration_hms(live_elapsed))
+                        } else {
+                            "Uptime: 00:00:00 (Idle)".to_string()
+                        };
+                        let last_used_text =
+                            format!("Last Used: {}", format_last_used(inst.last_used_at));
+
                         egui::Frame::none()
                             .fill(bg_primary)
                             .stroke(Stroke::new(
@@ -756,15 +787,27 @@ impl AndroPlayApp {
                                 Color32::from_rgba_unmultiplied(muted.r(), muted.g(), muted.b(), 45),
                             ))
                             .rounding(Rounding::same(4.0))
-                            .inner_margin(egui::Margin::symmetric(8.0, 3.0))
+                            .inner_margin(egui::Margin::symmetric(8.0, 5.0))
                             .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
                                 ui.label(
                                     RichText::new(format!(
-                                        "DISK: {} GB  ·  UPTIME: {}  ·  STATUS: {}",
-                                        inst.disk_gb, uptime_str, status_str
+                                        "Disk: {} GB  |  Total Playtime: {}",
+                                        inst.disk_gb,
+                                        format_duration_hms(total_playtime)
                                     ))
                                     .font(FontId::new(10.5, FontFamily::Monospace))
-                                    .color(if running { GREEN } else { muted }),
+                                    .color(primary),
+                                );
+                                ui.label(
+                                    RichText::new(uptime_text)
+                                        .font(FontId::new(10.5, FontFamily::Monospace))
+                                        .color(if running { GREEN } else { muted }),
+                                );
+                                ui.label(
+                                    RichText::new(last_used_text)
+                                        .font(FontId::new(10.5, FontFamily::Monospace))
+                                        .color(muted),
                                 );
                             });
 
@@ -773,10 +816,31 @@ impl AndroPlayApp {
                             if running {
                                 if ui.button("Stop").clicked() {
                                     match self.instance_manager.stop_instance(inst.id) {
-                                        Ok(()) => self.notify(
-                                            StatusLevel::Info,
-                                            format!("Stopped '{}'", inst.name),
-                                        ),
+                                        Ok(elapsed) => {
+                                            if let Some(cfg_inst) = self
+                                                .config
+                                                .instances
+                                                .iter_mut()
+                                                .find(|i| i.id == inst.id)
+                                            {
+                                                cfg_inst.total_runtime_secs = cfg_inst
+                                                    .total_runtime_secs
+                                                    .saturating_add(elapsed);
+                                            }
+                                            if let Err(err) = self.config.save(&self.config_path) {
+                                                self.log(format!(
+                                                    "Failed to persist total_runtime_secs: {err}"
+                                                ));
+                                            }
+                                            self.notify(
+                                                StatusLevel::Info,
+                                                format!(
+                                                    "Stopped '{}' (session {})",
+                                                    inst.name,
+                                                    format_duration_hms(elapsed)
+                                                ),
+                                            );
+                                        }
                                         Err(err) => self.notify(
                                             StatusLevel::Error,
                                             format!("Stop failed: {err}"),
@@ -1719,10 +1783,18 @@ impl AndroPlayApp {
             }
         }
         match self.instance_manager.launch_instance(inst, &self.runtimes) {
-            Ok(info) => self.notify(
-                StatusLevel::Success,
-                format!("Started '{}' (PID {})", inst.name, info.pid),
-            ),
+            Ok(info) => {
+                if let Some(cfg_inst) = self.config.instances.iter_mut().find(|i| i.id == inst.id) {
+                    cfg_inst.last_used_at = Some(Utc::now());
+                }
+                if let Err(err) = self.config.save(&self.config_path) {
+                    self.log(format!("Failed to persist last_used_at: {err}"));
+                }
+                self.notify(
+                    StatusLevel::Success,
+                    format!("Started '{}' (PID {})", inst.name, info.pid),
+                );
+            }
             Err(err) => self.notify(
                 StatusLevel::Error,
                 format!("Failed to start '{}': {err}", inst.name),

@@ -221,6 +221,7 @@ dependencies = [
  "androplay-input",
  "androplay-vmm",
  "anyhow",
+ "chrono",
  "eframe",
  "egui",
  "image",
