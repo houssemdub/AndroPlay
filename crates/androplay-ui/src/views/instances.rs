@@ -4,7 +4,7 @@ use androplay_core::{
     format_duration_hms, format_last_used, BackendKind, CpuAffinityMode, FpsCap, InstanceConfig,
     Orientation,
 };
-use androplay_vmm::{build_launch_plan, LaunchPlan};
+use androplay_vmm::{build_launch_plan, clone_avd_data, sanitize_avd_name, LaunchPlan};
 use egui::{
     Align, Color32, FontFamily, FontId, Frame, Layout, Margin, RichText, Rounding, Sense, Stroke,
     Ui, Vec2,
@@ -157,10 +157,7 @@ fn render_toolbar_trailing_rtl(state: &mut AppState, ui: &mut Ui) {
         .clicked()
     {
         if let Some(inst) = selected {
-            let clone_name = format!("{} Copy", inst.name);
-            let cloned = inst.clone_instance(clone_name);
-            state.add_instance(cloned);
-            state.confirm_delete_id = None;
+            perform_clone_instance(state, &inst);
         }
     }
 }
@@ -177,10 +174,7 @@ fn render_toolbar_trailing_ltr(state: &mut AppState, ui: &mut Ui) {
         .clicked()
     {
         if let Some(inst) = selected.clone() {
-            let clone_name = format!("{} Copy", inst.name);
-            let cloned = inst.clone_instance(clone_name);
-            state.add_instance(cloned);
-            state.confirm_delete_id = None;
+            perform_clone_instance(state, &inst);
         }
     }
 
@@ -227,6 +221,44 @@ fn perform_delete_instance(state: &mut AppState, id: Uuid, name: &str) {
     }
     state.confirm_delete_id = None;
     state.notify(StatusLevel::Info, format!("Deleted instance '{name}'"));
+}
+
+fn perform_clone_instance(state: &mut AppState, inst: &InstanceConfig) {
+    let clone_name = format!("{} Copy", inst.name);
+    let mut cloned = inst.clone_instance(clone_name.clone());
+
+    if inst.backend == BackendKind::AndroidSdk {
+        let src_avd = inst
+            .avd_or_image_path
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&inst.name);
+        let dst_avd = sanitize_avd_name(&clone_name);
+        match clone_avd_data(src_avd, &dst_avd) {
+            Ok(dst_dir) => {
+                cloned.avd_or_image_path = Some(dst_avd);
+                state.add_instance(cloned);
+                state.confirm_delete_id = None;
+                state.notify(
+                    StatusLevel::Success,
+                    format!(
+                        "Cloned '{}' with AVD userdata to {}",
+                        inst.name,
+                        dst_dir.display()
+                    ),
+                );
+                return;
+            }
+            Err(err) => {
+                state.log(format!(
+                    "AVD disk clone skipped ({err}); cloned config only"
+                ));
+            }
+        }
+    }
+
+    state.add_instance(cloned);
+    state.confirm_delete_id = None;
 }
 
 fn render_empty_blueprints(state: &mut AppState, ui: &mut Ui) {

@@ -178,6 +178,96 @@ pub fn create_avd_if_missing(
     Ok(avd_dir)
 }
 
+/// Clones an existing Android AVD directory and `.ini` descriptor to a new AVD name,
+/// preserving installed apps, Google Play login, and userdata while skipping `.lock` files.
+pub fn clone_avd_data(source_avd_name: &str, target_avd_name: &str) -> Result<PathBuf> {
+    let avd_root = default_avd_root()
+        .context("USERPROFILE environment variable is not set; cannot locate .android\\avd")?;
+    clone_avd_data_in_root(&avd_root, source_avd_name, target_avd_name)
+}
+
+fn clone_avd_data_in_root(
+    avd_root: &Path,
+    source_avd_name: &str,
+    target_avd_name: &str,
+) -> Result<PathBuf> {
+    let src_name = sanitize_avd_name(source_avd_name);
+    let dst_name = sanitize_avd_name(target_avd_name);
+
+    let src_dir = avd_root.join(format!("{src_name}.avd"));
+    let dst_dir = avd_root.join(format!("{dst_name}.avd"));
+
+    if !src_dir.is_dir() {
+        bail!("source AVD directory not found: {}", src_dir.display());
+    }
+    if dst_dir.exists() {
+        bail!("target AVD directory already exists: {}", dst_dir.display());
+    }
+
+    copy_dir_skipping_locks(&src_dir, &dst_dir)?;
+
+    let src_ini = avd_root.join(format!("{src_name}.ini"));
+    let dst_ini = avd_root.join(format!("{dst_name}.ini"));
+    if src_ini.is_file() {
+        let raw = fs::read_to_string(&src_ini)?;
+        let updated = rewrite_avd_ini(&raw, &dst_dir, &dst_name);
+        fs::write(&dst_ini, updated)?;
+    } else {
+        let ini_content = format!(
+            "avd.ini.encoding=UTF-8\npath={}\npath.rel=avd\\{dst_name}.avd\ntarget=android-34\n",
+            dst_dir.display()
+        );
+        fs::write(&dst_ini, ini_content)?;
+    }
+
+    let dst_cfg = dst_dir.join("config.ini");
+    if dst_cfg.is_file() {
+        let raw = fs::read_to_string(&dst_cfg)?;
+        let merged = merge_config_ini(
+            &raw,
+            &format!("AvdId = {dst_name}\navd.ini.displayname = {dst_name}"),
+        );
+        fs::write(&dst_cfg, merged)?;
+    }
+
+    Ok(dst_dir)
+}
+
+fn copy_dir_skipping_locks(src: &Path, dst: &Path) -> Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str.ends_with(".lock") {
+            continue;
+        }
+        let src_path = entry.path();
+        let dst_path = dst.join(&name);
+        if src_path.is_dir() {
+            copy_dir_skipping_locks(&src_path, &dst_path)?;
+        } else {
+            fs::copy(&src_path, &dst_path)?;
+        }
+    }
+    Ok(())
+}
+
+fn rewrite_avd_ini(raw: &str, dst_dir: &Path, dst_name: &str) -> String {
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("path=") {
+            out.push(format!("path={}", dst_dir.display()));
+        } else if trimmed.starts_with("path.rel=") {
+            out.push(format!("path.rel=avd\\{dst_name}.avd"));
+        } else {
+            out.push(line.to_string());
+        }
+    }
+    out.join("\n")
+}
+
 /// Merges `key=value` override lines from `overrides` into `existing` `config.ini` content,
 /// preserving existing keys (such as `image.sysdir.1` and `abi.type`) that are not overridden.
 pub fn merge_config_ini(existing: &str, overrides: &str) -> String {
@@ -355,5 +445,36 @@ disk.dataPartition.size=6442450944";
         assert!(merged.contains("hw.keyboard=yes"));
         assert!(!merged.contains("hw.cpu.ncore=2"));
         assert!(!merged.contains("hw.ramSize=2048"));
+    }
+
+    #[test]
+    fn clone_avd_data_in_root_copies_files_skips_locks_and_updates_ini() {
+        let tmp = std::env::temp_dir().join(format!("androplay_avd_clone_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let src_dir = tmp.join("Base_AVD.avd");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::write(src_dir.join("userdata-qemu.img"), b"user-data").unwrap();
+        fs::write(src_dir.join("hardware-qemu.ini.lock"), b"lock").unwrap();
+        fs::write(src_dir.join("config.ini"), "AvdId=Base_AVD\nhw.cpu.ncore=6\n").unwrap();
+        fs::write(
+            tmp.join("Base_AVD.ini"),
+            format!(
+                "avd.ini.encoding=UTF-8\npath={}\npath.rel=avd\\Base_AVD.avd\n",
+                src_dir.display()
+            ),
+        )
+        .unwrap();
+
+        let dst_dir = clone_avd_data_in_root(&tmp, "Base_AVD", "Cloned AVD").unwrap();
+        assert!(dst_dir.join("userdata-qemu.img").is_file());
+        assert!(!dst_dir.join("hardware-qemu.ini.lock").exists());
+
+        let dst_ini = fs::read_to_string(tmp.join("Cloned_AVD.ini")).unwrap();
+        assert!(dst_ini.contains("path.rel=avd\\Cloned_AVD.avd"));
+
+        let dst_cfg = fs::read_to_string(dst_dir.join("config.ini")).unwrap();
+        assert!(dst_cfg.contains("AvdId = Cloned_AVD"));
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

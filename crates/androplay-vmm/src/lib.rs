@@ -10,8 +10,8 @@ pub use backend::{
     build_launch_plan, generate_avd_config_ini, InstanceManager, LaunchPlan, RunningInstance,
 };
 pub use bootstrap::{
-    androplay_sdk_dir, create_avd_if_missing, install_qemu_via_winget, merge_config_ini,
-    sanitize_avd_name,
+    androplay_sdk_dir, clone_avd_data, create_avd_if_missing, install_qemu_via_winget,
+    merge_config_ini, sanitize_avd_name,
 };
 pub use discovery::{discover_runtimes, RuntimeDiscovery};
 
