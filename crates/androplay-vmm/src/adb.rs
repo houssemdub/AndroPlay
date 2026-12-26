@@ -85,8 +85,15 @@ impl AdbClient {
     }
 
     fn run_adb(&self, args: &[&str]) -> Result<String> {
-        let output = Command::new(&self.adb_path)
-            .args(args)
+        let mut command = Command::new(&self.adb_path);
+        command.args(args);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        let output = command
             .output()
             .with_context(|| {
                 format!(

@@ -31,6 +31,7 @@ fn main() -> eframe::Result<()> {
             .with_inner_size([1360.0, 860.0])
             .with_min_inner_size([960.0, 640.0])
             .with_icon(icon),
+        multisampling: 0,
         ..Default::default()
     };
 

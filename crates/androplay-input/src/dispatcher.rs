@@ -136,7 +136,15 @@ impl InputDispatcher for AdbInputDispatcher {
             return Ok(());
         }
 
-        let output = Command::new(&self.adb_path).args(&args).output()?;
+        let mut command = Command::new(&self.adb_path);
+        command.args(&args);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        let output = command.output()?;
         if !output.status.success() {
             return Err(InputError::CommandFailed {
                 code: output.status.code().unwrap_or(-1),

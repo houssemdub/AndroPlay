@@ -1,8 +1,8 @@
 //! Centralized application state, navigation tabs, telemetry polling, and runtime actions.
 
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver};
-use std::time::{Duration, Instant};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::Duration;
 
 use androplay_core::{
     format_duration_hms, probe_host_hardware, AppConfig, BackendKind, CpuAffinityMode, FpsCap,
@@ -157,6 +157,14 @@ impl LogFilter {
     }
 }
 
+/// Snapshot pushed periodically from the background telemetry & ADB poller thread.
+pub struct BgTelemetryUpdate {
+    cpu_pct: f32,
+    used_ram_gb: f32,
+    total_ram_gb: f32,
+    adb_devices: Option<Vec<AdbDevice>>,
+}
+
 /// Shared application state for the AndroPlay desktop UI.
 pub struct AppState {
     /// Live editable application configuration.
@@ -203,12 +211,10 @@ pub struct AppState {
     pub custom_affinity_hex: String,
     /// Rolling terminal activity log entries.
     pub activity_log: Vec<String>,
-    /// `sysinfo` handle used for CPU and memory polling.
-    pub sys_monitor: System,
-    /// Timestamp of the last 1-second telemetry sample.
-    pub last_telemetry_poll: Instant,
-    /// Monotonic counter of 1-second telemetry ticks.
-    pub telemetry_ticks: u64,
+    /// Channel receiving periodic CPU, RAM, and ADB snapshots from the background worker.
+    telemetry_rx: Receiver<BgTelemetryUpdate>,
+    /// Channel used to wake/update the background ADB poller with an updated `adb.exe` path.
+    telemetry_wake_tx: Sender<Option<PathBuf>>,
     /// Rolling CPU utilization samples (`0.0..=100.0`).
     pub cpu_history: Vec<f32>,
     /// Rolling RAM utilization samples (`0.0..=100.0`).
@@ -257,9 +263,7 @@ impl AppState {
 
         let host_info = probe_host_hardware();
         let runtimes = discover_runtimes();
-        let adb_devices = AdbClient::from_discovery(&runtimes)
-            .and_then(|client| client.devices())
-            .unwrap_or_default();
+        let adb_devices = Vec::new();
 
         let custom_affinity_hex = config
             .instances
@@ -271,7 +275,6 @@ impl AppState {
             .unwrap_or_else(|| "FF".to_string());
 
         let mut sys_monitor = System::new();
-        sys_monitor.refresh_cpu_usage();
         sys_monitor.refresh_memory();
         let total_ram_gb = sys_monitor.total_memory() as f32 / (1024.0 * 1024.0 * 1024.0);
         let used_ram_gb = sys_monitor.used_memory() as f32 / (1024.0 * 1024.0 * 1024.0);
@@ -280,6 +283,16 @@ impl AppState {
         } else {
             0.0
         };
+
+        let (telemetry_tx, telemetry_rx) = mpsc::channel();
+        let (telemetry_wake_tx, telemetry_wake_rx) = mpsc::channel();
+        spawn_telemetry_worker(
+            cc.egui_ctx.clone(),
+            runtimes.adb_path.clone(),
+            sys_monitor,
+            telemetry_tx,
+            telemetry_wake_rx,
+        );
 
         logs.push(format!(
             "Host: {} ({}P/{}L cores, {} MB RAM, {} Hz, WHPX={})",
@@ -317,9 +330,8 @@ impl AppState {
             package_to_launch: "com.xq.archeroii".to_string(),
             custom_affinity_hex,
             activity_log: logs,
-            sys_monitor,
-            last_telemetry_poll: Instant::now(),
-            telemetry_ticks: 0,
+            telemetry_rx,
+            telemetry_wake_tx,
             cpu_history: vec![0.0; 12],
             ram_history: vec![ram_pct; 12],
             current_cpu_pct: 0.0,
@@ -391,36 +403,21 @@ impl AppState {
         self.notify(StatusLevel::Success, format!("Created instance '{name}'"));
     }
 
-    /// Re-scans host runtimes (`adb`, `emulator`, `qemu`, `crosvm`, `wsa`) and connected ADB devices.
+    /// Re-scans host runtimes (`adb`, `emulator`, `qemu`, `crosvm`, `wsa`) and triggers async ADB refresh.
     pub fn refresh_runtimes_and_devices(&mut self) {
         self.runtimes = discover_runtimes();
-        let mut adb_err: Option<String> = None;
-        self.adb_devices = match AdbClient::from_discovery(&self.runtimes) {
-            Ok(client) => match client.devices() {
-                Ok(devs) => devs,
-                Err(err) => {
-                    adb_err = Some(err.to_string());
-                    Vec::new()
-                }
-            },
-            Err(_) => Vec::new(),
-        };
-        if let Some(err) = adb_err {
-            self.notify(StatusLevel::Warning, format!("ADB devices query failed: {err}"));
-        } else {
-            self.notify(
-                StatusLevel::Info,
-                format!(
-                    "Refreshed runtimes: adb={}, emulator={}, qemu={}, crosvm={}, wsa={}, adb_devices={}",
-                    self.runtimes.adb_path.is_some(),
-                    self.runtimes.android_emulator_path.is_some(),
-                    self.runtimes.qemu_path.is_some(),
-                    self.runtimes.crosvm_path.is_some(),
-                    self.runtimes.wsa_installed,
-                    self.adb_devices.len()
-                ),
-            );
-        }
+        let _ = self.telemetry_wake_tx.send(self.runtimes.adb_path.clone());
+        self.notify(
+            StatusLevel::Info,
+            format!(
+                "Refreshed runtimes: adb={}, emulator={}, qemu={}, crosvm={}, wsa={}",
+                self.runtimes.adb_path.is_some(),
+                self.runtimes.android_emulator_path.is_some(),
+                self.runtimes.qemu_path.is_some(),
+                self.runtimes.crosvm_path.is_some(),
+                self.runtimes.wsa_installed,
+            ),
+        );
     }
 
     /// Validates backend prerequisites, bootstraps AVDs if needed, and launches `inst`.
@@ -686,34 +683,22 @@ impl AppState {
         }
     }
 
-    /// Polls CPU, RAM, ADB devices (every 5s), and exited VM instances, scheduling a 1s repaint.
-    pub fn poll_telemetry(&mut self, ctx: &egui::Context) {
-        let now = Instant::now();
-        if now.duration_since(self.last_telemetry_poll) >= Duration::from_secs(1) {
-            self.last_telemetry_poll = now;
-            self.sys_monitor.refresh_cpu_usage();
-            self.sys_monitor.refresh_memory();
-
-            self.current_cpu_pct = self.sys_monitor.global_cpu_usage().clamp(0.0, 100.0);
-            self.total_ram_gb =
-                self.sys_monitor.total_memory() as f32 / (1024.0 * 1024.0 * 1024.0);
-            self.used_ram_gb = self.sys_monitor.used_memory() as f32 / (1024.0 * 1024.0 * 1024.0);
+    /// Drains telemetry & ADB snapshots from the background worker without blocking the UI thread,
+    /// and updates runtime totals for any recently exited VM instances.
+    pub fn poll_telemetry(&mut self, _ctx: &egui::Context) {
+        while let Ok(update) = self.telemetry_rx.try_recv() {
+            self.current_cpu_pct = update.cpu_pct;
+            self.used_ram_gb = update.used_ram_gb;
+            self.total_ram_gb = update.total_ram_gb;
             let ram_pct = if self.total_ram_gb > 0.0 {
                 ((self.used_ram_gb / self.total_ram_gb) * 100.0).clamp(0.0, 100.0)
             } else {
                 0.0
             };
-
             push_history(&mut self.cpu_history, self.current_cpu_pct);
             push_history(&mut self.ram_history, ram_pct);
-
-            self.telemetry_ticks = self.telemetry_ticks.wrapping_add(1);
-            if self.telemetry_ticks % 5 == 0 {
-                if let Ok(client) = AdbClient::from_discovery(&self.runtimes) {
-                    if let Ok(devs) = client.devices() {
-                        self.adb_devices = devs;
-                    }
-                }
+            if let Some(devs) = update.adb_devices {
+                self.adb_devices = devs;
             }
         }
 
@@ -735,8 +720,6 @@ impl AppState {
                 self.saved_config = self.config.clone();
             }
         }
-
-        ctx.request_repaint_after(Duration::from_secs(1));
     }
 
     /// Polls background worker channels (such as QEMU `winget` install) and active keymapper repaints.
@@ -804,6 +787,62 @@ pub fn preset_wsa_bridge(name: impl Into<String>) -> InstanceConfig {
     inst.backend = BackendKind::WsaAdb;
     inst.gpu = GpuBackend::AngleD3d11;
     inst
+}
+
+fn spawn_telemetry_worker(
+    ctx: egui::Context,
+    initial_adb_path: Option<PathBuf>,
+    mut sys_monitor: System,
+    tx: Sender<BgTelemetryUpdate>,
+    wake_rx: Receiver<Option<PathBuf>>,
+) {
+    let _ = std::thread::Builder::new()
+        .name("androplay-telemetry".to_string())
+        .spawn(move || {
+            let mut adb_path = initial_adb_path;
+            let mut tick: u64 = 0;
+
+            loop {
+                let force_adb = match wake_rx.recv_timeout(Duration::from_secs(1)) {
+                    Ok(updated_path) => {
+                        adb_path = updated_path;
+                        true
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => false,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                };
+
+                sys_monitor.refresh_cpu_usage();
+                sys_monitor.refresh_memory();
+                let cpu_pct = sys_monitor.global_cpu_usage().clamp(0.0, 100.0);
+                let total_ram_gb =
+                    sys_monitor.total_memory() as f32 / (1024.0 * 1024.0 * 1024.0);
+                let used_ram_gb =
+                    sys_monitor.used_memory() as f32 / (1024.0 * 1024.0 * 1024.0);
+
+                let adb_devices = if force_adb || tick % 5 == 0 {
+                    adb_path
+                        .as_ref()
+                        .and_then(|p| AdbClient::new(p).devices().ok())
+                } else {
+                    None
+                };
+                tick = tick.wrapping_add(1);
+
+                if tx
+                    .send(BgTelemetryUpdate {
+                        cpu_pct,
+                        used_ram_gb,
+                        total_ram_gb,
+                        adb_devices,
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                ctx.request_repaint();
+            }
+        });
 }
 
 fn push_history(buf: &mut Vec<f32>, val: f32) {
