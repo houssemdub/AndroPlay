@@ -36,7 +36,7 @@ pub fn generate_app_icon() -> egui::IconData {
 pub fn load_logo_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
     let img = image::load_from_memory(LOGO_PNG_BYTES).ok()?;
     let resized = img
-        .resize_exact(128, 128, image::imageops::FilterType::Lanczos3)
+        .resize_exact(256, 256, image::imageops::FilterType::Lanczos3)
         .to_rgba8();
     let color_image = egui::ColorImage::from_rgba_unmultiplied(
         [resized.width() as usize, resized.height() as usize],

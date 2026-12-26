@@ -284,8 +284,7 @@ impl AndroPlayApp {
                     if let Some(tex) = &self.logo_texture {
                         ui.add(
                             egui::Image::new(tex)
-                                .fit_to_exact_size(Vec2::splat(26.0))
-                                .rounding(egui::Rounding::same(5.0)),
+                                .fit_to_exact_size(Vec2::splat(28.0)),
                         );
                     } else {
                         pill_badge(ui, "AP", accent, true);
