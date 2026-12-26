@@ -1,0 +1,864 @@
+//! Centralized application state, navigation tabs, telemetry polling, and runtime actions.
+
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
+
+use androplay_core::{
+    format_duration_hms, probe_host_hardware, AppConfig, BackendKind, CpuAffinityMode, FpsCap,
+    GpuBackend, HostHardwareInfo, InstanceConfig, Orientation, ThemeConfig,
+};
+use androplay_input::KeymapperEngine;
+use androplay_vmm::{
+    create_avd_if_missing, discover_runtimes, install_qemu_via_winget, AdbClient, AdbDevice,
+    InstanceManager, RuntimeDiscovery,
+};
+use chrono::Utc;
+use egui::{Color32, TextureHandle};
+use sysinfo::System;
+use uuid::Uuid;
+
+use crate::keymapper_view::KeymapperView;
+use crate::theme_apply::{apply_theme, install_native_fonts};
+use crate::ui_kit::{load_logo_texture, NavIcon};
+
+/// Maximum number of samples retained in telemetry sparkline histories.
+pub const TELEMETRY_HISTORY_LEN: usize = 60;
+
+/// Semantic success green color.
+pub const GREEN: Color32 = Color32::from_rgb(46, 213, 115);
+/// Semantic warning amber color.
+pub const AMBER: Color32 = Color32::from_rgb(245, 166, 35);
+/// Semantic error red color.
+pub const RED: Color32 = Color32::from_rgb(235, 87, 87);
+/// Semantic informational / memory accent blue color.
+pub const BLUE: Color32 = Color32::from_rgb(94, 178, 255);
+
+/// Severity level for status banner notifications.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusLevel {
+    /// Informational message.
+    Info,
+    /// Completed action confirmation.
+    Success,
+    /// Recoverable warning or missing prerequisite.
+    Warning,
+    /// Action or runtime failure.
+    Error,
+}
+
+/// Top-level navigation rail destinations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NavTab {
+    /// Android virtual machine instances and live ADB deck.
+    Instances,
+    /// Compute, GPU, display, and device spoofing settings.
+    Tuning,
+    /// Visual touch-to-keyboard/mouse keymapper and macro editor.
+    Keymapper,
+    /// Palette, typography, and layout customization studio.
+    Themes,
+    /// Runtime binary discovery and activity terminal log.
+    RuntimesAndLogs,
+}
+
+impl NavTab {
+    /// Ordered list of all navigation tabs for rendering the rail and handling shortcuts.
+    pub const ALL: [NavTab; 5] = [
+        NavTab::Instances,
+        NavTab::Tuning,
+        NavTab::Keymapper,
+        NavTab::Themes,
+        NavTab::RuntimesAndLogs,
+    ];
+
+    /// Human-readable display label for the navigation item.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Instances => "Instances",
+            Self::Tuning => "Tuning",
+            Self::Keymapper => "Keymapper",
+            Self::Themes => "Themes",
+            Self::RuntimesAndLogs => "Runtimes & Logs",
+        }
+    }
+
+    /// Vector icon variant associated with this navigation item.
+    pub const fn icon(self) -> NavIcon {
+        match self {
+            Self::Instances => NavIcon::Monitor,
+            Self::Tuning => NavIcon::Sliders,
+            Self::Keymapper => NavIcon::Gamepad,
+            Self::Themes => NavIcon::Palette,
+            Self::RuntimesAndLogs => NavIcon::Terminal,
+        }
+    }
+
+    /// Numeric keyboard shortcut hint (`"1"`..`"5"`).
+    pub const fn shortcut_hint(self) -> &'static str {
+        match self {
+            Self::Instances => "1",
+            Self::Tuning => "2",
+            Self::Keymapper => "3",
+            Self::Themes => "4",
+            Self::RuntimesAndLogs => "5",
+        }
+    }
+}
+
+/// Active sub-tab in the Instances right-hand inspector pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InspectorTab {
+    /// Live ADB devices, APK installation, and quick package launch.
+    AdbBridge,
+    /// Resolved emulator command line and launch notes preview.
+    LaunchPlan,
+}
+
+/// Category filter applied to the activity log viewer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogFilter {
+    /// Show all activity log entries.
+    All,
+    /// Show warnings, errors, and missing runtime alerts.
+    Errors,
+    /// Show ADB bridge, APK install, and package launch entries.
+    Adb,
+    /// Show VM lifecycle, QEMU, AVD, and runtime entries.
+    Vmm,
+}
+
+impl LogFilter {
+    /// Returns `true` if `entry` matches this log category filter.
+    pub fn matches(self, entry: &str) -> bool {
+        let lower = entry.to_ascii_lowercase();
+        match self {
+            Self::All => true,
+            Self::Errors => {
+                lower.contains("error")
+                    || lower.contains("failed")
+                    || lower.contains("warn")
+                    || lower.contains("missing")
+            }
+            Self::Adb => {
+                lower.contains("adb") || lower.contains("apk") || lower.contains("package")
+            }
+            Self::Vmm => {
+                lower.contains("qemu")
+                    || lower.contains("avd")
+                    || lower.contains("whpx")
+                    || lower.contains("instance")
+                    || lower.contains("runtime")
+                    || lower.contains("started")
+                    || lower.contains("stopped")
+                    || lower.contains("exited")
+            }
+        }
+    }
+}
+
+/// Shared application state for the AndroPlay desktop UI.
+pub struct AppState {
+    /// Live editable application configuration.
+    pub config: AppConfig,
+    /// Last persisted snapshot of [`AppConfig`] for dirty-state detection.
+    pub saved_config: AppConfig,
+    /// Path to `config.toml` on disk.
+    pub config_path: PathBuf,
+    /// Live editable UI theme configuration.
+    pub theme: ThemeConfig,
+    /// Last persisted snapshot of [`ThemeConfig`] for dirty-state detection.
+    pub saved_theme: ThemeConfig,
+    /// Most recently applied theme snapshot synced to `egui::Context`.
+    pub applied_theme_snapshot: Option<ThemeConfig>,
+    /// Probed host CPU, RAM, GPU, display, and WHPX capabilities.
+    pub host_info: HostHardwareInfo,
+    /// Discovered Android/QEMU/crosvm/WSA runtimes.
+    pub runtimes: RuntimeDiscovery,
+    /// Currently attached ADB devices.
+    pub adb_devices: Vec<AdbDevice>,
+    /// Process manager for launched emulator instances.
+    pub instance_manager: InstanceManager,
+    /// Index of the currently selected instance in `config.instances`.
+    pub selected_instance: usize,
+    /// Currently active main navigation tab.
+    pub active_tab: NavTab,
+    /// Whether the left navigation rail is collapsed to icon-only mode.
+    pub sidebar_collapsed: bool,
+    /// Search query filtering instances in the Instances view.
+    pub instance_search: String,
+    /// Instance ID awaiting inline delete confirmation.
+    pub confirm_delete_id: Option<Uuid>,
+    /// Active inspector tab on the Instances page.
+    pub inspector_tab: InspectorTab,
+    /// Active category filter in the Runtimes & Logs log viewer.
+    pub log_filter: LogFilter,
+    /// Free-text search filter in the Runtimes & Logs log viewer.
+    pub log_search: String,
+    /// Stateful visual keymapper canvas and macro editor.
+    pub keymapper: KeymapperView,
+    /// Android package name used for ADB quick-launch.
+    pub package_to_launch: String,
+    /// Hexadecimal custom CPU affinity mask text buffer.
+    pub custom_affinity_hex: String,
+    /// Rolling terminal activity log entries.
+    pub activity_log: Vec<String>,
+    /// `sysinfo` handle used for CPU and memory polling.
+    pub sys_monitor: System,
+    /// Timestamp of the last 1-second telemetry sample.
+    pub last_telemetry_poll: Instant,
+    /// Monotonic counter of 1-second telemetry ticks.
+    pub telemetry_ticks: u64,
+    /// Rolling CPU utilization samples (`0.0..=100.0`).
+    pub cpu_history: Vec<f32>,
+    /// Rolling RAM utilization samples (`0.0..=100.0`).
+    pub ram_history: Vec<f32>,
+    /// Latest global CPU usage percentage.
+    pub current_cpu_pct: f32,
+    /// Latest used physical RAM in gigabytes.
+    pub used_ram_gb: f32,
+    /// Total installed physical RAM in gigabytes.
+    pub total_ram_gb: f32,
+    /// Whether the AVD `config.ini` / launch command preview is expanded.
+    pub show_config_preview: bool,
+    /// Active background Windows hook-to-ADB keymapper engine.
+    pub keymapper_engine: Option<KeymapperEngine>,
+    /// Channel receiving completion status for background `winget` QEMU install.
+    pub qemu_install_rx: Option<Receiver<Result<String, String>>>,
+    /// Optional status banner `(level, message)` shown in the bottom bar.
+    pub status_banner: Option<(StatusLevel, String)>,
+    /// Cached texture handle for the embedded AndroPlay emblem.
+    pub logo_texture: Option<TextureHandle>,
+}
+
+impl AppState {
+    /// Initializes [`AppState`] from persisted `AppConfig`, installs native fonts,
+    /// applies the active theme, probes host hardware, and discovers available runtimes.
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        install_native_fonts(&cc.egui_ctx);
+
+        let config_path = AppConfig::default_config_path();
+        let mut logs = Vec::new();
+
+        let config = match AppConfig::load_or_default(&config_path) {
+            Ok(cfg) => {
+                logs.push(format!("Loaded config from {}", config_path.display()));
+                cfg
+            }
+            Err(err) => {
+                logs.push(format!("Failed to load config ({err}); using defaults"));
+                AppConfig::default()
+            }
+        };
+
+        let theme = ThemeConfig::by_name(&config.active_theme_name).unwrap_or_default();
+        apply_theme(&cc.egui_ctx, &theme);
+        let logo_texture = load_logo_texture(&cc.egui_ctx);
+
+        let host_info = probe_host_hardware();
+        let runtimes = discover_runtimes();
+        let adb_devices = AdbClient::from_discovery(&runtimes)
+            .and_then(|client| client.devices())
+            .unwrap_or_default();
+
+        let custom_affinity_hex = config
+            .instances
+            .first()
+            .map(|inst| match inst.cpu_affinity {
+                CpuAffinityMode::CustomMask(mask) => format!("{mask:X}"),
+                _ => "FF".to_string(),
+            })
+            .unwrap_or_else(|| "FF".to_string());
+
+        let mut sys_monitor = System::new();
+        sys_monitor.refresh_cpu_usage();
+        sys_monitor.refresh_memory();
+        let total_ram_gb = sys_monitor.total_memory() as f32 / (1024.0 * 1024.0 * 1024.0);
+        let used_ram_gb = sys_monitor.used_memory() as f32 / (1024.0 * 1024.0 * 1024.0);
+        let ram_pct = if total_ram_gb > 0.0 {
+            (used_ram_gb / total_ram_gb) * 100.0
+        } else {
+            0.0
+        };
+
+        logs.push(format!(
+            "Host: {} ({}P/{}L cores, {} MB RAM, {} Hz, WHPX={})",
+            host_info.cpu_brand,
+            host_info.physical_cores,
+            host_info.logical_cores,
+            host_info.total_ram_mb,
+            host_info.primary_refresh_hz,
+            if host_info.whpx_supported { "Yes" } else { "No" }
+        ));
+
+        let saved_config = config.clone();
+        let saved_theme = theme.clone();
+
+        Self {
+            config,
+            saved_config,
+            config_path,
+            theme: theme.clone(),
+            saved_theme,
+            applied_theme_snapshot: Some(theme),
+            host_info,
+            runtimes,
+            adb_devices,
+            instance_manager: InstanceManager::new(),
+            selected_instance: 0,
+            active_tab: NavTab::Instances,
+            sidebar_collapsed: false,
+            instance_search: String::new(),
+            confirm_delete_id: None,
+            inspector_tab: InspectorTab::AdbBridge,
+            log_filter: LogFilter::All,
+            log_search: String::new(),
+            keymapper: KeymapperView::new(),
+            package_to_launch: "com.xq.archeroii".to_string(),
+            custom_affinity_hex,
+            activity_log: logs,
+            sys_monitor,
+            last_telemetry_poll: Instant::now(),
+            telemetry_ticks: 0,
+            cpu_history: vec![0.0; 12],
+            ram_history: vec![ram_pct; 12],
+            current_cpu_pct: 0.0,
+            used_ram_gb,
+            total_ram_gb,
+            show_config_preview: false,
+            keymapper_engine: None,
+            qemu_install_rx: None,
+            status_banner: None,
+            logo_texture,
+        }
+    }
+
+    /// Returns `true` when `config` or `theme` has unsaved modifications.
+    pub fn is_dirty(&self) -> bool {
+        self.config != self.saved_config || self.theme != self.saved_theme
+    }
+
+    /// Appends a message to the activity log and sets the bottom status banner.
+    pub fn notify(&mut self, level: StatusLevel, msg: impl Into<String>) {
+        let text = msg.into();
+        self.log(text.clone());
+        self.status_banner = Some((level, text));
+    }
+
+    /// Appends a message to the bounded rolling activity log (max 500 entries).
+    pub fn log(&mut self, msg: impl Into<String>) {
+        self.activity_log.push(msg.into());
+        if self.activity_log.len() > 500 {
+            let drain_count = self.activity_log.len() - 500;
+            self.activity_log.drain(0..drain_count);
+        }
+    }
+
+    /// Persists `config` (including active theme name) to disk and updates saved snapshots.
+    pub fn save_config(&mut self) {
+        self.config.active_theme_name = self.theme.name.clone();
+        match self.config.save(&self.config_path) {
+            Ok(()) => {
+                self.saved_config = self.config.clone();
+                self.saved_theme = self.theme.clone();
+                self.notify(
+                    StatusLevel::Success,
+                    format!("Saved config to {}", self.config_path.display()),
+                );
+            }
+            Err(err) => self.notify(StatusLevel::Error, format!("Error saving config: {err}")),
+        }
+    }
+
+    /// Re-applies [`ThemeConfig`] to `ctx` whenever `self.theme` differs from the last applied snapshot.
+    pub fn sync_theme_if_changed(&mut self, ctx: &egui::Context) {
+        if self.applied_theme_snapshot.as_ref() != Some(&self.theme) {
+            apply_theme(ctx, &self.theme);
+            self.applied_theme_snapshot = Some(self.theme.clone());
+        }
+    }
+
+    /// Returns a reference to the currently selected [`InstanceConfig`], if any.
+    pub fn current_instance(&self) -> Option<&InstanceConfig> {
+        self.config.instances.get(self.selected_instance)
+    }
+
+    /// Appends a new [`InstanceConfig`] and selects it.
+    pub fn add_instance(&mut self, inst: InstanceConfig) {
+        let name = inst.name.clone();
+        self.config.instances.push(inst);
+        self.selected_instance = self.config.instances.len() - 1;
+        self.notify(StatusLevel::Success, format!("Created instance '{name}'"));
+    }
+
+    /// Re-scans host runtimes (`adb`, `emulator`, `qemu`, `crosvm`, `wsa`) and connected ADB devices.
+    pub fn refresh_runtimes_and_devices(&mut self) {
+        self.runtimes = discover_runtimes();
+        let mut adb_err: Option<String> = None;
+        self.adb_devices = match AdbClient::from_discovery(&self.runtimes) {
+            Ok(client) => match client.devices() {
+                Ok(devs) => devs,
+                Err(err) => {
+                    adb_err = Some(err.to_string());
+                    Vec::new()
+                }
+            },
+            Err(_) => Vec::new(),
+        };
+        if let Some(err) = adb_err {
+            self.notify(StatusLevel::Warning, format!("ADB devices query failed: {err}"));
+        } else {
+            self.notify(
+                StatusLevel::Info,
+                format!(
+                    "Refreshed runtimes: adb={}, emulator={}, qemu={}, crosvm={}, wsa={}, adb_devices={}",
+                    self.runtimes.adb_path.is_some(),
+                    self.runtimes.android_emulator_path.is_some(),
+                    self.runtimes.qemu_path.is_some(),
+                    self.runtimes.crosvm_path.is_some(),
+                    self.runtimes.wsa_installed,
+                    self.adb_devices.len()
+                ),
+            );
+        }
+    }
+
+    /// Validates backend prerequisites, bootstraps AVDs if needed, and launches `inst`.
+    pub fn launch_instance_with_bootstrap(&mut self, inst: &InstanceConfig) {
+        if inst.backend == BackendKind::QemuWhpx {
+            let disk_path = inst
+                .avd_or_image_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("android.qcow2");
+            if !std::path::Path::new(disk_path).exists() {
+                self.notify(
+                    StatusLevel::Warning,
+                    format!(
+                        "QEMU image '{disk_path}' not found. Set a valid disk/ISO path in Tuning -> AVD / Image Path."
+                    ),
+                );
+                return;
+            }
+        }
+        if inst.backend == BackendKind::AndroidSdk {
+            match create_avd_if_missing(&self.runtimes, inst) {
+                Ok(avd_dir) => self.log(format!("AVD ready at {}", avd_dir.display())),
+                Err(err) => {
+                    self.notify(
+                        StatusLevel::Error,
+                        format!("AVD bootstrap failed for '{}': {err}", inst.name),
+                    );
+                    return;
+                }
+            }
+        }
+        match self.instance_manager.launch_instance(inst, &self.runtimes) {
+            Ok(info) => {
+                if let Some(cfg_inst) = self.config.instances.iter_mut().find(|i| i.id == inst.id) {
+                    cfg_inst.last_used_at = Some(Utc::now());
+                }
+                if let Err(err) = self.config.save(&self.config_path) {
+                    self.log(format!("Failed to persist last_used_at: {err}"));
+                } else {
+                    self.saved_config = self.config.clone();
+                }
+                self.notify(
+                    StatusLevel::Success,
+                    format!("Started '{}' (PID {})", inst.name, info.pid),
+                );
+            }
+            Err(err) => self.notify(
+                StatusLevel::Error,
+                format!("Failed to start '{}': {err}", inst.name),
+            ),
+        }
+    }
+
+    /// Stops a running instance by `id` and persists accumulated session runtime.
+    pub fn stop_instance(&mut self, id: Uuid, name: &str) {
+        match self.instance_manager.stop_instance(id) {
+            Ok(elapsed) => {
+                if let Some(cfg_inst) = self.config.instances.iter_mut().find(|i| i.id == id) {
+                    cfg_inst.total_runtime_secs =
+                        cfg_inst.total_runtime_secs.saturating_add(elapsed);
+                }
+                if let Err(err) = self.config.save(&self.config_path) {
+                    self.log(format!("Failed to persist total_runtime_secs: {err}"));
+                } else {
+                    self.saved_config = self.config.clone();
+                }
+                self.notify(
+                    StatusLevel::Info,
+                    format!("Stopped '{name}' (session {})", format_duration_hms(elapsed)),
+                );
+            }
+            Err(err) => self.notify(StatusLevel::Error, format!("Stop failed: {err}")),
+        }
+    }
+
+    /// Starts a background thread to silently install QEMU via `winget`.
+    pub fn start_qemu_install(&mut self) {
+        if self.qemu_install_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.qemu_install_rx = Some(rx);
+        self.notify(
+            StatusLevel::Info,
+            "Installing QEMU via winget in background...",
+        );
+        std::thread::Builder::new()
+            .name("androplay-qemu-install".to_string())
+            .spawn(move || {
+                let res = install_qemu_via_winget().map_err(|e| e.to_string());
+                let _ = tx.send(res);
+            })
+            .ok();
+    }
+
+    /// Toggles the live Windows keymapper hook engine on or off for the first online ADB device.
+    pub fn toggle_keymapper(&mut self) {
+        let is_active = self
+            .keymapper_engine
+            .as_ref()
+            .is_some_and(|engine| engine.is_running());
+
+        if is_active {
+            if let Some(mut engine) = self.keymapper_engine.take() {
+                let total = engine.events_dispatched();
+                engine.stop();
+                self.notify(
+                    StatusLevel::Info,
+                    format!("Stopped live keymapper (dispatched {total} events)"),
+                );
+            }
+            return;
+        }
+
+        let Some(adb_path) = self.runtimes.adb_path.clone() else {
+            self.notify(
+                StatusLevel::Error,
+                "Cannot enable keymapper: adb.exe not found.",
+            );
+            return;
+        };
+
+        let Some(serial) = self
+            .adb_devices
+            .iter()
+            .find(|d| d.state == "device")
+            .map(|d| d.serial.clone())
+        else {
+            self.notify(
+                StatusLevel::Warning,
+                "Cannot enable keymapper: no online ADB device.",
+            );
+            return;
+        };
+
+        let (screen_w, screen_h) = self
+            .current_instance()
+            .map(|inst| (inst.width, inst.height))
+            .unwrap_or((1080, 1920));
+
+        match KeymapperEngine::start(
+            self.keymapper.profile.clone(),
+            adb_path,
+            serial.clone(),
+            screen_w,
+            screen_h,
+        ) {
+            Ok(engine) => {
+                self.keymapper_engine = Some(engine);
+                self.notify(
+                    StatusLevel::Success,
+                    format!(
+                        "Enabled live keymapper '{}' on {serial} ({screen_w}x{screen_h})",
+                        self.keymapper.profile.name
+                    ),
+                );
+            }
+            Err(err) => self.notify(
+                StatusLevel::Error,
+                format!("Failed to start keymapper: {err}"),
+            ),
+        }
+    }
+
+    fn online_adb_client(&mut self, action: &str) -> Option<(AdbClient, String)> {
+        let client = match AdbClient::from_discovery(&self.runtimes) {
+            Ok(c) => c,
+            Err(err) => {
+                self.notify(StatusLevel::Error, format!("Cannot {action}: {err}"));
+                return None;
+            }
+        };
+        let devices = match client.devices() {
+            Ok(d) => d,
+            Err(err) => {
+                self.notify(
+                    StatusLevel::Error,
+                    format!("ADB devices check failed: {err}"),
+                );
+                return None;
+            }
+        };
+        let Some(target) = devices.iter().find(|d| d.state == "device") else {
+            self.notify(
+                StatusLevel::Warning,
+                format!("No online ADB device found to {action}."),
+            );
+            return None;
+        };
+        Some((client, target.serial.clone()))
+    }
+
+    /// Applies resolution and DPI overrides via `adb shell wm` on the first online ADB device.
+    pub fn apply_adb_display_preset(&mut self, w: u32, h: u32, dpi: u32) {
+        let Some((client, serial)) = self.online_adb_client("apply ADB display preset") else {
+            return;
+        };
+        if let Err(err) = client.set_resolution(&serial, w, h) {
+            self.notify(
+                StatusLevel::Error,
+                format!("Failed to set resolution: {err}"),
+            );
+            return;
+        }
+        if let Err(err) = client.set_density(&serial, dpi) {
+            self.notify(StatusLevel::Error, format!("Failed to set density: {err}"));
+            return;
+        }
+        self.notify(
+            StatusLevel::Success,
+            format!("Applied {w}x{h} @ {dpi} DPI on {serial}"),
+        );
+    }
+
+    /// Opens a file picker for an `.apk` and installs it on the first online ADB device.
+    pub fn install_apk_via_dialog(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Android APK", &["apk"])
+            .pick_file()
+        else {
+            return;
+        };
+
+        let Some((client, serial)) = self.online_adb_client("install APK") else {
+            return;
+        };
+
+        match client.install_apk(&serial, &path) {
+            Ok(out) => self.notify(
+                StatusLevel::Success,
+                format!("Installed {} on {serial}: {out}", path.display()),
+            ),
+            Err(err) => self.notify(StatusLevel::Error, format!("APK install failed: {err}")),
+        }
+    }
+
+    /// Launches [`AppState::package_to_launch`] via `adb shell monkey` on the first online ADB device.
+    pub fn launch_package_via_adb(&mut self) {
+        let pkg = self.package_to_launch.trim().to_string();
+        if pkg.is_empty() {
+            self.notify(
+                StatusLevel::Warning,
+                "Enter an Android package name to launch.",
+            );
+            return;
+        }
+
+        let Some((client, serial)) = self.online_adb_client("launch package") else {
+            return;
+        };
+
+        match client.launch_package(&serial, &pkg) {
+            Ok(out) => self.notify(
+                StatusLevel::Success,
+                format!("Launched {pkg} on {serial}: {out}"),
+            ),
+            Err(err) => self.notify(
+                StatusLevel::Error,
+                format!("Failed to launch {pkg}: {err}"),
+            ),
+        }
+    }
+
+    /// Polls CPU, RAM, ADB devices (every 5s), and exited VM instances, scheduling a 1s repaint.
+    pub fn poll_telemetry(&mut self, ctx: &egui::Context) {
+        let now = Instant::now();
+        if now.duration_since(self.last_telemetry_poll) >= Duration::from_secs(1) {
+            self.last_telemetry_poll = now;
+            self.sys_monitor.refresh_cpu_usage();
+            self.sys_monitor.refresh_memory();
+
+            self.current_cpu_pct = self.sys_monitor.global_cpu_usage().clamp(0.0, 100.0);
+            self.total_ram_gb =
+                self.sys_monitor.total_memory() as f32 / (1024.0 * 1024.0 * 1024.0);
+            self.used_ram_gb = self.sys_monitor.used_memory() as f32 / (1024.0 * 1024.0 * 1024.0);
+            let ram_pct = if self.total_ram_gb > 0.0 {
+                ((self.used_ram_gb / self.total_ram_gb) * 100.0).clamp(0.0, 100.0)
+            } else {
+                0.0
+            };
+
+            push_history(&mut self.cpu_history, self.current_cpu_pct);
+            push_history(&mut self.ram_history, ram_pct);
+
+            self.telemetry_ticks = self.telemetry_ticks.wrapping_add(1);
+            if self.telemetry_ticks % 5 == 0 {
+                if let Ok(client) = AdbClient::from_discovery(&self.runtimes) {
+                    if let Ok(devs) = client.devices() {
+                        self.adb_devices = devs;
+                    }
+                }
+            }
+        }
+
+        let exited = self.instance_manager.take_recently_exited();
+        if !exited.is_empty() {
+            for (id, elapsed) in exited {
+                if let Some(inst) = self.config.instances.iter_mut().find(|i| i.id == id) {
+                    inst.total_runtime_secs = inst.total_runtime_secs.saturating_add(elapsed);
+                    let name = inst.name.clone();
+                    self.log(format!(
+                        "Instance '{name}' exited (session {})",
+                        format_duration_hms(elapsed)
+                    ));
+                }
+            }
+            if let Err(err) = self.config.save(&self.config_path) {
+                self.log(format!("Failed to persist runtime on exit: {err}"));
+            } else {
+                self.saved_config = self.config.clone();
+            }
+        }
+
+        ctx.request_repaint_after(Duration::from_secs(1));
+    }
+
+    /// Polls background worker channels (such as QEMU `winget` install) and active keymapper repaints.
+    pub fn poll_background_tasks(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = self.qemu_install_rx.as_ref() {
+            match rx.try_recv() {
+                Ok(Ok(msg)) => {
+                    self.qemu_install_rx = None;
+                    self.refresh_runtimes_and_devices();
+                    self.notify(
+                        StatusLevel::Success,
+                        format!("QEMU install complete: {msg}"),
+                    );
+                }
+                Ok(Err(err)) => {
+                    self.qemu_install_rx = None;
+                    self.notify(StatusLevel::Error, format!("QEMU install failed: {err}"));
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(250));
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.qemu_install_rx = None;
+                    self.notify(
+                        StatusLevel::Error,
+                        "QEMU install worker disconnected unexpectedly.",
+                    );
+                }
+            }
+        }
+
+        if self
+            .keymapper_engine
+            .as_ref()
+            .is_some_and(|engine| engine.is_running())
+        {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+    }
+}
+
+/// Creates a 16:9 landscape gaming preset (`1920x1080`, `320 DPI`, `8 cores`, `165 FPS`).
+pub fn preset_landscape_16_9(name: impl Into<String>) -> InstanceConfig {
+    let mut inst = InstanceConfig::create_preset_gaming_portrait(name);
+    inst.width = 1920;
+    inst.height = 1080;
+    inst.dpi = 320;
+    inst.orientation = Orientation::Landscape;
+    inst.cpu_cores = 8;
+    inst
+}
+
+/// Creates a Bliss OS QEMU/WHPX preset (`1920x1080`, `VirtIO-GPU`, `120 FPS`).
+pub fn preset_bliss_qemu(name: impl Into<String>) -> InstanceConfig {
+    let mut inst = preset_landscape_16_9(name);
+    inst.backend = BackendKind::QemuWhpx;
+    inst.gpu = GpuBackend::VirtioGpu;
+    inst.fps_cap = FpsCap::Fps120;
+    inst
+}
+
+/// Creates a Windows Subsystem for Android ADB bridge preset (`1080x1920`, `ANGLE D3D11`).
+pub fn preset_wsa_bridge(name: impl Into<String>) -> InstanceConfig {
+    let mut inst = InstanceConfig::create_preset_gaming_portrait(name);
+    inst.backend = BackendKind::WsaAdb;
+    inst.gpu = GpuBackend::AngleD3d11;
+    inst
+}
+
+fn push_history(buf: &mut Vec<f32>, val: f32) {
+    buf.push(val);
+    if buf.len() > TELEMETRY_HISTORY_LEN {
+        let excess = buf.len() - TELEMETRY_HISTORY_LEN;
+        buf.drain(0..excess);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nav_tab_metadata_is_consistent() {
+        assert_eq!(NavTab::ALL.len(), 5);
+        for (idx, tab) in NavTab::ALL.iter().enumerate() {
+            assert_eq!(tab.shortcut_hint(), (idx + 1).to_string());
+            assert!(!tab.label().is_empty());
+        }
+    }
+
+    #[test]
+    fn log_filter_matches_expected_categories() {
+        assert!(LogFilter::All.matches("anything"));
+        assert!(LogFilter::Errors.matches("Failed to save config"));
+        assert!(!LogFilter::Errors.matches("Started 'Pixel' (PID 42)"));
+        assert!(LogFilter::Adb.matches("Installed app.apk on emulator-5554"));
+        assert!(LogFilter::Vmm.matches("Started 'Gaming' (PID 1234)"));
+    }
+
+    #[test]
+    fn push_history_caps_length() {
+        let mut buf = Vec::new();
+        for i in 0..(TELEMETRY_HISTORY_LEN + 15) {
+            push_history(&mut buf, i as f32);
+        }
+        assert_eq!(buf.len(), TELEMETRY_HISTORY_LEN);
+        assert_eq!(buf.first().copied(), Some(15.0));
+    }
+
+    #[test]
+    fn instance_presets_configure_expected_backends_and_geometry() {
+        let land = preset_landscape_16_9("Land");
+        assert_eq!((land.width, land.height, land.dpi), (1920, 1080, 320));
+        assert_eq!(land.orientation, Orientation::Landscape);
+
+        let qemu = preset_bliss_qemu("Qemu");
+        assert_eq!(qemu.backend, BackendKind::QemuWhpx);
+        assert_eq!(qemu.gpu, GpuBackend::VirtioGpu);
+        assert_eq!(qemu.fps_cap, FpsCap::Fps120);
+
+        let wsa = preset_wsa_bridge("Wsa");
+        assert_eq!(wsa.backend, BackendKind::WsaAdb);
+        assert_eq!(wsa.gpu, GpuBackend::AngleD3d11);
+    }
+}

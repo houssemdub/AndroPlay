@@ -1,7 +1,96 @@
-//! Converts [`androplay_core::ThemeConfig`] into `egui::Visuals` and `egui::Style`.
+//! Converts [`androplay_core::ThemeConfig`] into `egui::Visuals`, `egui::Style`, and native fonts.
+
+use std::path::Path;
+use std::sync::Arc;
 
 use androplay_core::ThemeConfig;
-use egui::{Color32, FontFamily, FontId, Margin, Rounding, Stroke, Style, TextStyle, Vec2, Visuals};
+use egui::{
+    Color32, FontData, FontDefinitions, FontFamily, FontId, Margin, Rounding, Stroke, Style,
+    TextStyle, Vec2, Visuals,
+};
+
+const PROPORTIONAL_FONT_CANDIDATES: &[&str] = &[r"C:\Windows\Fonts\segoeui.ttf"];
+const MONOSPACE_FONT_CANDIDATES: &[&str] = &[
+    r"C:\Windows\Fonts\CascadiaMono.ttf",
+    r"C:\Windows\Fonts\consola.ttf",
+];
+
+/// Returns the clamped outer card corner radius for `theme` (`4.0..=14.0` px).
+pub fn card_radius(theme: &ThemeConfig) -> f32 {
+    theme.border_radius.clamp(4.0, 14.0)
+}
+
+/// Returns the widget/button corner radius scaled from [`card_radius`] (`4.0..=8.0` px, `6.0` at default `10.0`).
+pub fn widget_radius(theme: &ThemeConfig) -> f32 {
+    (card_radius(theme) * 0.6).clamp(4.0, 8.0)
+}
+
+/// Attempts to load native Windows proportional and monospace fonts from disk,
+/// prepending them to `FontDefinitions::default()` without panicking if missing.
+pub fn install_native_fonts(ctx: &egui::Context) {
+    let fonts = build_native_font_definitions(
+        PROPORTIONAL_FONT_CANDIDATES,
+        MONOSPACE_FONT_CANDIDATES,
+    );
+    ctx.set_fonts(fonts);
+}
+
+fn build_native_font_definitions(
+    proportional_candidates: &[&str],
+    monospace_candidates: &[&str],
+) -> FontDefinitions {
+    let mut fonts = FontDefinitions::default();
+    prepend_first_available_font(
+        &mut fonts,
+        FontFamily::Proportional,
+        "native_proportional",
+        proportional_candidates,
+    );
+    prepend_first_available_font(
+        &mut fonts,
+        FontFamily::Monospace,
+        "native_monospace",
+        monospace_candidates,
+    );
+    fonts
+}
+
+fn prepend_first_available_font(
+    fonts: &mut FontDefinitions,
+    family: FontFamily,
+    font_key: &str,
+    candidates: &[&str],
+) {
+    for candidate in candidates {
+        let path = Path::new(candidate);
+        if !path.is_file() {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(path) else {
+            continue;
+        };
+        if !is_valid_font_header(&bytes) {
+            continue;
+        }
+        fonts
+            .font_data
+            .insert(font_key.to_owned(), Arc::new(FontData::from_owned(bytes)));
+        if let Some(list) = fonts.families.get_mut(&family) {
+            list.insert(0, font_key.to_owned());
+        }
+        break;
+    }
+}
+
+fn is_valid_font_header(bytes: &[u8]) -> bool {
+    if bytes.len() < 4 {
+        return false;
+    }
+    matches!(
+        &bytes[..4],
+        [0x00, 0x01, 0x00, 0x00] | b"OTTO" | b"ttcf" | b"true"
+    )
+}
 
 /// Converts an `[R, G, B, A]` byte array into an [`egui::Color32`].
 pub fn rgba_to_color32(rgba: [u8; 4]) -> Color32 {
@@ -40,9 +129,8 @@ pub fn build_visuals(theme: &ThemeConfig) -> Visuals {
     let text_primary = rgba_to_color32(theme.text_primary);
     let text_muted = rgba_to_color32(theme.text_muted);
 
-    let radius = theme.border_radius.clamp(0.0, 24.0);
-    let rounding = Rounding::same(radius);
-    let inner_rounding = Rounding::same((radius * 0.75).max(2.0));
+    let rounding = Rounding::same(card_radius(theme));
+    let inner_rounding = Rounding::same(widget_radius(theme));
 
     let border_subtle = Color32::from_rgba_unmultiplied(
         text_muted.r(),
@@ -155,6 +243,7 @@ mod tests {
         assert_eq!(dark_vis.panel_fill, rgba_to_color32(dark.bg_secondary));
         assert_eq!(dark_vis.selection.bg_fill, rgba_to_color32(dark.accent));
         assert_eq!(dark_vis.window_rounding, Rounding::same(dark.border_radius));
+        assert_eq!(dark_vis.menu_rounding, Rounding::same(6.0));
         assert_eq!(
             dark_vis.widgets.noninteractive.fg_stroke.color,
             rgba_to_color32(dark.text_primary)
@@ -168,6 +257,33 @@ mod tests {
             light_vis.override_text_color,
             Some(rgba_to_color32(light.text_primary))
         );
+    }
+
+    #[test]
+    fn radius_hierarchy_clamps_cards_and_widgets() {
+        let mut theme = ThemeConfig::obsidian_neon();
+        theme.border_radius = 0.0;
+        assert_eq!(card_radius(&theme), 4.0);
+        assert_eq!(widget_radius(&theme), 4.0);
+
+        theme.border_radius = 10.0;
+        assert_eq!(card_radius(&theme), 10.0);
+        assert_eq!(widget_radius(&theme), 6.0);
+
+        theme.border_radius = 24.0;
+        assert_eq!(card_radius(&theme), 14.0);
+        assert_eq!(widget_radius(&theme), 8.0);
+    }
+
+    #[test]
+    fn install_native_fonts_handles_missing_paths_without_panicking() {
+        let missing = &[r"Z:\__nonexistent__\missing_font.ttf"];
+        let fonts = build_native_font_definitions(missing, missing);
+        assert!(!fonts.font_data.contains_key("native_proportional"));
+        assert!(!fonts.font_data.contains_key("native_monospace"));
+
+        let ctx = egui::Context::default();
+        install_native_fonts(&ctx);
     }
 
     #[test]

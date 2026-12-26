@@ -3,9 +3,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod components;
 mod keymapper_view;
+mod state;
 mod theme_apply;
 mod ui_kit;
+mod views;
 
 use std::sync::Arc;
 
@@ -25,7 +28,7 @@ fn main() -> eframe::Result<()> {
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("AndroPlay — Android Gaming Emulator")
-            .with_inner_size([1320.0, 840.0])
+            .with_inner_size([1360.0, 860.0])
             .with_min_inner_size([960.0, 640.0])
             .with_icon(icon),
         ..Default::default()

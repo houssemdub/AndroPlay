@@ -6,7 +6,7 @@ use egui::{
     Shape, Stroke, Ui, Vec2,
 };
 
-use crate::theme_apply::{contrasting_text, rgba_to_color32};
+use crate::theme_apply::{card_radius, contrasting_text, rgba_to_color32, widget_radius};
 
 /// Embedded AndroPlay PNG logo bytes (`assets/logo.png`).
 pub const LOGO_PNG_BYTES: &[u8] = include_bytes!("../../../assets/logo.png");
@@ -69,7 +69,7 @@ pub fn card_frame(theme: &ThemeConfig, selected: bool) -> Frame {
     Frame::none()
         .fill(surface)
         .stroke(border)
-        .rounding(Rounding::same(theme.border_radius.clamp(0.0, 24.0)))
+        .rounding(Rounding::same(card_radius(theme)))
         .inner_margin(Margin::symmetric(14.0, 12.0))
 }
 
@@ -78,7 +78,7 @@ pub fn card_frame(theme: &ThemeConfig, selected: bool) -> Frame {
 pub fn accent_button(ui: &mut Ui, theme: &ThemeConfig, label: &str) -> Response {
     let accent = rgba_to_color32(theme.accent);
     let fg = contrasting_text(accent);
-    let rounding = Rounding::same((theme.border_radius * 0.75).max(3.0));
+    let rounding = Rounding::same(widget_radius(theme));
     let btn = egui::Button::new(RichText::new(label).color(fg).strong())
         .fill(accent)
         .stroke(Stroke::new(1.0_f32, rgba_to_color32(theme.accent_hover)))
@@ -88,6 +88,11 @@ pub fn accent_button(ui: &mut Ui, theme: &ThemeConfig, label: &str) -> Response 
 
 /// Renders a compact monospace status pill badge.
 pub fn pill_badge(ui: &mut Ui, text: &str, color: Color32, filled: bool) {
+    status_badge(ui, "", text, color, filled);
+}
+
+/// Renders a status badge combining an explicit glyph, text label, and color with a `4px` radius.
+pub fn status_badge(ui: &mut Ui, glyph: &str, label: &str, color: Color32, filled: bool) {
     let (fill, stroke_col, text_col) = if filled {
         (color, color, contrasting_text(color))
     } else {
@@ -98,6 +103,12 @@ pub fn pill_badge(ui: &mut Ui, text: &str, color: Color32, filled: bool) {
         )
     };
 
+    let content = if glyph.is_empty() {
+        label.to_string()
+    } else {
+        format!("{glyph} {label}")
+    };
+
     Frame::none()
         .fill(fill)
         .stroke(Stroke::new(1.0_f32, stroke_col))
@@ -105,12 +116,105 @@ pub fn pill_badge(ui: &mut Ui, text: &str, color: Color32, filled: bool) {
         .inner_margin(Margin::symmetric(7.0, 2.5))
         .show(ui, |ui| {
             ui.label(
-                RichText::new(text)
+                RichText::new(content)
                     .font(FontId::new(11.0, FontFamily::Monospace))
                     .color(text_col)
                     .strong(),
             );
         });
+}
+
+/// Renders a clean H1 page title and muted subtitle without bracketed tags.
+pub fn page_header(ui: &mut Ui, theme: &ThemeConfig, title: &str, subtitle: &str) {
+    let primary = rgba_to_color32(theme.text_primary);
+    let muted = rgba_to_color32(theme.text_muted);
+    let scale = theme.font_scale.clamp(0.75, 1.75);
+
+    ui.vertical(|ui| {
+        ui.label(
+            RichText::new(title)
+                .size(21.0 * scale)
+                .color(primary)
+                .strong(),
+        );
+        if !subtitle.is_empty() {
+            ui.label(RichText::new(subtitle).size(12.5 * scale).color(muted));
+        }
+    });
+}
+
+/// Renders an elevated metric tile with an uppercase muted label and a crisp monospace/semibold value.
+pub fn metric_tile(
+    ui: &mut Ui,
+    theme: &ThemeConfig,
+    label: &str,
+    value: &str,
+    accent_color: Option<Color32>,
+) {
+    let bg = rgba_to_color32(theme.bg_primary);
+    let primary = rgba_to_color32(theme.text_primary);
+    let muted = rgba_to_color32(theme.text_muted);
+    let value_color = accent_color.unwrap_or(primary);
+
+    Frame::none()
+        .fill(bg)
+        .stroke(Stroke::new(
+            1.0_f32,
+            Color32::from_rgba_unmultiplied(
+                muted.r(),
+                muted.g(),
+                muted.b(),
+                if theme.dark_mode { 48 } else { 68 },
+            ),
+        ))
+        .rounding(Rounding::same(widget_radius(theme)))
+        .inner_margin(Margin::symmetric(10.0, 8.0))
+        .show(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new(label.to_uppercase())
+                        .font(FontId::new(10.0, FontFamily::Monospace))
+                        .color(muted)
+                        .strong(),
+                );
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new(value)
+                        .font(FontId::new(14.0, FontFamily::Monospace))
+                        .color(value_color)
+                        .strong(),
+                );
+            });
+        });
+}
+
+/// Renders a single selectable option inside a segmented pill control.
+pub fn segmented_pill(ui: &mut Ui, theme: &ThemeConfig, selected: bool, label: &str) -> Response {
+    let accent = rgba_to_color32(theme.accent);
+    let surface = rgba_to_color32(theme.bg_primary);
+    let muted = rgba_to_color32(theme.text_muted);
+
+    let (fill, border, text_col) = if selected {
+        (accent, accent, contrasting_text(accent))
+    } else {
+        (
+            surface,
+            Color32::from_rgba_unmultiplied(muted.r(), muted.g(), muted.b(), 70),
+            muted,
+        )
+    };
+
+    let btn = egui::Button::new(
+        RichText::new(label)
+            .font(FontId::new(11.5, FontFamily::Monospace))
+            .color(text_col)
+            .strong(),
+    )
+    .fill(fill)
+    .stroke(Stroke::new(1.0_f32, border))
+    .rounding(Rounding::same(widget_radius(theme)));
+
+    ui.add(btn)
 }
 
 /// Renders a monospace `[TAG]` in the theme's accent color followed by a bold section title.
@@ -175,6 +279,24 @@ pub fn sparkline(ui: &mut Ui, values: &[f32], color: Color32, height: f32, max_v
         Stroke::NONE,
     ));
     painter.add(Shape::line(points, Stroke::new(1.5_f32, color)));
+}
+
+/// Computes a 64-bit CPU affinity bitmask selecting P-core logical threads on hybrid CPUs
+/// (where `P = logical_cores - physical_cores` SMT threads come first) or all logical cores
+/// on uniform architectures.
+pub fn p_core_mask(physical_cores: usize, logical_cores: usize) -> u64 {
+    let logical = logical_cores.clamp(1, 64);
+    let physical = physical_cores.clamp(1, logical);
+    let p_threads = if logical > physical {
+        (2 * (logical - physical)).clamp(1, logical)
+    } else {
+        logical
+    };
+    if p_threads >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << p_threads) - 1
+    }
 }
 
 /// Interactive clickable grid of CPU core chips (`C0`..`C{N-1}`) to toggle individual
@@ -377,7 +499,7 @@ pub fn paint_card_glow(ui: &Ui, rect: Rect, theme: &ThemeConfig, selected: bool)
         return;
     }
     let accent = rgba_to_color32(theme.accent);
-    let rounding = Rounding::same(theme.border_radius.clamp(0.0, 24.0) + 2.0);
+    let rounding = Rounding::same(card_radius(theme) + 2.0);
     let glow_col = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 42);
     ui.painter()
         .rect_stroke(rect.expand(1.5), rounding, Stroke::new(3.5_f32, glow_col));
@@ -546,5 +668,21 @@ mod tests {
         let landscape = phone_preview_size(false);
         assert!(portrait.y > portrait.x);
         assert!(landscape.x > landscape.y);
+    }
+
+    #[test]
+    fn p_core_mask_handles_hybrid_and_uniform_topologies() {
+        // Hybrid 13700K: 16 physical (8P+8E), 24 logical (16 P-threads + 8 E-threads)
+        assert_eq!(p_core_mask(16, 24), 0x0000_FFFF);
+        // Hybrid 12600K: 10 physical (6P+4E), 16 logical (12 P-threads + 4 E-threads)
+        assert_eq!(p_core_mask(10, 16), 0x0000_0FFF);
+        // Uniform SMT 8C/16T
+        assert_eq!(p_core_mask(8, 16), 0x0000_FFFF);
+        // Uniform non-SMT 8C/8T
+        assert_eq!(p_core_mask(8, 8), 0x0000_00FF);
+        // 64-core boundary without shift overflow
+        assert_eq!(p_core_mask(64, 64), u64::MAX);
+        // Degenerate zero inputs
+        assert_eq!(p_core_mask(0, 0), 0x1);
     }
 }

@@ -4,7 +4,7 @@ use androplay_core::ThemeConfig;
 use androplay_input::{
     archero2_default_profile, GameInputProfile, KeyBindNode, MacroSequence, MacroStep, NormPos,
 };
-use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use egui::{Align2, Color32, FontFamily, FontId, Pos2, Rect, Rounding, Sense, Stroke, Ui, Vec2};
 use uuid::Uuid;
 
 use crate::theme_apply::rgba_to_color32;
@@ -195,8 +195,19 @@ impl KeymapperView {
     }
 
     fn render_canvas(&mut self, ui: &mut Ui, theme: &ThemeConfig) {
+        const READOUT_HEIGHT: f32 = 24.0;
+        const READOUT_GAP: f32 = 6.0;
+
         let available = ui.available_rect_before_wrap();
-        let viewport = compute_viewport_rect(available, self.profile.orientation_portrait);
+        let viewport_area = Rect::from_min_max(
+            available.min,
+            Pos2::new(
+                available.right(),
+                (available.bottom() - READOUT_HEIGHT - READOUT_GAP)
+                    .max(available.top() + 180.0),
+            ),
+        );
+        let viewport = compute_viewport_rect(viewport_area, self.profile.orientation_portrait);
         let response = ui.allocate_rect(viewport, Sense::click_and_drag());
 
         self.handle_canvas_pointer(&response, viewport);
@@ -212,25 +223,7 @@ impl KeymapperView {
         painter.rect_filled(viewport, 14.0, bg_primary);
         painter.rect_stroke(viewport, 14.0, Stroke::new(2.0_f32, accent));
 
-        // Subtle 3x3 rule-of-thirds grid
-        let grid_color = Color32::from_rgba_unmultiplied(
-            text_muted.r(),
-            text_muted.g(),
-            text_muted.b(),
-            35,
-        );
-        for step in [1.0 / 3.0, 2.0 / 3.0] {
-            let x = viewport.left() + viewport.width() * step;
-            painter.line_segment(
-                [Pos2::new(x, viewport.top()), Pos2::new(x, viewport.bottom())],
-                Stroke::new(1.0_f32, grid_color),
-            );
-            let y = viewport.top() + viewport.height() * step;
-            painter.line_segment(
-                [Pos2::new(viewport.left(), y), Pos2::new(viewport.right(), y)],
-                Stroke::new(1.0_f32, grid_color),
-            );
-        }
+        draw_tactical_grid(&painter, viewport, accent, text_muted);
 
         let min_dim = viewport.width().min(viewport.height());
         for (idx, node) in self.profile.nodes.iter().enumerate() {
@@ -351,6 +344,72 @@ impl KeymapperView {
                 }
             }
         }
+
+        // Live cursor / dragged node coordinate readout bar at the bottom of the canvas
+        let readout_rect = Rect::from_min_size(
+            Pos2::new(viewport.left(), viewport.bottom() + READOUT_GAP),
+            Vec2::new(viewport.width(), READOUT_HEIGHT),
+        );
+        ui.allocate_rect(readout_rect, Sense::hover());
+
+        let (readout_text, readout_color) = if let Some(target) = self.drag_target {
+            if let Some(pos) = node_handle_pos(&self.profile.nodes, target) {
+                (
+                    format_coord_readout(pos, self.profile.orientation_portrait),
+                    accent,
+                )
+            } else {
+                ("Hover or drag on canvas".to_string(), text_muted)
+            }
+        } else if response.hovered() {
+            if let Some(pointer) = response.hover_pos().filter(|p| viewport.contains(*p)) {
+                let norm = screen_to_norm(pointer, viewport);
+                (
+                    format_coord_readout(norm, self.profile.orientation_portrait),
+                    text_primary,
+                )
+            } else {
+                ("Hover or drag on canvas".to_string(), text_muted)
+            }
+        } else if let Some(selected_idx) = self.selected_node {
+            if let Some(pos) = node_handle_pos(
+                &self.profile.nodes,
+                DragTarget {
+                    node_index: selected_idx,
+                    handle: HandleKind::Primary,
+                },
+            ) {
+                (
+                    format!(
+                        "Selected · {}",
+                        format_coord_readout(pos, self.profile.orientation_portrait)
+                    ),
+                    text_muted,
+                )
+            } else {
+                ("Hover or drag on canvas".to_string(), text_muted)
+            }
+        } else {
+            ("Hover or drag on canvas".to_string(), text_muted)
+        };
+
+        let readout_painter = ui.painter_at(readout_rect);
+        readout_painter.rect_filled(readout_rect, Rounding::same(6.0), bg_surface);
+        readout_painter.rect_stroke(
+            readout_rect,
+            Rounding::same(6.0),
+            Stroke::new(
+                1.0_f32,
+                Color32::from_rgba_unmultiplied(text_muted.r(), text_muted.g(), text_muted.b(), 60),
+            ),
+        );
+        readout_painter.text(
+            readout_rect.center(),
+            Align2::CENTER_CENTER,
+            readout_text,
+            FontId::new(11.5, FontFamily::Monospace),
+            readout_color,
+        );
     }
 
     fn handle_canvas_pointer(&mut self, response: &egui::Response, viewport: Rect) {
@@ -731,6 +790,96 @@ pub fn screen_to_norm(pos: Pos2, viewport: Rect) -> NormPos {
     NormPos::new(nx, ny)
 }
 
+/// Converts a normalized [`NormPos`] (`0.0..=1.0`) to reference pixel coordinates
+/// (`1080x1920` for portrait, `1920x1080` for landscape).
+pub fn norm_to_ref_px(pos: NormPos, portrait: bool) -> (u32, u32) {
+    let (w, h) = if portrait {
+        (1080.0_f32, 1920.0_f32)
+    } else {
+        (1920.0_f32, 1080.0_f32)
+    };
+    let px = (pos.x.clamp(0.0, 1.0) * w).round() as u32;
+    let py = (pos.y.clamp(0.0, 1.0) * h).round() as u32;
+    (px, py)
+}
+
+/// Formats a normalized position and its reference pixel coordinates for the canvas readout.
+pub fn format_coord_readout(pos: NormPos, portrait: bool) -> String {
+    let clamped = NormPos::new(pos.x, pos.y);
+    let (px, py) = norm_to_ref_px(clamped, portrait);
+    format!("Norm ({:.2}, {:.2}) · Px ({px}, {py})", clamped.x, clamped.y)
+}
+
+fn draw_tactical_grid(
+    painter: &egui::Painter,
+    viewport: Rect,
+    accent: Color32,
+    text_muted: Color32,
+) {
+    let minor_color = Color32::from_rgba_unmultiplied(
+        text_muted.r(),
+        text_muted.g(),
+        text_muted.b(),
+        18,
+    );
+    let major_color = Color32::from_rgba_unmultiplied(
+        text_muted.r(),
+        text_muted.g(),
+        text_muted.b(),
+        38,
+    );
+    let crosshair_color = Color32::from_rgba_unmultiplied(
+        accent.r(),
+        accent.g(),
+        accent.b(),
+        55,
+    );
+
+    // 8x8 minor tactical subdivisions + 4x4 major lines
+    for step in 1..8 {
+        let t = step as f32 / 8.0;
+        let color = if step == 4 {
+            crosshair_color
+        } else if step % 2 == 0 {
+            major_color
+        } else {
+            minor_color
+        };
+        let x = viewport.left() + viewport.width() * t;
+        painter.line_segment(
+            [Pos2::new(x, viewport.top()), Pos2::new(x, viewport.bottom())],
+            Stroke::new(1.0_f32, color),
+        );
+        let y = viewport.top() + viewport.height() * t;
+        painter.line_segment(
+            [Pos2::new(viewport.left(), y), Pos2::new(viewport.right(), y)],
+            Stroke::new(1.0_f32, color),
+        );
+    }
+
+    // Center reticle ticks
+    let c = viewport.center();
+    let reticle = Stroke::new(
+        1.5_f32,
+        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 120),
+    );
+    painter.line_segment([Pos2::new(c.x - 8.0, c.y), Pos2::new(c.x + 8.0, c.y)], reticle);
+    painter.line_segment([Pos2::new(c.x, c.y - 8.0), Pos2::new(c.x, c.y + 8.0)], reticle);
+}
+
+fn node_handle_pos(nodes: &[KeyBindNode], target: DragTarget) -> Option<NormPos> {
+    let node = nodes.get(target.node_index)?;
+    match (node, target.handle) {
+        (KeyBindNode::WasdJoystick { center, .. }, HandleKind::Primary) => Some(*center),
+        (KeyBindNode::Tap { pos, .. }, HandleKind::Primary) => Some(*pos),
+        (KeyBindNode::Swipe { start, .. }, HandleKind::Primary) => Some(*start),
+        (KeyBindNode::Swipe { end, .. }, HandleKind::SwipeEnd) => Some(*end),
+        (KeyBindNode::SkillShot { origin, .. }, HandleKind::Primary) => Some(*origin),
+        (KeyBindNode::AimPan { anchor, .. }, HandleKind::Primary) => Some(*anchor),
+        _ => None,
+    }
+}
+
 fn find_nearest_handle(
     nodes: &[KeyBindNode],
     pointer: Pos2,
@@ -804,5 +953,16 @@ mod tests {
 
         let landscape = compute_viewport_rect(avail, false);
         assert!((landscape.width() / landscape.height() - (16.0 / 9.0)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn coord_readout_formats_portrait_and_landscape_pixels() {
+        let pos = NormPos::new(0.50, 0.78);
+        assert_eq!(norm_to_ref_px(pos, true), (540, 1498));
+        assert_eq!(
+            format_coord_readout(pos, true),
+            "Norm (0.50, 0.78) · Px (540, 1498)"
+        );
+        assert_eq!(norm_to_ref_px(pos, false), (960, 842));
     }
 }

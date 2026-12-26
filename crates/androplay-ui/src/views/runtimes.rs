@@ -1,0 +1,411 @@
+//! Runtimes & Logs view showing discovered virtualization/ADB binaries and a
+//! filterable, severity-colored terminal activity log console.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use egui::{Color32, FontFamily, FontId, Layout, RichText, TextEdit, Ui};
+
+use crate::state::{AppState, LogFilter, StatusLevel, AMBER, GREEN, RED};
+use crate::theme_apply::rgba_to_color32;
+use crate::ui_kit::{
+    accent_button, card_frame, page_header, section_header, segmented_pill, status_badge,
+    subtle_divider,
+};
+
+/// Semantic severity category derived from an activity log line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogSeverity {
+    /// Error or failure entry (rendered in red).
+    Error,
+    /// Warning or missing dependency entry (rendered in amber).
+    Warning,
+    /// Lifecycle / ready / saved confirmation (rendered in theme accent).
+    Highlight,
+    /// Standard informational log line.
+    Normal,
+}
+
+/// Renders the Runtimes & Logs page with the Runtime Health Matrix and
+/// Filterable Terminal Log Console.
+pub fn render_runtimes_view(state: &mut AppState, ui: &mut Ui) {
+    page_header(
+        ui,
+        &state.theme,
+        "Runtimes & Logs",
+        "Inspect discovered virtualization backends, ADB tools, and runtime logs",
+    );
+    ui.add_space(10.0);
+
+    render_runtime_health_matrix(state, ui);
+    ui.add_space(10.0);
+
+    render_terminal_log_console(state, ui);
+}
+
+fn render_runtime_health_matrix(state: &mut AppState, ui: &mut Ui) {
+    let theme = state.theme.clone();
+    let muted = rgba_to_color32(theme.text_muted);
+
+    let rows: [(&str, bool, Option<PathBuf>, &str); 7] = [
+        (
+            "ADB (platform-tools)",
+            state.runtimes.adb_path.is_some(),
+            state.runtimes.adb_path.clone(),
+            "Not found on PATH or standard SDK directories",
+        ),
+        (
+            "Android Emulator",
+            state.runtimes.android_emulator_path.is_some(),
+            state.runtimes.android_emulator_path.clone(),
+            "Not found on PATH or standard SDK directories",
+        ),
+        (
+            "QEMU (WHPX)",
+            state.runtimes.qemu_path.is_some(),
+            state.runtimes.qemu_path.clone(),
+            "Not found (install via winget or place on PATH)",
+        ),
+        (
+            "crosvm",
+            state.runtimes.crosvm_path.is_some(),
+            state.runtimes.crosvm_path.clone(),
+            "Not found (optional Google Play Games runtime)",
+        ),
+        (
+            "SDK Manager",
+            state.runtimes.sdkmanager_path.is_some(),
+            state.runtimes.sdkmanager_path.clone(),
+            "Not found (cmdline-tools/latest/bin/sdkmanager.bat)",
+        ),
+        (
+            "AVD Manager",
+            state.runtimes.avdmanager_path.is_some(),
+            state.runtimes.avdmanager_path.clone(),
+            "Not found (cmdline-tools/latest/bin/avdmanager.bat)",
+        ),
+        (
+            "WSA",
+            state.runtimes.wsa_installed,
+            None,
+            if state.runtimes.wsa_installed {
+                "Windows Subsystem for Android (Appx installed)"
+            } else {
+                "Not installed"
+            },
+        ),
+    ];
+
+    let mut copy_path_req: Option<PathBuf> = None;
+    let mut open_folder_req: Option<PathBuf> = None;
+    let mut refresh_clicked = false;
+    let mut install_qemu_clicked = false;
+    let installing_qemu = state.qemu_install_rx.is_some();
+
+    card_frame(&theme, false).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            section_header(ui, &theme, "BIN", "Runtime Health Matrix");
+            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                let install_label = if installing_qemu {
+                    "Installing QEMU..."
+                } else {
+                    "Install QEMU (winget)"
+                };
+                if ui
+                    .add_enabled(!installing_qemu, egui::Button::new(install_label))
+                    .clicked()
+                {
+                    install_qemu_clicked = true;
+                }
+                if accent_button(ui, &theme, "Refresh Runtimes").clicked() {
+                    refresh_clicked = true;
+                }
+            });
+        });
+
+        subtle_divider(ui, &theme);
+
+        egui::Grid::new("runtime_health_matrix_grid")
+            .num_columns(5)
+            .spacing([12.0, 8.0])
+            .striped(true)
+            .show(ui, |ui| {
+                for (name, ready, path, fallback_text) in &rows {
+                    ui.label(RichText::new(*name).strong());
+
+                    if *ready {
+                        status_badge(ui, "✓", "Ready", GREEN, false);
+                    } else {
+                        status_badge(ui, "✕", "Missing", AMBER, false);
+                    }
+
+                    let display_text = path
+                        .as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| (*fallback_text).to_string());
+                    let text_color = if path.is_some() || *ready {
+                        rgba_to_color32(theme.text_primary)
+                    } else {
+                        muted
+                    };
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(display_text)
+                                .font(FontId::new(11.5, FontFamily::Monospace))
+                                .color(text_color),
+                        )
+                        .truncate(),
+                    );
+
+                    if ui
+                        .add_enabled(path.is_some(), egui::Button::new("Copy Path"))
+                        .clicked()
+                    {
+                        copy_path_req = path.clone();
+                    }
+
+                    if ui
+                        .add_enabled(path.is_some(), egui::Button::new("Open Folder"))
+                        .clicked()
+                    {
+                        open_folder_req = path.clone();
+                    }
+
+                    ui.end_row();
+                }
+            });
+    });
+
+    if refresh_clicked {
+        state.refresh_runtimes_and_devices();
+    }
+    if install_qemu_clicked {
+        state.start_qemu_install();
+    }
+    if let Some(path) = copy_path_req {
+        let text = path.display().to_string();
+        ui.ctx().copy_text(text.clone());
+        state.notify(StatusLevel::Info, format!("Copied path: {text}"));
+    }
+    if let Some(path) = open_folder_req {
+        match open_path_in_explorer(&path) {
+            Ok(()) => state.notify(
+                StatusLevel::Info,
+                format!("Opened folder for {}", path.display()),
+            ),
+            Err(err) => state.notify(
+                StatusLevel::Error,
+                format!("Failed to open folder: {err}"),
+            ),
+        }
+    }
+}
+
+fn render_terminal_log_console(state: &mut AppState, ui: &mut Ui) {
+    let theme = state.theme.clone();
+    let accent = rgba_to_color32(theme.accent);
+    let primary = rgba_to_color32(theme.text_primary);
+    let muted = rgba_to_color32(theme.text_muted);
+
+    let mut copy_all_clicked = false;
+    let mut clear_clicked = false;
+
+    let filtered: Vec<String> = filter_logs(&state.activity_log, state.log_filter, &state.log_search)
+        .into_iter()
+        .cloned()
+        .collect();
+
+    card_frame(&theme, false).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            section_header(ui, &theme, "LOG", "Terminal Log Console");
+            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Clear Log").clicked() {
+                    clear_clicked = true;
+                }
+                if ui.button("Copy All").clicked() {
+                    copy_all_clicked = true;
+                }
+            });
+        });
+
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            for (filter, label) in [
+                (LogFilter::All, "All"),
+                (LogFilter::Errors, "Errors"),
+                (LogFilter::Adb, "ADB"),
+                (LogFilter::Vmm, "VMM"),
+            ] {
+                if segmented_pill(ui, &theme, state.log_filter == filter, label).clicked() {
+                    state.log_filter = filter;
+                }
+            }
+
+            ui.add(
+                TextEdit::singleline(&mut state.log_search)
+                    .hint_text("Filter logs...")
+                    .desired_width(200.0),
+            );
+        });
+
+        subtle_divider(ui, &theme);
+
+        egui::ScrollArea::vertical()
+            .id_salt("runtimes_terminal_log_scroll")
+            .stick_to_bottom(true)
+            .min_scrolled_height(220.0)
+            .max_height(340.0)
+            .show(ui, |ui| {
+                if filtered.is_empty() {
+                    ui.label(
+                        RichText::new("No matching log entries.")
+                            .font(FontId::new(11.5, FontFamily::Monospace))
+                            .color(muted),
+                    );
+                } else {
+                    for entry in &filtered {
+                        let color = log_entry_color(entry, accent, primary);
+                        ui.label(
+                            RichText::new(entry)
+                                .font(FontId::new(11.5, FontFamily::Monospace))
+                                .color(color),
+                        );
+                    }
+                }
+            });
+    });
+
+    if copy_all_clicked {
+        let joined = filtered.join("\n");
+        ui.ctx().copy_text(joined);
+        state.notify(
+            StatusLevel::Info,
+            format!("Copied {} log entries to clipboard.", filtered.len()),
+        );
+    }
+    if clear_clicked {
+        state.activity_log.clear();
+        state.notify(StatusLevel::Info, "Cleared activity log.");
+    }
+}
+
+/// Classifies an activity log entry into a [`LogSeverity`] for terminal color-coding.
+pub fn classify_log_severity(entry: &str) -> LogSeverity {
+    let lower = entry.to_ascii_lowercase();
+    if lower.contains("error") || lower.contains("failed") {
+        LogSeverity::Error
+    } else if lower.contains("warn") || lower.contains("missing") {
+        LogSeverity::Warning
+    } else if lower.contains("started") || lower.contains("ready") || lower.contains("saved") {
+        LogSeverity::Highlight
+    } else {
+        LogSeverity::Normal
+    }
+}
+
+/// Returns the foreground [`Color32`] for a log entry based on [`classify_log_severity`].
+pub fn log_entry_color(entry: &str, accent: Color32, primary: Color32) -> Color32 {
+    match classify_log_severity(entry) {
+        LogSeverity::Error => RED,
+        LogSeverity::Warning => AMBER,
+        LogSeverity::Highlight => accent,
+        LogSeverity::Normal => primary,
+    }
+}
+
+/// Filters `entries` by [`LogFilter`] category and a case-insensitive substring `query`.
+pub fn filter_logs<'a>(entries: &'a [String], filter: LogFilter, query: &str) -> Vec<&'a String> {
+    let q = query.trim().to_ascii_lowercase();
+    entries
+        .iter()
+        .filter(|entry| filter.matches(entry))
+        .filter(|entry| q.is_empty() || entry.to_ascii_lowercase().contains(&q))
+        .collect()
+}
+
+/// Opens Windows Explorer selecting `path` (or opening its parent directory if not a file).
+fn open_path_in_explorer(path: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        if path.is_file() {
+            let clean = path.display().to_string().replace('"', "");
+            Command::new("explorer.exe")
+                .raw_arg(format!("/select,\"{clean}\""))
+                .spawn()?;
+        } else {
+            let folder = path.parent().unwrap_or(path);
+            Command::new("explorer").arg(folder).spawn()?;
+        }
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    {
+        let folder = if path.is_dir() {
+            path
+        } else {
+            path.parent().unwrap_or(path)
+        };
+        Command::new("xdg-open").arg(folder).spawn()?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_log_severity_detects_levels() {
+        assert_eq!(
+            classify_log_severity("Error saving config: permission denied"),
+            LogSeverity::Error
+        );
+        assert_eq!(
+            classify_log_severity("APK install failed: device offline"),
+            LogSeverity::Error
+        );
+        assert_eq!(
+            classify_log_severity("Warning: missing adb binary"),
+            LogSeverity::Warning
+        );
+        assert_eq!(
+            classify_log_severity("Started 'Archero' (PID 4242)"),
+            LogSeverity::Highlight
+        );
+        assert_eq!(
+            classify_log_severity("AVD ready at C:\\avd"),
+            LogSeverity::Highlight
+        );
+        assert_eq!(
+            classify_log_severity("Saved config to C:\\config.toml"),
+            LogSeverity::Highlight
+        );
+        assert_eq!(
+            classify_log_severity("Refreshed runtimes: adb=true"),
+            LogSeverity::Normal
+        );
+    }
+
+    #[test]
+    fn filter_logs_combines_category_and_search_query() {
+        let entries = vec![
+            "Loaded config from C:\\config.toml".to_string(),
+            "ADB devices query failed: timeout".to_string(),
+            "Started 'Pixel' (PID 100)".to_string(),
+            "Installed app.apk on emulator-5554".to_string(),
+        ];
+
+        let adb_only = filter_logs(&entries, LogFilter::Adb, "");
+        assert_eq!(adb_only.len(), 2);
+
+        let adb_install = filter_logs(&entries, LogFilter::Adb, "EMULATOR");
+        assert_eq!(adb_install.len(), 1);
+        assert_eq!(adb_install[0], "Installed app.apk on emulator-5554");
+
+        let errors = filter_logs(&entries, LogFilter::Errors, "");
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0], "ADB devices query failed: timeout");
+    }
+}
