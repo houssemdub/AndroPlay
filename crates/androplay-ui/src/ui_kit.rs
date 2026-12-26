@@ -432,9 +432,9 @@ pub fn phone_silhouette_preview(
     portrait: bool,
     selected: bool,
     running: bool,
-) {
+) -> egui::Response {
     let size = phone_preview_size(portrait);
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let painter = ui.painter_at(rect.expand(4.0));
 
     let bg_primary = rgba_to_color32(theme.bg_primary);
@@ -536,6 +536,8 @@ pub fn phone_silhouette_preview(
         ],
         Stroke::new(1.3_f32, muted),
     );
+
+    resp
 }
 
 #[cfg(test)]

@@ -10,7 +10,8 @@ pub use backend::{
     build_launch_plan, generate_avd_config_ini, InstanceManager, LaunchPlan, RunningInstance,
 };
 pub use bootstrap::{
-    androplay_sdk_dir, create_avd_if_missing, install_qemu_via_winget, sanitize_avd_name,
+    androplay_sdk_dir, create_avd_if_missing, install_qemu_via_winget, merge_config_ini,
+    sanitize_avd_name,
 };
 pub use discovery::{discover_runtimes, RuntimeDiscovery};
 
@@ -59,6 +60,14 @@ mod tests {
         assert!(plan.args.windows(2).any(|w| w == ["-feature", "Vulkan"]));
         assert!(plan.args.contains(&"-no-boot-anim".to_string()));
         assert!(plan.args.windows(2).any(|w| w == ["-skin", "1080x1920"]));
+        assert!(plan
+            .env
+            .iter()
+            .any(|(k, v)| k == "ANDROID_SDK_ROOT" && v == r"C:\Android\Sdk"));
+        assert!(plan
+            .env
+            .iter()
+            .any(|(k, v)| k == "ANDROID_HOME" && v == r"C:\Android\Sdk"));
 
         instance.gpu = GpuBackend::AngleD3d11;
         let angle_plan = build_launch_plan(&instance, &mock_discovery()).unwrap();

@@ -1,5 +1,6 @@
 //! Runtime bootstrapping helpers for AndroPlay (SDK paths, QEMU install, AVD creation).
 
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::io::Write;
@@ -153,8 +154,21 @@ pub fn create_avd_if_missing(
             .with_context(|| format!("failed to create AVD directory {}", avd_dir.display()))?;
     }
 
-    let config_ini = generate_avd_config_ini(instance);
-    fs::write(avd_dir.join("config.ini"), config_ini).with_context(|| {
+    let config_path = avd_dir.join("config.ini");
+    let overrides = generate_avd_config_ini(instance);
+    let final_ini = if config_path.is_file() {
+        let existing = fs::read_to_string(&config_path).with_context(|| {
+            format!(
+                "failed to read existing config.ini in {}",
+                avd_dir.display()
+            )
+        })?;
+        merge_config_ini(&existing, &overrides)
+    } else {
+        overrides
+    };
+
+    fs::write(&config_path, final_ini).with_context(|| {
         format!(
             "failed to write config.ini in {}",
             avd_dir.display()
@@ -162,6 +176,51 @@ pub fn create_avd_if_missing(
     })?;
 
     Ok(avd_dir)
+}
+
+/// Merges `key=value` override lines from `overrides` into `existing` `config.ini` content,
+/// preserving existing keys (such as `image.sysdir.1` and `abi.type`) that are not overridden.
+pub fn merge_config_ini(existing: &str, overrides: &str) -> String {
+    let mut override_entries: Vec<(&str, &str)> = Vec::new();
+    let mut override_map: HashMap<&str, &str> = HashMap::new();
+
+    for line in overrides.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+            continue;
+        }
+        if let Some((key, _)) = trimmed.split_once('=') {
+            let key = key.trim();
+            override_entries.push((key, trimmed));
+            override_map.insert(key, trimmed);
+        }
+    }
+
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut result: Vec<String> = Vec::new();
+
+    for line in existing.lines() {
+        let trimmed = line.trim();
+        if !trimmed.is_empty() && !trimmed.starts_with('#') && !trimmed.starts_with(';') {
+            if let Some((key, _)) = trimmed.split_once('=') {
+                let key = key.trim();
+                if let Some(&new_line) = override_map.get(key) {
+                    result.push(new_line.to_string());
+                    seen.insert(key);
+                    continue;
+                }
+            }
+        }
+        result.push(line.to_string());
+    }
+
+    for (key, new_line) in override_entries {
+        if !seen.contains(key) {
+            result.push(new_line.to_string());
+        }
+    }
+
+    result.join("\n")
 }
 
 /// Collects candidate SDK root directories to search for installed system images.
@@ -268,5 +327,33 @@ mod tests {
         assert_eq!(pkg.as_deref(), Some("system-images;android-34;google_apis;x86_64"));
 
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn merge_config_ini_preserves_existing_keys_and_updates_overrides() {
+        let existing = "\
+AvdId=Pixel_8_Pro_API_34
+abi.type=x86_64
+hw.cpu.arch=x86_64
+hw.cpu.ncore=2
+hw.ramSize=2048
+image.sysdir.1=system-images\\android-34\\google_apis\\x86_64\\
+disk.dataPartition.size=6442450944";
+
+        let mut instance = InstanceConfig::create_preset_gaming_portrait("PixelGaming");
+        instance.cpu_cores = 6;
+        instance.ram_mb = 8192;
+        let overrides = generate_avd_config_ini(&instance);
+
+        let merged = merge_config_ini(existing, &overrides);
+        assert!(merged.contains("image.sysdir.1=system-images\\android-34\\google_apis\\x86_64\\"));
+        assert!(merged.contains("abi.type=x86_64"));
+        assert!(merged.contains("hw.cpu.arch=x86_64"));
+        assert!(merged.contains("disk.dataPartition.size=6442450944"));
+        assert!(merged.contains("hw.cpu.ncore=6"));
+        assert!(merged.contains("hw.ramSize=8192"));
+        assert!(merged.contains("hw.keyboard=yes"));
+        assert!(!merged.contains("hw.cpu.ncore=2"));
+        assert!(!merged.contains("hw.ramSize=2048"));
     }
 }

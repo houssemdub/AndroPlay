@@ -29,6 +29,15 @@ use crate::ui_kit::{
 const TELEMETRY_HISTORY_LEN: usize = 60;
 const AMBER: Color32 = Color32::from_rgb(245, 166, 35);
 const GREEN: Color32 = Color32::from_rgb(46, 213, 115);
+const RED: Color32 = Color32::from_rgb(235, 87, 87);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StatusLevel {
+    Info,
+    Success,
+    Warning,
+    Error,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NavTab {
@@ -65,6 +74,7 @@ pub struct AndroPlayApp {
     show_config_preview: bool,
     keymapper_engine: Option<KeymapperEngine>,
     qemu_install_rx: Option<Receiver<Result<String, String>>>,
+    status_banner: Option<(StatusLevel, String)>,
 }
 
 impl AndroPlayApp {
@@ -149,6 +159,7 @@ impl AndroPlayApp {
             show_config_preview: false,
             keymapper_engine: None,
             qemu_install_rx: None,
+            status_banner: None,
         }
     }
 
@@ -158,6 +169,12 @@ impl AndroPlayApp {
             let drain_count = self.activity_log.len() - 500;
             self.activity_log.drain(0..drain_count);
         }
+    }
+
+    fn notify(&mut self, level: StatusLevel, msg: impl Into<String>) {
+        let text = msg.into();
+        self.log(text.clone());
+        self.status_banner = Some((level, text));
     }
 
     fn poll_telemetry(&mut self, ctx: &egui::Context) {
@@ -186,8 +203,11 @@ impl AndroPlayApp {
     fn save_config(&mut self) {
         self.config.active_theme_name = self.theme.name.clone();
         match self.config.save(&self.config_path) {
-            Ok(()) => self.log(format!("Saved config to {}", self.config_path.display())),
-            Err(err) => self.log(format!("Error saving config: {err}")),
+            Ok(()) => self.notify(
+                StatusLevel::Success,
+                format!("Saved config to {}", self.config_path.display()),
+            ),
+            Err(err) => self.notify(StatusLevel::Error, format!("Error saving config: {err}")),
         }
     }
 
@@ -206,30 +226,38 @@ impl AndroPlayApp {
         let name = inst.name.clone();
         self.config.instances.push(inst);
         self.selected_instance = self.config.instances.len() - 1;
-        self.log(format!("Created instance '{name}'"));
+        self.notify(StatusLevel::Success, format!("Created instance '{name}'"));
     }
 
     fn refresh_runtimes_and_devices(&mut self) {
         self.runtimes = discover_runtimes();
+        let mut adb_err: Option<String> = None;
         self.adb_devices = match AdbClient::from_discovery(&self.runtimes) {
             Ok(client) => match client.devices() {
                 Ok(devs) => devs,
                 Err(err) => {
-                    self.log(format!("ADB devices query failed: {err}"));
+                    adb_err = Some(err.to_string());
                     Vec::new()
                 }
             },
             Err(_) => Vec::new(),
         };
-        self.log(format!(
-            "Refreshed runtimes: adb={}, emulator={}, qemu={}, crosvm={}, wsa={}, adb_devices={}",
-            self.runtimes.adb_path.is_some(),
-            self.runtimes.android_emulator_path.is_some(),
-            self.runtimes.qemu_path.is_some(),
-            self.runtimes.crosvm_path.is_some(),
-            self.runtimes.wsa_installed,
-            self.adb_devices.len()
-        ));
+        if let Some(err) = adb_err {
+            self.notify(StatusLevel::Warning, format!("ADB devices query failed: {err}"));
+        } else {
+            self.notify(
+                StatusLevel::Info,
+                format!(
+                    "Refreshed runtimes: adb={}, emulator={}, qemu={}, crosvm={}, wsa={}, adb_devices={}",
+                    self.runtimes.adb_path.is_some(),
+                    self.runtimes.android_emulator_path.is_some(),
+                    self.runtimes.qemu_path.is_some(),
+                    self.runtimes.crosvm_path.is_some(),
+                    self.runtimes.wsa_installed,
+                    self.adb_devices.len()
+                ),
+            );
+        }
     }
 
     fn render_top_hud(&mut self, ctx: &egui::Context) {
@@ -539,7 +567,7 @@ impl AndroPlayApp {
                     {
                         self.selected_instance = self.config.instances.len() - 1;
                     }
-                    self.log(format!("Deleted instance '{}'", inst.name));
+                    self.notify(StatusLevel::Info, format!("Deleted instance '{}'", inst.name));
                 }
             }
         });
@@ -549,7 +577,7 @@ impl AndroPlayApp {
         ui.columns(2, |cols| {
             // Left column: Instance Cards or Quick-Deploy Blueprints
             egui::ScrollArea::vertical()
-                .id_salt("instances_cards_scroll")
+                .id_salt("instances_scroll")
                 .show(&mut cols[0], |ui| {
                     if self.config.instances.is_empty() {
                         self.render_quick_deploy_blueprints(ui);
@@ -643,13 +671,19 @@ impl AndroPlayApp {
 
             let resp = card_frame(&self.theme, selected).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    phone_silhouette_preview(
+                    let preview_resp = phone_silhouette_preview(
                         ui,
                         &self.theme,
                         inst.orientation == Orientation::Portrait,
                         selected,
                         running,
                     );
+                    if preview_resp.clicked() {
+                        self.selected_instance = idx;
+                        if let CpuAffinityMode::CustomMask(mask) = inst.cpu_affinity {
+                            self.custom_affinity_hex = format!("{mask:X}");
+                        }
+                    }
                     ui.add_space(6.0);
 
                     ui.vertical(|ui| {
@@ -718,8 +752,14 @@ impl AndroPlayApp {
                             if running {
                                 if ui.button("Stop").clicked() {
                                     match self.instance_manager.stop_instance(inst.id) {
-                                        Ok(()) => self.log(format!("Stopped '{}'", inst.name)),
-                                        Err(err) => self.log(format!("Stop failed: {err}")),
+                                        Ok(()) => self.notify(
+                                            StatusLevel::Info,
+                                            format!("Stopped '{}'", inst.name),
+                                        ),
+                                        Err(err) => self.notify(
+                                            StatusLevel::Error,
+                                            format!("Stop failed: {err}"),
+                                        ),
                                     }
                                 }
                             } else if accent_button(ui, &self.theme, "Launch").clicked() {
@@ -745,13 +785,6 @@ impl AndroPlayApp {
                 });
             });
             paint_card_glow(ui, resp.response.rect, &self.theme, selected);
-
-            if resp.response.interact(Sense::click()).clicked() {
-                self.selected_instance = idx;
-                if let CpuAffinityMode::CustomMask(mask) = inst.cpu_affinity {
-                    self.custom_affinity_hex = format!("{mask:X}");
-                }
-            }
 
             ui.add_space(6.0);
         }
@@ -792,6 +825,13 @@ impl AndroPlayApp {
                             ui.label(RichText::new(model).color(muted));
                         }
                     });
+                }
+                if !self.adb_devices.iter().any(|d| d.state == "device") {
+                    ui.add_space(4.0);
+                    ui.colored_label(
+                        AMBER,
+                        "Device is offline — start/boot an instance or wait for boot to complete",
+                    );
                 }
             }
 
@@ -871,34 +911,46 @@ impl AndroPlayApp {
         let client = match AdbClient::from_discovery(&self.runtimes) {
             Ok(c) => c,
             Err(err) => {
-                self.log(format!("Cannot apply ADB display preset: {err}"));
+                self.notify(
+                    StatusLevel::Error,
+                    format!("Cannot apply ADB display preset: {err}"),
+                );
                 return;
             }
         };
         let devices = match client.devices() {
             Ok(d) => d,
             Err(err) => {
-                self.log(format!("ADB devices check failed: {err}"));
+                self.notify(
+                    StatusLevel::Error,
+                    format!("ADB devices check failed: {err}"),
+                );
                 return;
             }
         };
         let Some(target) = devices.iter().find(|d| d.state == "device") else {
-            self.log("No online ADB device found to apply display preset.");
+            self.notify(
+                StatusLevel::Warning,
+                "No online ADB device found to apply display preset.",
+            );
             return;
         };
 
         if let Err(err) = client.set_resolution(&target.serial, width, height) {
-            self.log(format!("Failed to set resolution: {err}"));
+            self.notify(
+                StatusLevel::Error,
+                format!("Failed to set resolution: {err}"),
+            );
             return;
         }
         if let Err(err) = client.set_density(&target.serial, dpi) {
-            self.log(format!("Failed to set density: {err}"));
+            self.notify(StatusLevel::Error, format!("Failed to set density: {err}"));
             return;
         }
-        self.log(format!(
-            "Applied {width}x{height} @ {dpi} DPI on {}",
-            target.serial
-        ));
+        self.notify(
+            StatusLevel::Success,
+            format!("Applied {width}x{height} @ {dpi} DPI on {}", target.serial),
+        );
     }
 
     fn install_apk_via_dialog(&mut self) {
@@ -912,7 +964,7 @@ impl AndroPlayApp {
         let client = match AdbClient::from_discovery(&self.runtimes) {
             Ok(c) => c,
             Err(err) => {
-                self.log(format!("Cannot install APK: {err}"));
+                self.notify(StatusLevel::Error, format!("Cannot install APK: {err}"));
                 return;
             }
         };
@@ -920,37 +972,45 @@ impl AndroPlayApp {
         let devices = match client.devices() {
             Ok(d) => d,
             Err(err) => {
-                self.log(format!("ADB devices check failed: {err}"));
+                self.notify(
+                    StatusLevel::Error,
+                    format!("ADB devices check failed: {err}"),
+                );
                 return;
             }
         };
 
         let Some(target) = devices.iter().find(|d| d.state == "device") else {
-            self.log("No online ADB device found for APK install.");
+            self.notify(
+                StatusLevel::Warning,
+                "No online ADB device found for APK install.",
+            );
             return;
         };
 
         match client.install_apk(&target.serial, &path) {
-            Ok(out) => self.log(format!(
-                "Installed {} on {}: {out}",
-                path.display(),
-                target.serial
-            )),
-            Err(err) => self.log(format!("APK install failed: {err}")),
+            Ok(out) => self.notify(
+                StatusLevel::Success,
+                format!("Installed {} on {}: {out}", path.display(), target.serial),
+            ),
+            Err(err) => self.notify(StatusLevel::Error, format!("APK install failed: {err}")),
         }
     }
 
     fn launch_package_via_adb(&mut self) {
         let pkg = self.package_to_launch.trim().to_string();
         if pkg.is_empty() {
-            self.log("Enter an Android package name to launch.");
+            self.notify(
+                StatusLevel::Warning,
+                "Enter an Android package name to launch.",
+            );
             return;
         }
 
         let client = match AdbClient::from_discovery(&self.runtimes) {
             Ok(c) => c,
             Err(err) => {
-                self.log(format!("Cannot launch package: {err}"));
+                self.notify(StatusLevel::Error, format!("Cannot launch package: {err}"));
                 return;
             }
         };
@@ -958,19 +1018,28 @@ impl AndroPlayApp {
         let devices = match client.devices() {
             Ok(d) => d,
             Err(err) => {
-                self.log(format!("ADB devices check failed: {err}"));
+                self.notify(
+                    StatusLevel::Error,
+                    format!("ADB devices check failed: {err}"),
+                );
                 return;
             }
         };
 
         let Some(target) = devices.iter().find(|d| d.state == "device") else {
-            self.log("No online ADB device found to launch package.");
+            self.notify(
+                StatusLevel::Warning,
+                "No online ADB device found to launch package.",
+            );
             return;
         };
 
         match client.launch_package(&target.serial, &pkg) {
-            Ok(out) => self.log(format!("Launched {pkg} on {}: {out}", target.serial)),
-            Err(err) => self.log(format!("Failed to launch {pkg}: {err}")),
+            Ok(out) => self.notify(
+                StatusLevel::Success,
+                format!("Launched {pkg} on {}: {out}", target.serial),
+            ),
+            Err(err) => self.notify(StatusLevel::Error, format!("Failed to launch {pkg}: {err}")),
         }
     }
 
@@ -1006,7 +1075,7 @@ impl AndroPlayApp {
 
         let max_cores = (self.host_info.logical_cores as u32).max(1);
         let logical_cores = self.host_info.logical_cores.max(1);
-        let mut action_log: Option<String> = None;
+        let mut action_status: Option<(StatusLevel, String)> = None;
 
         egui::ScrollArea::vertical()
             .id_salt("tuning_bento_scroll")
@@ -1129,15 +1198,29 @@ impl AndroPlayApp {
                                 ui.end_row();
 
                                 ui.label("AVD / Image Path:");
-                                let mut path_buf =
-                                    inst.avd_or_image_path.clone().unwrap_or_default();
-                                if ui.text_edit_singleline(&mut path_buf).changed() {
-                                    inst.avd_or_image_path = if path_buf.trim().is_empty() {
-                                        None
-                                    } else {
-                                        Some(path_buf)
-                                    };
-                                }
+                                ui.horizontal(|ui| {
+                                    let mut path_buf =
+                                        inst.avd_or_image_path.clone().unwrap_or_default();
+                                    if ui.text_edit_singleline(&mut path_buf).changed() {
+                                        inst.avd_or_image_path = if path_buf.trim().is_empty() {
+                                            None
+                                        } else {
+                                            Some(path_buf)
+                                        };
+                                    }
+                                    if ui.button("Browse Image...").clicked() {
+                                        if let Some(path) = rfd::FileDialog::new()
+                                            .add_filter(
+                                                "Disk / ISO Images",
+                                                &["qcow2", "img", "raw", "iso"],
+                                            )
+                                            .pick_file()
+                                        {
+                                            inst.avd_or_image_path =
+                                                Some(path.display().to_string());
+                                        }
+                                    }
+                                });
                                 ui.end_row();
                             });
 
@@ -1277,14 +1360,18 @@ impl AndroPlayApp {
                                 {
                                     match std::fs::write(&path, &ini) {
                                         Ok(()) => {
-                                            action_log = Some(format!(
-                                                "Exported AVD config.ini to {}",
-                                                path.display()
+                                            action_status = Some((
+                                                StatusLevel::Success,
+                                                format!(
+                                                    "Exported AVD config.ini to {}",
+                                                    path.display()
+                                                ),
                                             ));
                                         }
                                         Err(err) => {
-                                            action_log = Some(format!(
-                                                "Failed to export config.ini: {err}"
+                                            action_status = Some((
+                                                StatusLevel::Error,
+                                                format!("Failed to export config.ini: {err}"),
                                             ));
                                         }
                                     }
@@ -1315,8 +1402,8 @@ impl AndroPlayApp {
                 });
             });
 
-        if let Some(msg) = action_log {
-            self.log(msg);
+        if let Some((level, msg)) = action_status {
+            self.notify(level, msg);
         }
     }
 
@@ -1362,12 +1449,18 @@ impl AndroPlayApp {
                     ui.add_space(6.0);
                     if ui.button("Apply Preset").clicked() {
                         self.theme = preset.clone();
-                        self.log(format!("Applied theme preset '{}'", self.theme.name));
+                        self.notify(
+                            StatusLevel::Success,
+                            format!("Applied theme preset '{}'", self.theme.name),
+                        );
                     }
                 });
                 if resp.response.interact(Sense::click()).clicked() {
                     self.theme = preset;
-                    self.log(format!("Applied theme preset '{}'", self.theme.name));
+                    self.notify(
+                        StatusLevel::Success,
+                        format!("Applied theme preset '{}'", self.theme.name),
+                    );
                 }
             }
         });
@@ -1386,9 +1479,15 @@ impl AndroPlayApp {
                     {
                         Ok(loaded) => {
                             self.theme = loaded;
-                            self.log(format!("Imported theme from {}", path.display()));
+                            self.notify(
+                                StatusLevel::Success,
+                                format!("Imported theme from {}", path.display()),
+                            );
                         }
-                        Err(err) => self.log(format!("Theme import failed: {err}")),
+                        Err(err) => self.notify(
+                            StatusLevel::Error,
+                            format!("Theme import failed: {err}"),
+                        ),
                     }
                 }
             }
@@ -1403,8 +1502,14 @@ impl AndroPlayApp {
                         .to_toml()
                         .and_then(|toml_str| Ok(std::fs::write(&path, toml_str)?))
                     {
-                        Ok(()) => self.log(format!("Exported theme to {}", path.display())),
-                        Err(err) => self.log(format!("Theme export failed: {err}")),
+                        Ok(()) => self.notify(
+                            StatusLevel::Success,
+                            format!("Exported theme to {}", path.display()),
+                        ),
+                        Err(err) => self.notify(
+                            StatusLevel::Error,
+                            format!("Theme export failed: {err}"),
+                        ),
                     }
                 }
             }
@@ -1540,6 +1645,7 @@ impl AndroPlayApp {
                 ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Clear Log").clicked() {
                         self.activity_log.clear();
+                        self.notify(StatusLevel::Info, "Cleared activity log.");
                     }
                 });
             });
@@ -1562,18 +1668,44 @@ impl AndroPlayApp {
     }
 
     fn launch_instance_with_bootstrap(&mut self, inst: &InstanceConfig) {
+        if inst.backend == BackendKind::QemuWhpx {
+            let disk_path = inst
+                .avd_or_image_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("android.qcow2");
+            if !std::path::Path::new(disk_path).exists() {
+                self.notify(
+                    StatusLevel::Warning,
+                    format!(
+                        "QEMU image '{disk_path}' not found. Set a valid disk/ISO path in Tuning -> AVD / Image Path."
+                    ),
+                );
+                return;
+            }
+        }
         if inst.backend == BackendKind::AndroidSdk {
             match create_avd_if_missing(&self.runtimes, inst) {
                 Ok(avd_dir) => self.log(format!("AVD ready at {}", avd_dir.display())),
                 Err(err) => {
-                    self.log(format!("AVD bootstrap failed for '{}': {err}", inst.name));
+                    self.notify(
+                        StatusLevel::Error,
+                        format!("AVD bootstrap failed for '{}': {err}", inst.name),
+                    );
                     return;
                 }
             }
         }
         match self.instance_manager.launch_instance(inst, &self.runtimes) {
-            Ok(info) => self.log(format!("Started '{}' (PID {})", inst.name, info.pid)),
-            Err(err) => self.log(format!("Failed to start '{}': {err}", inst.name)),
+            Ok(info) => self.notify(
+                StatusLevel::Success,
+                format!("Started '{}' (PID {})", inst.name, info.pid),
+            ),
+            Err(err) => self.notify(
+                StatusLevel::Error,
+                format!("Failed to start '{}': {err}", inst.name),
+            ),
         }
     }
 
@@ -1583,7 +1715,10 @@ impl AndroPlayApp {
         }
         let (tx, rx) = mpsc::channel();
         self.qemu_install_rx = Some(rx);
-        self.log("Installing QEMU via winget in background...");
+        self.notify(
+            StatusLevel::Info,
+            "Installing QEMU via winget in background...",
+        );
         std::thread::Builder::new()
             .name("androplay-qemu-install".to_string())
             .spawn(move || {
@@ -1618,13 +1753,19 @@ impl AndroPlayApp {
             if let Some(mut engine) = self.keymapper_engine.take() {
                 let total = engine.events_dispatched();
                 engine.stop();
-                self.log(format!("Stopped live keymapper (dispatched {total} events)"));
+                self.notify(
+                    StatusLevel::Info,
+                    format!("Stopped live keymapper (dispatched {total} events)"),
+                );
             }
             return;
         }
 
         let Some(adb_path) = self.runtimes.adb_path.clone() else {
-            self.log("Cannot enable keymapper: adb.exe not found.");
+            self.notify(
+                StatusLevel::Error,
+                "Cannot enable keymapper: adb.exe not found.",
+            );
             return;
         };
 
@@ -1634,7 +1775,10 @@ impl AndroPlayApp {
             .find(|d| d.state == "device")
             .map(|d| d.serial.clone())
         else {
-            self.log("Cannot enable keymapper: no online ADB device.");
+            self.notify(
+                StatusLevel::Warning,
+                "Cannot enable keymapper: no online ADB device.",
+            );
             return;
         };
 
@@ -1652,12 +1796,18 @@ impl AndroPlayApp {
         ) {
             Ok(engine) => {
                 self.keymapper_engine = Some(engine);
-                self.log(format!(
-                    "Enabled live keymapper '{}' on {serial} ({screen_w}x{screen_h})",
-                    self.keymapper.profile.name
-                ));
+                self.notify(
+                    StatusLevel::Success,
+                    format!(
+                        "Enabled live keymapper '{}' on {serial} ({screen_w}x{screen_h})",
+                        self.keymapper.profile.name
+                    ),
+                );
             }
-            Err(err) => self.log(format!("Failed to start keymapper: {err}")),
+            Err(err) => self.notify(
+                StatusLevel::Error,
+                format!("Failed to start keymapper: {err}"),
+            ),
         }
     }
 
@@ -1685,19 +1835,25 @@ impl AndroPlayApp {
             match rx.try_recv() {
                 Ok(Ok(msg)) => {
                     self.qemu_install_rx = None;
-                    self.log(format!("QEMU install complete: {msg}"));
                     self.refresh_runtimes_and_devices();
+                    self.notify(
+                        StatusLevel::Success,
+                        format!("QEMU install complete: {msg}"),
+                    );
                 }
                 Ok(Err(err)) => {
                     self.qemu_install_rx = None;
-                    self.log(format!("QEMU install failed: {err}"));
+                    self.notify(StatusLevel::Error, format!("QEMU install failed: {err}"));
                 }
                 Err(mpsc::TryRecvError::Empty) => {
                     ctx.request_repaint_after(Duration::from_millis(250));
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.qemu_install_rx = None;
-                    self.log("QEMU install worker disconnected unexpectedly.");
+                    self.notify(
+                        StatusLevel::Error,
+                        "QEMU install worker disconnected unexpectedly.",
+                    );
                 }
             }
         }
@@ -1710,6 +1866,47 @@ impl AndroPlayApp {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
     }
+
+    fn render_status_bar(&mut self, ctx: &egui::Context) {
+        let Some((level, message)) = self.status_banner.clone() else {
+            return;
+        };
+
+        let accent = rgba_to_color32(self.theme.accent);
+        let muted = rgba_to_color32(self.theme.text_muted);
+        let primary = rgba_to_color32(self.theme.text_primary);
+        let (badge, color) = match level {
+            StatusLevel::Info => ("INFO", accent),
+            StatusLevel::Success => ("OK", GREEN),
+            StatusLevel::Warning => ("WARN", AMBER),
+            StatusLevel::Error => ("ERR", RED),
+        };
+
+        egui::TopBottomPanel::bottom("status_bar")
+            .frame(
+                egui::Frame::none()
+                    .fill(rgba_to_color32(self.theme.bg_secondary))
+                    .stroke(Stroke::new(
+                        1.0_f32,
+                        Color32::from_rgba_unmultiplied(muted.r(), muted.g(), muted.b(), 45),
+                    ))
+                    .inner_margin(egui::Margin::symmetric(14.0, 6.0)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    pill_badge(ui, badge, color, false);
+                    ui.label(RichText::new(&message).color(primary));
+                    ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("×").clicked() {
+                            self.status_banner = None;
+                        }
+                        if ui.small_button("Logs").clicked() {
+                            self.active_tab = NavTab::RuntimesAndLogs;
+                        }
+                    });
+                });
+            });
+    }
 }
 
 impl eframe::App for AndroPlayApp {
@@ -1718,6 +1915,7 @@ impl eframe::App for AndroPlayApp {
         self.poll_background_tasks(ctx);
         self.sync_theme_if_changed(ctx);
         self.render_top_hud(ctx);
+        self.render_status_bar(ctx);
         self.render_sidebar(ctx);
 
         egui::CentralPanel::default().show(ctx, |ui| match self.active_tab {
@@ -1727,7 +1925,7 @@ impl eframe::App for AndroPlayApp {
                 self.render_keymapper_toggle_bar(ui);
                 ui.add_space(4.0);
                 if let Some(msg) = self.keymapper.ui(ui, &self.theme) {
-                    self.log(msg);
+                    self.notify(StatusLevel::Info, msg);
                 }
             }
             NavTab::Themes => self.render_themes_tab(ui),

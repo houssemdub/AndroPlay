@@ -255,10 +255,17 @@ fn build_android_sdk_plan(
     args.push("-skin".to_string());
     args.push(format!("{}x{}", instance.width, instance.height));
 
+    let mut env = Vec::new();
+    if let Some(sdk_root) = program.parent().and_then(|p| p.parent()) {
+        let sdk_str = sdk_root.to_string_lossy().into_owned();
+        env.push(("ANDROID_SDK_ROOT".to_string(), sdk_str.clone()));
+        env.push(("ANDROID_HOME".to_string(), sdk_str));
+    }
+
     Ok(LaunchPlan {
         program,
         args,
-        env: Vec::new(),
+        env,
         working_dir: None,
         notes: vec![format!(
             "Apply AVD config.ini overrides before boot for {} ({}x{} @ {} DPI)",
