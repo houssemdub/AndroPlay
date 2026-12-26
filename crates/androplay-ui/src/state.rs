@@ -896,7 +896,8 @@ impl AppState {
         }
     }
 
-    fn online_adb_client(&mut self, action: &str) -> Option<(AdbClient, String)> {
+    /// Returns the first online ADB device and its client, or notifies the user if none is ready.
+    pub fn online_adb_client(&mut self, action: &str) -> Option<(AdbClient, String)> {
         let client = match AdbClient::from_discovery(&self.runtimes) {
             Ok(c) => c,
             Err(err) => {

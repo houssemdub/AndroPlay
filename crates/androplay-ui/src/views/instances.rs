@@ -712,6 +712,17 @@ fn render_adb_bridge_tab(state: &mut AppState, ui: &mut Ui) {
         if ui.button("Apply 1080×1920 @ 420 DPI").clicked() {
             state.apply_adb_display_preset(1080, 1920, 420);
         }
+        if ui.button("Boost Network (ADB)").clicked() {
+            if let Some((client, serial)) = state.online_adb_client("optimize guest network") {
+                match client.optimize_guest_network(&serial) {
+                    Ok(msg) => state.notify(StatusLevel::Success, msg),
+                    Err(err) => state.notify(
+                        StatusLevel::Error,
+                        format!("Failed to optimize network: {err}"),
+                    ),
+                }
+            }
+        }
     });
 
     subtle_divider(ui, &state.theme);
