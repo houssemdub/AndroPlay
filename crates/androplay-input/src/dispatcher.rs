@@ -2,7 +2,10 @@
 
 use crate::profile::{KeyBindNode, NormPos};
 use serde::{Deserialize, Serialize};
-use std::process::Command;
+use std::io::{BufWriter, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use thiserror::Error;
 use tracing::debug;
 
@@ -31,6 +34,28 @@ pub enum InputError {
     Win32SendFailed,
 }
 
+/// Touch motion action for `adb shell input motionevent`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MotionAction {
+    /// Touch down (`DOWN`).
+    Down,
+    /// Touch move (`MOVE`).
+    Move,
+    /// Touch up (`UP`).
+    Up,
+}
+
+impl MotionAction {
+    /// Returns the uppercase ADB `motionevent` action keyword.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Down => "DOWN",
+            Self::Move => "MOVE",
+            Self::Up => "UP",
+        }
+    }
+}
+
 /// Low-level input command ready for dispatch to an emulator or host window.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InputCommand {
@@ -38,6 +63,8 @@ pub enum InputCommand {
     TapPx(u32, u32),
     /// Swipe from `(x1, y1)` to `(x2, y2)` over `duration_ms` milliseconds.
     SwipePx(u32, u32, u32, u32, u32),
+    /// Continuous touch motion event (`DOWN`, `MOVE`, or `UP`) at `(x, y)`.
+    MotionPx(MotionAction, u32, u32),
     /// Key press (`true`) or release (`false`) for a named key.
     KeyEvent(String, bool),
 }
@@ -84,37 +111,15 @@ impl AdbInputDispatcher {
     /// Formats the `adb` CLI arguments for `cmd`, returning `None` if `cmd`
     /// is a key-up event that `adb shell input keyevent` does not represent.
     pub fn format_adb_args(&self, cmd: &InputCommand) -> Option<Vec<String>> {
-        let mut args = Vec::new();
+        let input_args = format_input_args(cmd)?;
+        let mut args = Vec::with_capacity(input_args.len() + 4);
         if let Some(serial) = &self.serial {
             args.push("-s".to_string());
             args.push(serial.clone());
         }
         args.push("shell".to_string());
         args.push("input".to_string());
-
-        match cmd {
-            InputCommand::TapPx(x, y) => {
-                args.push("tap".to_string());
-                args.push(x.to_string());
-                args.push(y.to_string());
-            }
-            InputCommand::SwipePx(x1, y1, x2, y2, duration_ms) => {
-                args.push("swipe".to_string());
-                args.push(x1.to_string());
-                args.push(y1.to_string());
-                args.push(x2.to_string());
-                args.push(y2.to_string());
-                args.push(duration_ms.to_string());
-            }
-            InputCommand::KeyEvent(key, pressed) => {
-                if !pressed {
-                    return None;
-                }
-                args.push("keyevent".to_string());
-                args.push(key.clone());
-            }
-        }
-
+        args.extend(input_args);
         Some(args)
     }
 
@@ -152,6 +157,177 @@ impl InputDispatcher for AdbInputDispatcher {
             });
         }
         Ok(())
+    }
+}
+
+/// Formats the `input <subcommand> ...` argument list shared by one-shot and
+/// persistent ADB dispatchers. Returns `None` for key-up events.
+fn format_input_args(cmd: &InputCommand) -> Option<Vec<String>> {
+    match cmd {
+        InputCommand::TapPx(x, y) => Some(vec!["tap".to_string(), x.to_string(), y.to_string()]),
+        InputCommand::SwipePx(x1, y1, x2, y2, duration_ms) => Some(vec![
+            "swipe".to_string(),
+            x1.to_string(),
+            y1.to_string(),
+            x2.to_string(),
+            y2.to_string(),
+            duration_ms.to_string(),
+        ]),
+        InputCommand::MotionPx(action, x, y) => Some(vec![
+            "motionevent".to_string(),
+            action.as_str().to_string(),
+            x.to_string(),
+            y.to_string(),
+        ]),
+        InputCommand::KeyEvent(key, pressed) => {
+            if !pressed {
+                return None;
+            }
+            Some(vec!["keyevent".to_string(), key.clone()])
+        }
+    }
+}
+
+/// Low-latency persistent `adb -s <serial> shell` dispatcher that keeps a single
+/// shell process open and streams `input ...\n` commands over stdin, automatically
+/// respawning the shell if a write fails.
+pub struct PersistentAdbShellDispatcher {
+    adb_path: PathBuf,
+    serial: String,
+    dry_run: bool,
+    child: Mutex<Option<(Child, BufWriter<ChildStdin>)>>,
+}
+
+impl PersistentAdbShellDispatcher {
+    /// Creates a new [`PersistentAdbShellDispatcher`] for `serial` using `adb_path`.
+    pub fn new(adb_path: impl Into<PathBuf>, serial: impl Into<String>) -> Self {
+        Self {
+            adb_path: adb_path.into(),
+            serial: serial.into(),
+            dry_run: false,
+            child: Mutex::new(None),
+        }
+    }
+
+    /// Enables or disables dry-run mode (no subprocess spawned).
+    pub fn with_dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = dry_run;
+        self
+    }
+
+    fn spawn_shell(&self) -> Result<(Child, BufWriter<ChildStdin>), InputError> {
+        let mut command = Command::new(&self.adb_path);
+        if !self.serial.trim().is_empty() {
+            command.arg("-s").arg(&self.serial);
+        }
+        command
+            .arg("shell")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let mut child = command.spawn()?;
+        let stdin = child.stdin.take().ok_or_else(|| {
+            InputError::ProcessIo(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "failed to open stdin for persistent adb shell",
+            ))
+        })?;
+        Ok((child, BufWriter::new(stdin)))
+    }
+}
+
+impl InputDispatcher for PersistentAdbShellDispatcher {
+    fn dispatch(&self, cmd: &InputCommand) -> Result<(), InputError> {
+        let Some(args) = format_input_args(cmd) else {
+            return Ok(());
+        };
+        let line = format!("input {}\n", args.join(" "));
+
+        if self.dry_run {
+            debug!(serial = %self.serial, command = %line.trim_end(), "persistent adb dry-run");
+            return Ok(());
+        }
+
+        let mut guard = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((child, writer)) = guard.as_mut() {
+            let alive = matches!(child.try_wait(), Ok(None));
+            if alive && writer.write_all(line.as_bytes()).is_ok() && writer.flush().is_ok() {
+                return Ok(());
+            }
+            // Write failed or child exited; tear down old child before respawning.
+            if let Some((mut old_child, _)) = guard.take() {
+                let _ = old_child.kill();
+                let _ = old_child.wait();
+            }
+        }
+
+        let (mut child, mut writer) = self.spawn_shell()?;
+        if let Err(err) = writer
+            .write_all(line.as_bytes())
+            .and_then(|_| writer.flush())
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(InputError::ProcessIo(err));
+        }
+
+        *guard = Some((child, writer));
+        Ok(())
+    }
+}
+
+impl Drop for PersistentAdbShellDispatcher {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.child.lock() {
+            if let Some((mut child, _)) = guard.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+}
+
+/// Fans out every [`InputCommand`] to multiple [`InputDispatcher`] targets for
+/// multi-instance Sync-Input.
+#[derive(Clone, Default)]
+pub struct MultiTargetDispatcher {
+    targets: Vec<Arc<dyn InputDispatcher + Send + Sync>>,
+}
+
+impl MultiTargetDispatcher {
+    /// Creates a new [`MultiTargetDispatcher`] wrapping `targets`.
+    pub fn new(targets: Vec<Arc<dyn InputDispatcher + Send + Sync>>) -> Self {
+        Self { targets }
+    }
+
+    /// Returns a slice of the underlying target dispatchers.
+    pub fn targets(&self) -> &[Arc<dyn InputDispatcher + Send + Sync>] {
+        &self.targets
+    }
+}
+
+impl InputDispatcher for MultiTargetDispatcher {
+    fn dispatch(&self, cmd: &InputCommand) -> Result<(), InputError> {
+        let mut first_err: Option<InputError> = None;
+        for target in &self.targets {
+            if let Err(err) = target.dispatch(cmd) {
+                if first_err.is_none() {
+                    first_err = Some(err);
+                }
+            }
+        }
+        match first_err {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
     }
 }
 
@@ -256,9 +432,11 @@ impl InputDispatcher for Win32SendInputHelper {
     fn dispatch(&self, cmd: &InputCommand) -> Result<(), InputError> {
         match cmd {
             InputCommand::KeyEvent(key, pressed) => Self::send_key(key, *pressed),
-            InputCommand::TapPx(..) | InputCommand::SwipePx(..) => Err(
-                InputError::UnsupportedCommand("Win32SendInputHelper only dispatches KeyEvent".into()),
-            ),
+            InputCommand::TapPx(..) | InputCommand::SwipePx(..) | InputCommand::MotionPx(..) => {
+                Err(InputError::UnsupportedCommand(
+                    "Win32SendInputHelper only dispatches KeyEvent".into(),
+                ))
+            }
         }
     }
 }
@@ -390,5 +568,176 @@ impl WasdStateTracker {
     /// `width` by `height` pixels, or `None` if the joystick is neutral.
     pub fn target_pixels(&self, width: u32, height: u32) -> Option<(u32, u32)> {
         self.target_norm().map(|pos| pos.to_pixels(width, height))
+    }
+}
+
+/// Tracks continuous touch state for a virtual joystick and emits
+/// `MotionPx(Down)` -> `MotionPx(Move)` -> `MotionPx(Up)` transitions.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ContinuousJoystickTracker {
+    active_touch: Option<(u32, u32)>,
+}
+
+impl ContinuousJoystickTracker {
+    /// Creates a new idle [`ContinuousJoystickTracker`].
+    pub fn new() -> Self {
+        Self { active_touch: None }
+    }
+
+    /// Returns the last active touch coordinates, or `None` when released.
+    pub fn active_touch(&self) -> Option<(u32, u32)> {
+        self.active_touch
+    }
+
+    /// Clears the active touch state without emitting any commands.
+    pub fn reset(&mut self) {
+        self.active_touch = None;
+    }
+
+    /// Advances the touch state given joystick `center` and optional `target`:
+    /// - When `target` is `Some((tx, ty))` and previously idle, emits `Down` at
+    ///   `center` followed by `Move` to `(tx, ty)`.
+    /// - When `target` is `Some((tx, ty))` and already active at a different
+    ///   coordinate, emits `Move` to `(tx, ty)`.
+    /// - When `target` is `None` and previously active at `(lx, ly)`, emits `Up`
+    ///   at `(lx, ly)` and clears `active_touch`.
+    pub fn update(&mut self, center: (u32, u32), target: Option<(u32, u32)>) -> Vec<InputCommand> {
+        match (self.active_touch, target) {
+            (None, Some((tx, ty))) => {
+                self.active_touch = Some((tx, ty));
+                vec![
+                    InputCommand::MotionPx(MotionAction::Down, center.0, center.1),
+                    InputCommand::MotionPx(MotionAction::Move, tx, ty),
+                ]
+            }
+            (Some(prev), Some((tx, ty))) => {
+                if prev == (tx, ty) {
+                    Vec::new()
+                } else {
+                    self.active_touch = Some((tx, ty));
+                    vec![InputCommand::MotionPx(MotionAction::Move, tx, ty)]
+                }
+            }
+            (Some((lx, ly)), None) => {
+                self.active_touch = None;
+                vec![InputCommand::MotionPx(MotionAction::Up, lx, ly)]
+            }
+            (None, None) => Vec::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct RecordingDispatcher {
+        commands: Mutex<Vec<InputCommand>>,
+    }
+
+    impl InputDispatcher for RecordingDispatcher {
+        fn dispatch(&self, cmd: &InputCommand) -> Result<(), InputError> {
+            self.commands.lock().unwrap().push(cmd.clone());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn motion_px_formats_adb_args_and_command_line() {
+        let dispatcher = AdbInputDispatcher::new(Some("127.0.0.1:5555".into())).with_dry_run(true);
+
+        let down = InputCommand::MotionPx(MotionAction::Down, 500, 780);
+        assert_eq!(
+            dispatcher.format_adb_args(&down).as_deref(),
+            Some(
+                [
+                    "-s",
+                    "127.0.0.1:5555",
+                    "shell",
+                    "input",
+                    "motionevent",
+                    "DOWN",
+                    "500",
+                    "780",
+                ]
+                .map(String::from)
+                .as_slice()
+            )
+        );
+        assert_eq!(
+            dispatcher.format_command_line(&down).as_deref(),
+            Some("adb -s 127.0.0.1:5555 shell input motionevent DOWN 500 780")
+        );
+
+        let mv = InputCommand::MotionPx(MotionAction::Move, 500, 660);
+        assert_eq!(
+            dispatcher.format_command_line(&mv).as_deref(),
+            Some("adb -s 127.0.0.1:5555 shell input motionevent MOVE 500 660")
+        );
+
+        let up = InputCommand::MotionPx(MotionAction::Up, 585, 695);
+        assert_eq!(
+            dispatcher.format_command_line(&up).as_deref(),
+            Some("adb -s 127.0.0.1:5555 shell input motionevent UP 585 695")
+        );
+
+        let persistent = PersistentAdbShellDispatcher::new("adb", "127.0.0.1:5555").with_dry_run(true);
+        persistent.dispatch(&down).expect("dry-run persistent down");
+        persistent.dispatch(&mv).expect("dry-run persistent move");
+        persistent.dispatch(&up).expect("dry-run persistent up");
+    }
+
+    #[test]
+    fn continuous_joystick_tracker_emits_down_move_up_sequence() {
+        let mut tracker = ContinuousJoystickTracker::new();
+        let center = (500, 780);
+
+        // Idle -> idle emits nothing.
+        assert!(tracker.update(center, None).is_empty());
+        assert_eq!(tracker.active_touch(), None);
+
+        // Idle -> non-zero emits Down(center) then Move(target).
+        assert_eq!(
+            tracker.update(center, Some((500, 660))),
+            vec![
+                InputCommand::MotionPx(MotionAction::Down, 500, 780),
+                InputCommand::MotionPx(MotionAction::Move, 500, 660),
+            ]
+        );
+        assert_eq!(tracker.active_touch(), Some((500, 660)));
+
+        // Same target while held emits nothing.
+        assert!(tracker.update(center, Some((500, 660))).is_empty());
+
+        // Direction change while held emits Move(new_target).
+        assert_eq!(
+            tracker.update(center, Some((585, 695))),
+            vec![InputCommand::MotionPx(MotionAction::Move, 585, 695)]
+        );
+        assert_eq!(tracker.active_touch(), Some((585, 695)));
+
+        // Return to zero emits Up(last_target) and clears active_touch.
+        assert_eq!(
+            tracker.update(center, None),
+            vec![InputCommand::MotionPx(MotionAction::Up, 585, 695)]
+        );
+        assert_eq!(tracker.active_touch(), None);
+    }
+
+    #[test]
+    fn multi_target_dispatcher_fans_out_to_all_targets() {
+        let t1 = Arc::new(RecordingDispatcher::default());
+        let t2 = Arc::new(RecordingDispatcher::default());
+        let multi = MultiTargetDispatcher::new(vec![t1.clone(), t2.clone()]);
+
+        let tap = InputCommand::TapPx(100, 200);
+        let motion = InputCommand::MotionPx(MotionAction::Down, 500, 780);
+        multi.dispatch(&tap).expect("fan-out tap");
+        multi.dispatch(&motion).expect("fan-out motion");
+
+        let expected = vec![tap, motion];
+        assert_eq!(*t1.commands.lock().unwrap(), expected);
+        assert_eq!(*t2.commands.lock().unwrap(), expected);
     }
 }

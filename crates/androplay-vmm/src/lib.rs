@@ -4,6 +4,8 @@ pub mod adb;
 pub mod backend;
 pub mod bootstrap;
 pub mod discovery;
+pub mod snapshots;
+pub mod window_embed;
 
 pub use adb::{parse_adb_devices, AdbClient, AdbDevice};
 pub use backend::{
@@ -14,6 +16,14 @@ pub use bootstrap::{
     merge_config_ini, sanitize_avd_name,
 };
 pub use discovery::{discover_runtimes, RuntimeDiscovery};
+pub use snapshots::{
+    delete_avd_snapshot, list_avd_snapshots, load_avd_snapshot, parse_avd_snapshot_list,
+    save_avd_snapshot, SnapshotInfo,
+};
+pub use window_embed::{
+    arrange_windows_grid, compute_grid_rects, find_main_window_by_pid, toggle_borderless_window,
+    WindowRect,
+};
 
 #[cfg(test)]
 mod tests {

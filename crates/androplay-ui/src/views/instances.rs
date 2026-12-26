@@ -42,6 +42,8 @@ pub fn render_instances_view(state: &mut AppState, ui: &mut Ui) {
     }
 
     render_action_toolbar(state, ui);
+    ui.add_space(6.0);
+    render_batch_toolbar(state, ui);
     ui.add_space(10.0);
 
     let total_w = ui.available_width();
@@ -95,6 +97,45 @@ fn render_action_toolbar(state: &mut AppState, ui: &mut Ui) {
             render_toolbar_trailing_ltr(state, ui);
         });
     }
+}
+
+fn render_batch_toolbar(state: &mut AppState, ui: &mut Ui) {
+    let muted = rgba_to_color32(state.theme.text_muted);
+    let total = state.config.instances.len();
+    let running_count = state.instance_manager.active_instances().len();
+    let stopped_count = total.saturating_sub(running_count);
+
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            RichText::new("BATCH")
+                .font(FontId::new(10.5, FontFamily::Monospace))
+                .color(muted)
+                .strong(),
+        );
+        if ui
+            .add_enabled(stopped_count > 0, egui::Button::new("Launch All"))
+            .clicked()
+        {
+            state.launch_all_instances();
+        }
+        if ui
+            .add_enabled(running_count > 0, egui::Button::new("Stop All"))
+            .clicked()
+        {
+            state.stop_all_instances();
+        }
+        if ui
+            .add_enabled(running_count > 0, egui::Button::new("Arrange Grid"))
+            .clicked()
+        {
+            state.arrange_running_grid();
+        }
+        ui.label(
+            RichText::new(format!("{running_count}/{total} running"))
+                .font(FontId::new(11.0, FontFamily::Monospace))
+                .color(muted),
+        );
+    });
 }
 
 fn render_toolbar_left(state: &mut AppState, ui: &mut Ui) {
@@ -338,9 +379,9 @@ fn render_master_pane(state: &mut AppState, ui: &mut Ui) {
 
     if let Some(inst) = state.current_instance().cloned() {
         let active_info = active_list.iter().find(|r| r.instance_id == inst.id);
-        let running = active_info.is_some();
+        let running_pid = active_info.map(|r| r.pid);
         let live_elapsed = active_info.map(|r| r.elapsed_secs()).unwrap_or(0);
-        render_hero_stage(state, ui, &inst, running, live_elapsed);
+        render_hero_stage(state, ui, &inst, running_pid, live_elapsed);
         ui.add_space(10.0);
     }
 
@@ -351,9 +392,10 @@ fn render_hero_stage(
     state: &mut AppState,
     ui: &mut Ui,
     inst: &InstanceConfig,
-    running: bool,
+    running_pid: Option<u32>,
     live_elapsed: u64,
 ) {
+    let running = running_pid.is_some();
     let accent = rgba_to_color32(state.theme.accent);
     let muted = rgba_to_color32(state.theme.text_muted);
     let primary = rgba_to_color32(state.theme.text_primary);
@@ -442,7 +484,7 @@ fn render_hero_stage(
 
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if running {
+                    if let Some(pid) = running_pid {
                         let stop_btn = egui::Button::new(
                             RichText::new("■ Stop").color(contrasting_text(RED)).strong(),
                         )
@@ -451,6 +493,15 @@ fn render_hero_stage(
                         .rounding(Rounding::same(widget_radius(&state.theme)));
                         if ui.add(stop_btn).clicked() {
                             state.stop_instance(inst.id, &inst.name);
+                        }
+
+                        let borderless_label = if state.borderless_instances.contains(&inst.id) {
+                            "Windowed"
+                        } else {
+                            "Borderless"
+                        };
+                        if ui.button(borderless_label).clicked() {
+                            state.toggle_instance_borderless(inst.id, pid);
                         }
                     } else if accent_button(ui, &state.theme, "▶ Launch").clicked() {
                         state.launch_instance_with_bootstrap(inst);
@@ -608,7 +659,7 @@ fn render_inspector_drawer(state: &mut AppState, ui: &mut Ui) {
         ui.set_min_height(ui.available_height());
 
         // Segmented inspector tabs
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if segmented_pill(
                 ui,
                 &state.theme,
@@ -629,6 +680,16 @@ fn render_inspector_drawer(state: &mut AppState, ui: &mut Ui) {
             {
                 state.inspector_tab = InspectorTab::LaunchPlan;
             }
+            if segmented_pill(
+                ui,
+                &state.theme,
+                state.inspector_tab == InspectorTab::Snapshots,
+                "Snapshots",
+            )
+            .clicked()
+            {
+                state.inspector_tab = InspectorTab::Snapshots;
+            }
         });
 
         subtle_divider(ui, &state.theme);
@@ -638,6 +699,7 @@ fn render_inspector_drawer(state: &mut AppState, ui: &mut Ui) {
             .show(ui, |ui| match state.inspector_tab {
                 InspectorTab::AdbBridge => render_adb_bridge_tab(state, ui),
                 InspectorTab::LaunchPlan => render_launch_plan_tab(state, ui),
+                InspectorTab::Snapshots => render_snapshots_tab(state, ui),
             });
     });
 }
@@ -662,7 +724,8 @@ fn render_adb_bridge_tab(state: &mut AppState, ui: &mut Ui) {
                 .color(muted),
         );
     } else {
-        for dev in &state.adb_devices {
+        let devices = state.adb_devices.clone();
+        for dev in &devices {
             let online = dev.state == "device";
             ui.horizontal(|ui| {
                 status_badge(
@@ -675,6 +738,18 @@ fn render_adb_bridge_tab(state: &mut AppState, ui: &mut Ui) {
                 ui.monospace(&dev.serial);
                 if let Some(model) = &dev.model {
                     ui.label(RichText::new(model).color(muted));
+                }
+                if online {
+                    let mut synced = state.sync_serials.iter().any(|s| s == &dev.serial);
+                    if ui.checkbox(&mut synced, "Sync").changed() {
+                        if synced {
+                            if !state.sync_serials.iter().any(|s| s == &dev.serial) {
+                                state.sync_serials.push(dev.serial.clone());
+                            }
+                        } else {
+                            state.sync_serials.retain(|s| s != &dev.serial);
+                        }
+                    }
                 }
             });
             ui.add_space(3.0);
@@ -751,6 +826,65 @@ fn render_adb_bridge_tab(state: &mut AppState, ui: &mut Ui) {
             state.toggle_keymapper();
         }
     });
+}
+
+fn render_snapshots_tab(state: &mut AppState, ui: &mut Ui) {
+    let muted = rgba_to_color32(state.theme.text_muted);
+    let primary = rgba_to_color32(state.theme.text_primary);
+
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("AVD Snapshots").color(primary).strong());
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui.button("Refresh").clicked() {
+                state.refresh_snapshots();
+            }
+        });
+    });
+    ui.add_space(6.0);
+
+    ui.horizontal(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut state.new_snapshot_name)
+                .hint_text("Snapshot name...")
+                .desired_width(180.0),
+        );
+        if accent_button(ui, &state.theme, "Save Snapshot").clicked() {
+            state.save_snapshot();
+        }
+    });
+
+    subtle_divider(ui, &state.theme);
+
+    if state.snapshots.is_empty() {
+        ui.label(
+            RichText::new("No snapshots loaded. Click Refresh or save a new snapshot.")
+                .color(muted),
+        );
+        return;
+    }
+
+    let snapshots = state.snapshots.clone();
+    for snap in &snapshots {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(&snap.name).color(primary).strong());
+            if !snap.size_or_tag.is_empty() {
+                ui.label(
+                    RichText::new(&snap.size_or_tag)
+                        .font(FontId::new(11.0, FontFamily::Monospace))
+                        .color(muted),
+                );
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.small_button("Delete").clicked() {
+                    state.delete_snapshot(&snap.name);
+                }
+                if ui.small_button("Load").clicked() {
+                    state.load_snapshot(&snap.name);
+                }
+            });
+        });
+        ui.add_space(4.0);
+    }
 }
 
 fn render_launch_plan_tab(state: &mut AppState, ui: &mut Ui) {

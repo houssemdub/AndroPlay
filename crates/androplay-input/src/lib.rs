@@ -8,7 +8,8 @@ pub mod manager;
 pub mod profile;
 
 pub use dispatcher::{
-    AdbInputDispatcher, InputCommand, InputDispatcher, InputError, WasdStateTracker,
+    AdbInputDispatcher, ContinuousJoystickTracker, InputCommand, InputDispatcher, InputError,
+    MotionAction, MultiTargetDispatcher, PersistentAdbShellDispatcher, WasdStateTracker,
     Win32SendInputHelper,
 };
 pub use engine::KeymapperEngine;

@@ -591,7 +591,11 @@ impl KeymapperView {
                         ui.horizontal(|ui| {
                             pill_badge(ui, bind.button.label(), accent, false);
                             ui.label(RichText::new("->").color(muted));
-                            ui.strong(&bind.target_key);
+                            ui.label(
+                                RichText::new(&bind.target_key)
+                                    .color(rgba_to_color32(theme.text_primary))
+                                    .strong(),
+                            );
                             if !bind.label.is_empty() {
                                 ui.label(RichText::new(format!("({})", bind.label)).color(muted));
                             }

@@ -2,7 +2,8 @@
 //! dispatches touch/key events to an Android device via ADB.
 
 use crate::dispatcher::{
-    AdbInputDispatcher, InputCommand, InputDispatcher, WasdStateTracker, Win32SendInputHelper,
+    ContinuousJoystickTracker, InputCommand, InputDispatcher, MultiTargetDispatcher,
+    PersistentAdbShellDispatcher, WasdStateTracker, Win32SendInputHelper,
 };
 use crate::gamepad::{is_button_pressed, poll_xinput_slot, GamepadSnapshot};
 use crate::profile::{
@@ -16,11 +17,8 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use tracing::{debug, warn};
 
-/// Default swipe duration in milliseconds for WASD virtual joystick updates.
-const WASD_SWIPE_DURATION_MS: u32 = 100;
-
 /// Live background keymapper engine that polls Win32 key states at ~60 Hz and
-/// translates [`GameInputProfile`] bindings into [`AdbInputDispatcher`] commands.
+/// translates [`GameInputProfile`] bindings into persistent ADB shell commands.
 pub struct KeymapperEngine {
     running: Arc<AtomicBool>,
     dispatched_count: Arc<AtomicU64>,
@@ -28,12 +26,25 @@ pub struct KeymapperEngine {
 }
 
 impl KeymapperEngine {
-    /// Starts the background keymapper polling thread for `profile` targeting the
-    /// Android device `serial` via `adb_path`.
+    /// Starts the background keymapper polling thread for `profile` targeting a
+    /// single Android device `serial` via `adb_path`.
     pub fn start(
         profile: GameInputProfile,
         adb_path: PathBuf,
         serial: String,
+        screen_width: u32,
+        screen_height: u32,
+    ) -> anyhow::Result<Self> {
+        Self::start_multi(profile, adb_path, vec![serial], screen_width, screen_height)
+    }
+
+    /// Starts the background keymapper polling thread for `profile` fanning out
+    /// all commands to every target in `serials` via [`PersistentAdbShellDispatcher`]
+    /// and [`MultiTargetDispatcher`].
+    pub fn start_multi(
+        profile: GameInputProfile,
+        adb_path: PathBuf,
+        serials: Vec<String>,
         screen_width: u32,
         screen_height: u32,
     ) -> anyhow::Result<Self> {
@@ -44,14 +55,18 @@ impl KeymapperEngine {
                 screen_height
             );
         }
+        if serials.is_empty() {
+            anyhow::bail!("at least one target device serial must be provided");
+        }
 
-        let serial_opt = if serial.trim().is_empty() {
-            None
-        } else {
-            Some(serial)
-        };
-        let dispatcher = AdbInputDispatcher::new(serial_opt)
-            .with_adb_path(adb_path.to_string_lossy().into_owned());
+        let targets: Vec<Arc<dyn InputDispatcher + Send + Sync>> = serials
+            .into_iter()
+            .map(|serial| {
+                Arc::new(PersistentAdbShellDispatcher::new(adb_path.clone(), serial))
+                    as Arc<dyn InputDispatcher + Send + Sync>
+            })
+            .collect();
+        let dispatcher = MultiTargetDispatcher::new(targets);
 
         let mut processor = KeymapperProcessor::from_profile(&profile, screen_width, screen_height);
         let poll_hz = profile.polling_hz.clamp(30, 120);
@@ -177,7 +192,7 @@ struct WasdBinding {
     left_vk: u16,
     right_vk: u16,
     tracker: WasdStateTracker,
-    last_target: Option<(u32, u32)>,
+    continuous: ContinuousJoystickTracker,
 }
 
 /// Stateful key-edge, gamepad, and WASD joystick processor decoupled from Win32
@@ -260,7 +275,7 @@ impl KeymapperProcessor {
                             left_vk,
                             right_vk,
                             tracker,
-                            last_target: None,
+                            continuous: ContinuousJoystickTracker::new(),
                         });
                     } else {
                         warn!("ignoring WasdJoystick binding with unknown directional key name");
@@ -378,7 +393,6 @@ impl KeymapperProcessor {
                 .is_some();
 
         for wasd in &mut self.wasd_bindings {
-            let mut changed = false;
             let pairs = [
                 (wasd.up_vk, wasd.tracker.up_key.clone()),
                 (wasd.down_vk, wasd.tracker.down_key.clone()),
@@ -390,7 +404,6 @@ impl KeymapperProcessor {
                 let now_down = current_keys.get(&vk).copied().unwrap_or(false);
                 if was_down != now_down {
                     wasd.tracker.handle_key(&key_name, now_down);
-                    changed = true;
                 }
             }
 
@@ -401,27 +414,21 @@ impl KeymapperProcessor {
                     wasd.tracker.center.y - gp.left_y * wasd.tracker.radius,
                 );
                 Some(norm.to_pixels(self.screen_width, self.screen_height))
-            } else if changed || wasd.last_target.is_some() {
+            } else {
                 wasd.tracker
                     .target_pixels(self.screen_width, self.screen_height)
-            } else {
-                wasd.last_target
             };
 
-            if next_target != wasd.last_target {
-                if let Some((tx, ty)) = next_target {
-                    let (cx, cy) = wasd
-                        .tracker
-                        .center
-                        .to_pixels(self.screen_width, self.screen_height);
-                    let cmd = InputCommand::SwipePx(cx, cy, tx, ty, WASD_SWIPE_DURATION_MS);
-                    if let Err(err) = dispatcher.dispatch(&cmd) {
-                        warn!(error = %err, "failed to dispatch WASD joystick swipe");
-                    } else {
-                        dispatched += 1;
-                    }
+            let center = wasd
+                .tracker
+                .center
+                .to_pixels(self.screen_width, self.screen_height);
+            for cmd in wasd.continuous.update(center, next_target) {
+                if let Err(err) = dispatcher.dispatch(&cmd) {
+                    warn!(error = %err, "failed to dispatch WASD joystick motion");
+                } else {
+                    dispatched += 1;
                 }
-                wasd.last_target = next_target;
             }
         }
 
@@ -512,7 +519,7 @@ fn dispatch_logged(dispatcher: &dyn InputDispatcher, cmd: &InputCommand) -> bool
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dispatcher::InputError;
+    use crate::dispatcher::{InputError, MotionAction};
     use crate::profile::archero2_default_profile;
     use std::cell::RefCell;
     use std::collections::HashSet;
@@ -566,6 +573,33 @@ mod tests {
             .err()
             .expect("zero width should fail");
         assert!(err.to_string().contains("non-zero"));
+    }
+
+    #[test]
+    fn keymapper_engine_start_multi_validates_serials_and_lifecycle() {
+        let profile = archero2_default_profile();
+        let err = KeymapperEngine::start_multi(
+            profile.clone(),
+            PathBuf::from("adb"),
+            Vec::new(),
+            1080,
+            1920,
+        )
+        .err()
+        .expect("empty serials should fail");
+        assert!(err.to_string().contains("serial"));
+
+        let mut engine = KeymapperEngine::start_multi(
+            profile,
+            PathBuf::from("adb"),
+            vec!["127.0.0.1:5555".to_string(), "127.0.0.1:5557".to_string()],
+            1080,
+            1920,
+        )
+        .expect("multi-target engine should start");
+        assert!(engine.is_running());
+        engine.stop();
+        assert!(!engine.is_running());
     }
 
     #[test]
@@ -637,31 +671,28 @@ mod tests {
         let w_vk = Win32SendInputHelper::key_name_to_vk("W").unwrap();
         let d_vk = Win32SendInputHelper::key_name_to_vk("D").unwrap();
 
-        // Tick 1: press W -> swipe from center (500, 780) to up (500, 660).
+        // Tick 1: press W -> Down at center (500, 780) then Move to up (500, 660).
         let pressed: HashSet<u16> = [w_vk].into_iter().collect();
         assert_eq!(
             processor.poll_once(&|vk| pressed.contains(&vk), &dispatcher, |_| {}),
-            1
+            2
         );
         assert_eq!(
             dispatcher.take(),
-            vec![InputCommand::SwipePx(
-                500,
-                780,
-                500,
-                660,
-                WASD_SWIPE_DURATION_MS
-            )]
+            vec![
+                InputCommand::MotionPx(MotionAction::Down, 500, 780),
+                InputCommand::MotionPx(MotionAction::Move, 500, 660),
+            ]
         );
 
-        // Tick 2: W still held -> no duplicate swipe.
+        // Tick 2: W still held -> no duplicate motion events.
         assert_eq!(
             processor.poll_once(&|vk| pressed.contains(&vk), &dispatcher, |_| {}),
             0
         );
         assert!(dispatcher.take().is_empty());
 
-        // Tick 3: W + D held -> diagonal swipe.
+        // Tick 3: W + D held -> Move to diagonal.
         let pressed: HashSet<u16> = [w_vk, d_vk].into_iter().collect();
         assert_eq!(
             processor.poll_once(&|vk| pressed.contains(&vk), &dispatcher, |_| {}),
@@ -669,10 +700,25 @@ mod tests {
         );
         let cmds = dispatcher.take();
         assert_eq!(cmds.len(), 1);
-        assert!(matches!(cmds[0], InputCommand::SwipePx(500, 780, _, _, _)));
+        assert!(matches!(
+            cmds[0],
+            InputCommand::MotionPx(MotionAction::Move, _, _)
+        ));
 
-        // Tick 4: all released -> returns to neutral, no swipe.
+        // Tick 4: all released -> Up at last active touch.
         let pressed: HashSet<u16> = HashSet::new();
+        assert_eq!(
+            processor.poll_once(&|vk| pressed.contains(&vk), &dispatcher, |_| {}),
+            1
+        );
+        let cmds = dispatcher.take();
+        assert_eq!(cmds.len(), 1);
+        assert!(matches!(
+            cmds[0],
+            InputCommand::MotionPx(MotionAction::Up, _, _)
+        ));
+
+        // Tick 5: still neutral -> no extra Up.
         assert_eq!(
             processor.poll_once(&|vk| pressed.contains(&vk), &dispatcher, |_| {}),
             0
@@ -698,12 +744,13 @@ mod tests {
             ..Default::default()
         };
         let count = processor.poll_once_with_gamepad(&|_| false, Some(&snap1), &dispatcher, |_| {});
-        assert_eq!(count, 2);
+        assert_eq!(count, 3);
         assert_eq!(
             dispatcher.take(),
             vec![
                 InputCommand::TapPx(840, 760),
-                InputCommand::SwipePx(500, 780, 500, 660, WASD_SWIPE_DURATION_MS),
+                InputCommand::MotionPx(MotionAction::Down, 500, 780),
+                InputCommand::MotionPx(MotionAction::Move, 500, 660),
             ]
         );
 
@@ -712,13 +759,17 @@ mod tests {
         assert_eq!(count, 0);
         assert!(dispatcher.take().is_empty());
 
-        // Tick 3: release A and center stick -> neutral, no events.
+        // Tick 3: release A and center stick -> Up at (500, 660).
         let snap2 = GamepadSnapshot {
             slot: 0,
             connected: true,
             ..Default::default()
         };
         let count = processor.poll_once_with_gamepad(&|_| false, Some(&snap2), &dispatcher, |_| {});
-        assert_eq!(count, 0);
+        assert_eq!(count, 1);
+        assert_eq!(
+            dispatcher.take(),
+            vec![InputCommand::MotionPx(MotionAction::Up, 500, 660)]
+        );
     }
 }

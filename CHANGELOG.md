@@ -2,6 +2,26 @@
 
 All notable changes to **AndroPlay** are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Low-Latency & Multi-Target Input (`androplay-input`)**
+  - `PersistentAdbShellDispatcher` for persistent `adb shell` stdin streaming (`input motionevent DOWN/MOVE/UP` and `tap`/`swipe`) eliminating per-event process spawn overhead.
+  - `ContinuousJoystickTracker` for smooth `DOWN`/`MOVE`/`UP` joystick drag streaming and `MotionAction` / `InputCommand::MotionPx`.
+  - `MultiTargetDispatcher` and `KeymapperEngine::start_multi` for synchronized multi-instance input (Sync-Input).
+- **AVD Snapshots & Win32 Window Management (`androplay-vmm`)**
+  - `snapshots` module (`list_avd_snapshots`, `save_avd_snapshot`, `load_avd_snapshot`, `delete_avd_snapshot`) via `adb emu avd snapshot`.
+  - `window_embed` module (`find_main_window_by_pid`, `toggle_borderless_window`, `arrange_windows_grid`, `compute_grid_rects`) for Win32 borderless window toggling and multi-instance grid tiling.
+  - `InstanceManager::stop_all` for batch instance shutdown.
+- **Play Mode, Sync-Input & Snapshots UI (`androplay-ui`)**
+  - Batch toolbar on **Instances** (`Launch All`, `Stop All`, `Arrange Grid`) with live running count.
+  - `Borderless`/`Windowed` toggle in the Hero Stage for running instances.
+  - `Sync` checkboxes in the **ADB Bridge** inspector to broadcast keymapper/gamepad input across multiple devices.
+  - **Snapshots** inspector tab for saving, loading, and deleting AVD snapshots.
+
+### Fixed
+- **Keymapper UI (`androplay-ui`)**: Fixed dark-on-dark text contrast for target keys in the Gamepad Bindings list.
+
 ## [0.1.0] - 2026-12-26
 
 ### Added

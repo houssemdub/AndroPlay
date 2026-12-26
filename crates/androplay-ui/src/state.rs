@@ -1,5 +1,6 @@
 //! Centralized application state, navigation tabs, telemetry polling, and runtime actions.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -20,8 +21,10 @@ use androplay_store::{
     verify_sha256, DownloadProgress, RepoConfig, RepoKind, RepoSource, StoreEntry,
 };
 use androplay_vmm::{
-    clone_avd_data, create_avd_if_missing, discover_runtimes, install_qemu_via_winget,
-    sanitize_avd_name, AdbClient, AdbDevice, InstanceManager, RuntimeDiscovery,
+    arrange_windows_grid, clone_avd_data, create_avd_if_missing, delete_avd_snapshot,
+    discover_runtimes, find_main_window_by_pid, install_qemu_via_winget, list_avd_snapshots,
+    load_avd_snapshot, sanitize_avd_name, save_avd_snapshot, toggle_borderless_window, AdbClient,
+    AdbDevice, InstanceManager, RuntimeDiscovery, SnapshotInfo,
 };
 use chrono::Utc;
 use egui::{Color32, TextureHandle};
@@ -135,6 +138,8 @@ pub enum InspectorTab {
     AdbBridge,
     /// Resolved emulator command line and launch notes preview.
     LaunchPlan,
+    /// Android Virtual Device (AVD) snapshot management.
+    Snapshots,
 }
 
 /// Category filter applied to the activity log viewer.
@@ -223,8 +228,16 @@ pub struct AppState {
     pub runtimes: RuntimeDiscovery,
     /// Currently attached ADB devices.
     pub adb_devices: Vec<AdbDevice>,
+    /// Selected online ADB serials for multi-instance Sync-Input keymapping.
+    pub sync_serials: Vec<String>,
     /// Process manager for launched emulator instances.
     pub instance_manager: InstanceManager,
+    /// Running instance IDs currently toggled into Borderless Play Mode.
+    pub borderless_instances: HashSet<Uuid>,
+    /// Cached AVD snapshots for the active online emulator.
+    pub snapshots: Vec<SnapshotInfo>,
+    /// Draft snapshot name for saving a new AVD snapshot.
+    pub new_snapshot_name: String,
     /// Index of the currently selected instance in `config.instances`.
     pub selected_instance: usize,
     /// Currently active main navigation tab.
@@ -463,7 +476,11 @@ impl AppState {
             host_info,
             runtimes,
             adb_devices,
+            sync_serials: Vec::new(),
             instance_manager: InstanceManager::new(),
+            borderless_instances: HashSet::new(),
+            snapshots: Vec::new(),
+            new_snapshot_name: String::new(),
             selected_instance: 0,
             active_tab: NavTab::Instances,
             sidebar_collapsed: false,
@@ -907,6 +924,7 @@ impl AppState {
     pub fn stop_instance(&mut self, id: Uuid, name: &str) {
         match self.instance_manager.stop_instance(id) {
             Ok(elapsed) => {
+                self.borderless_instances.remove(&id);
                 if let Some(cfg_inst) = self.config.instances.iter_mut().find(|i| i.id == id) {
                     cfg_inst.total_runtime_secs =
                         cfg_inst.total_runtime_secs.saturating_add(elapsed);
@@ -922,6 +940,215 @@ impl AppState {
                 );
             }
             Err(err) => self.notify(StatusLevel::Error, format!("Stop failed: {err}")),
+        }
+    }
+
+    /// Launches all currently stopped instances in `config.instances`.
+    pub fn launch_all_instances(&mut self) {
+        let stopped: Vec<InstanceConfig> = self
+            .config
+            .instances
+            .iter()
+            .filter(|inst| !self.instance_manager.is_running(inst.id))
+            .cloned()
+            .collect();
+
+        if stopped.is_empty() {
+            self.notify(StatusLevel::Info, "All configured instances are already running.");
+            return;
+        }
+
+        for inst in stopped {
+            self.launch_instance_with_bootstrap(&inst);
+        }
+    }
+
+    /// Stops all running instances, accumulates runtime, persists config, and notifies the user.
+    pub fn stop_all_instances(&mut self) {
+        let results = self.instance_manager.stop_all();
+        if results.is_empty() {
+            self.notify(StatusLevel::Info, "No running instances to stop.");
+            return;
+        }
+
+        let mut stopped_count = 0usize;
+        let mut error_count = 0usize;
+        for (id, res) in results {
+            self.borderless_instances.remove(&id);
+            match res {
+                Ok(elapsed) => {
+                    stopped_count += 1;
+                    if let Some(cfg_inst) = self.config.instances.iter_mut().find(|i| i.id == id) {
+                        cfg_inst.total_runtime_secs =
+                            cfg_inst.total_runtime_secs.saturating_add(elapsed);
+                    }
+                }
+                Err(err) => {
+                    error_count += 1;
+                    self.log(format!("Failed to stop instance {id}: {err}"));
+                }
+            }
+        }
+
+        if let Err(err) = self.config.save(&self.config_path) {
+            self.log(format!("Failed to persist total_runtime_secs: {err}"));
+        } else {
+            self.saved_config = self.config.clone();
+        }
+
+        if error_count == 0 {
+            self.notify(
+                StatusLevel::Info,
+                format!("Stopped {stopped_count} running instance(s)"),
+            );
+        } else {
+            self.notify(
+                StatusLevel::Warning,
+                format!("Stopped {stopped_count} instance(s), {error_count} failed"),
+            );
+        }
+    }
+
+    /// Arranges all running emulator windows into an even multi-instance desktop grid.
+    pub fn arrange_running_grid(&mut self) {
+        let pids: Vec<u32> = self
+            .instance_manager
+            .active_instances()
+            .into_iter()
+            .map(|r| r.pid)
+            .collect();
+
+        if pids.is_empty() {
+            self.notify(StatusLevel::Info, "No running instances to arrange.");
+            return;
+        }
+
+        match arrange_windows_grid(&pids) {
+            Ok(arranged) => self.notify(
+                StatusLevel::Success,
+                format!("Arranged {arranged} running window(s) into grid"),
+            ),
+            Err(err) => self.notify(
+                StatusLevel::Error,
+                format!("Failed to arrange grid: {err}"),
+            ),
+        }
+    }
+
+    /// Toggles Borderless Play Mode on or off for a running instance window by `pid`.
+    pub fn toggle_instance_borderless(&mut self, id: Uuid, pid: u32) {
+        let next_state = !self.borderless_instances.contains(&id);
+        let Some(hwnd) = find_main_window_by_pid(pid) else {
+            self.notify(
+                StatusLevel::Warning,
+                format!("Could not find main window for PID {pid}"),
+            );
+            return;
+        };
+
+        match toggle_borderless_window(hwnd, next_state) {
+            Ok(()) => {
+                if next_state {
+                    self.borderless_instances.insert(id);
+                    self.notify(
+                        StatusLevel::Success,
+                        "Switched instance to Borderless Play Mode",
+                    );
+                } else {
+                    self.borderless_instances.remove(&id);
+                    self.notify(StatusLevel::Info, "Restored instance to Windowed Mode");
+                }
+            }
+            Err(err) => self.notify(
+                StatusLevel::Error,
+                format!("Failed to toggle borderless mode: {err}"),
+            ),
+        }
+    }
+
+    /// Refreshes the AVD snapshot list from the first online ADB device.
+    pub fn refresh_snapshots(&mut self) {
+        let Some((client, serial)) = self.online_adb_client("refresh AVD snapshots") else {
+            return;
+        };
+        match list_avd_snapshots(&client, &serial) {
+            Ok(list) => {
+                let count = list.len();
+                self.snapshots = list;
+                self.notify(
+                    StatusLevel::Info,
+                    format!("Loaded {count} snapshot(s) from {serial}"),
+                );
+            }
+            Err(err) => self.notify(
+                StatusLevel::Error,
+                format!("Failed to list snapshots: {err}"),
+            ),
+        }
+    }
+
+    /// Saves a named AVD snapshot on the first online ADB device using `new_snapshot_name`.
+    pub fn save_snapshot(&mut self) {
+        let name = self.new_snapshot_name.trim().to_string();
+        if name.is_empty() {
+            self.notify(StatusLevel::Warning, "Enter a snapshot name first.");
+            return;
+        }
+        let Some((client, serial)) = self.online_adb_client("save AVD snapshot") else {
+            return;
+        };
+        match save_avd_snapshot(&client, &serial, &name) {
+            Ok(_) => {
+                self.new_snapshot_name.clear();
+                self.notify(
+                    StatusLevel::Success,
+                    format!("Saved snapshot '{name}' on {serial}"),
+                );
+                if let Ok(list) = list_avd_snapshots(&client, &serial) {
+                    self.snapshots = list;
+                }
+            }
+            Err(err) => self.notify(
+                StatusLevel::Error,
+                format!("Failed to save snapshot '{name}': {err}"),
+            ),
+        }
+    }
+
+    /// Loads a named AVD snapshot on the first online ADB device.
+    pub fn load_snapshot(&mut self, name: &str) {
+        let Some((client, serial)) = self.online_adb_client("load AVD snapshot") else {
+            return;
+        };
+        match load_avd_snapshot(&client, &serial, name) {
+            Ok(_) => self.notify(
+                StatusLevel::Success,
+                format!("Loaded snapshot '{name}' on {serial}"),
+            ),
+            Err(err) => self.notify(
+                StatusLevel::Error,
+                format!("Failed to load snapshot '{name}': {err}"),
+            ),
+        }
+    }
+
+    /// Deletes a named AVD snapshot from the first online ADB device.
+    pub fn delete_snapshot(&mut self, name: &str) {
+        let Some((client, serial)) = self.online_adb_client("delete AVD snapshot") else {
+            return;
+        };
+        match delete_avd_snapshot(&client, &serial, name) {
+            Ok(_) => {
+                self.snapshots.retain(|s| s.name != name);
+                self.notify(
+                    StatusLevel::Info,
+                    format!("Deleted snapshot '{name}' on {serial}"),
+                );
+            }
+            Err(err) => self.notify(
+                StatusLevel::Error,
+                format!("Failed to delete snapshot '{name}': {err}"),
+            ),
         }
     }
 
@@ -945,7 +1172,8 @@ impl AppState {
             .ok();
     }
 
-    /// Toggles the live Windows keymapper hook engine on or off for the first online ADB device.
+    /// Toggles the live Windows keymapper hook engine on or off for selected Sync-Input
+    /// targets (or the first online ADB device when `sync_serials` is empty).
     pub fn toggle_keymapper(&mut self) {
         let is_active = self
             .keymapper_engine
@@ -972,28 +1200,24 @@ impl AppState {
             return;
         };
 
-        let Some(serial) = self
-            .adb_devices
-            .iter()
-            .find(|d| d.state == "device")
-            .map(|d| d.serial.clone())
-        else {
+        let targets = resolve_keymapper_targets(&self.adb_devices, &self.sync_serials);
+        if targets.is_empty() {
             self.notify(
                 StatusLevel::Warning,
                 "Cannot enable keymapper: no online ADB device.",
             );
             return;
-        };
+        }
 
         let (screen_w, screen_h) = self
             .current_instance()
             .map(|inst| (inst.width, inst.height))
             .unwrap_or((1080, 1920));
 
-        match KeymapperEngine::start(
+        match KeymapperEngine::start_multi(
             self.keymapper.profile.clone(),
             adb_path,
-            serial.clone(),
+            targets.clone(),
             screen_w,
             screen_h,
         ) {
@@ -1002,8 +1226,9 @@ impl AppState {
                 self.notify(
                     StatusLevel::Success,
                     format!(
-                        "Enabled live keymapper '{}' on {serial} ({screen_w}x{screen_h})",
-                        self.keymapper.profile.name
+                        "Enabled live keymapper '{}' on {} ({screen_w}x{screen_h})",
+                        self.keymapper.profile.name,
+                        targets.join(", ")
                     ),
                 );
             }
@@ -1767,6 +1992,32 @@ fn derive_download_filename(url: &str) -> String {
     }
 }
 
+/// Resolves target online ADB serials for keymapper Sync-Input.
+///
+/// Uses the subset of `sync_serials` that are currently online (`state == "device"`),
+/// falling back to the first online device if none of `sync_serials` are online.
+pub fn resolve_keymapper_targets(devices: &[AdbDevice], sync_serials: &[String]) -> Vec<String> {
+    let selected_online: Vec<String> = sync_serials
+        .iter()
+        .filter(|serial| {
+            devices
+                .iter()
+                .any(|d| d.state == "device" && &d.serial == *serial)
+        })
+        .cloned()
+        .collect();
+
+    if !selected_online.is_empty() {
+        return selected_online;
+    }
+
+    devices
+        .iter()
+        .find(|d| d.state == "device")
+        .map(|d| vec![d.serial.clone()])
+        .unwrap_or_default()
+}
+
 fn push_history(buf: &mut Vec<f32>, val: f32) {
     buf.push(val);
     if buf.len() > TELEMETRY_HISTORY_LEN {
@@ -1833,5 +2084,43 @@ mod tests {
         let wsa = preset_wsa_bridge("Wsa");
         assert_eq!(wsa.backend, BackendKind::WsaAdb);
         assert_eq!(wsa.gpu, GpuBackend::AngleD3d11);
+    }
+
+    #[test]
+    fn resolve_keymapper_targets_prefers_online_sync_serials_else_first_online() {
+        let devices = vec![
+            AdbDevice {
+                serial: "emulator-5554".to_string(),
+                state: "device".to_string(),
+                model: None,
+            },
+            AdbDevice {
+                serial: "emulator-5556".to_string(),
+                state: "device".to_string(),
+                model: None,
+            },
+            AdbDevice {
+                serial: "emulator-5558".to_string(),
+                state: "offline".to_string(),
+                model: None,
+            },
+        ];
+
+        assert_eq!(
+            resolve_keymapper_targets(&devices, &[]),
+            vec!["emulator-5554".to_string()]
+        );
+        assert_eq!(
+            resolve_keymapper_targets(&devices, &["emulator-5558".to_string()]),
+            vec!["emulator-5554".to_string()]
+        );
+        assert_eq!(
+            resolve_keymapper_targets(
+                &devices,
+                &["emulator-5556".to_string(), "emulator-5554".to_string()]
+            ),
+            vec!["emulator-5556".to_string(), "emulator-5554".to_string()]
+        );
+        assert!(resolve_keymapper_targets(&[], &["emulator-5554".to_string()]).is_empty());
     }
 }

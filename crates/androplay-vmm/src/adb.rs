@@ -227,7 +227,8 @@ impl AdbClient {
         self.run_adb(&["-s", serial, "shell", cmd])
     }
 
-    fn run_adb(&self, args: &[&str]) -> Result<String> {
+    /// Executes an arbitrary ADB command with the given arguments and returns trimmed stdout.
+    pub fn run_adb(&self, args: &[&str]) -> Result<String> {
         let mut command = Command::new(&self.adb_path);
         command.args(args);
         #[cfg(windows)]

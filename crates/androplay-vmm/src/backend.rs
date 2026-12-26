@@ -186,6 +186,17 @@ impl InstanceManager {
         Ok(elapsed)
     }
 
+    /// Stops all currently tracked running instances and returns each instance's result.
+    pub fn stop_all(&mut self) -> Vec<(Uuid, Result<u64>)> {
+        let ids: Vec<Uuid> = self.processes.keys().copied().collect();
+        ids.into_iter()
+            .map(|id| {
+                let res = self.stop_instance(id);
+                (id, res)
+            })
+            .collect()
+    }
+
     /// Returns `true` if the given instance has a live child process; reaps exited processes.
     pub fn is_running(&mut self, instance_id: Uuid) -> bool {
         self.reap_exited();
