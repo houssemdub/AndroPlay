@@ -1,6 +1,12 @@
-# AndroPlay
+<p align="center">
+  <img src="assets/logo.png" width="140" alt="AndroPlay Logo" />
+</p>
 
-A 100% free, open-source, zero-bloat, GPU-accelerated **Rust** Android emulator manager, VMM launcher, and low-latency gaming input/macro studio for Windows 11.
+<h1 align="center">AndroPlay</h1>
+
+<p align="center">
+  A 100% free, open-source, zero-bloat, GPU-accelerated <strong>Rust</strong> Android emulator manager, VMM launcher, and low-latency gaming input/macro studio for Windows 11.
+</p>
 
 ## Features
 - **Zero Bloat & Zero Telemetry**: Native `eframe` / `egui` desktop app (`androplay.exe`, ~7.1 MB) and CLI (`androplay-cli.exe`, ~2.7 MB) with no Electron/WebView overhead, ads, or background updaters.

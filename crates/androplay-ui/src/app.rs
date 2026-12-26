@@ -75,6 +75,7 @@ pub struct AndroPlayApp {
     keymapper_engine: Option<KeymapperEngine>,
     qemu_install_rx: Option<Receiver<Result<String, String>>>,
     status_banner: Option<(StatusLevel, String)>,
+    logo_texture: Option<egui::TextureHandle>,
 }
 
 impl AndroPlayApp {
@@ -97,6 +98,7 @@ impl AndroPlayApp {
 
         let theme = ThemeConfig::by_name(&config.active_theme_name).unwrap_or_default();
         apply_theme(&cc.egui_ctx, &theme);
+        let logo_texture = crate::ui_kit::load_logo_texture(&cc.egui_ctx);
 
         let host_info = probe_host_hardware();
         let runtimes = discover_runtimes();
@@ -160,6 +162,7 @@ impl AndroPlayApp {
             keymapper_engine: None,
             qemu_install_rx: None,
             status_banner: None,
+            logo_texture,
         }
     }
 
@@ -278,7 +281,15 @@ impl AndroPlayApp {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     // Brand emblem
-                    pill_badge(ui, "AP", accent, true);
+                    if let Some(tex) = &self.logo_texture {
+                        ui.add(
+                            egui::Image::new(tex)
+                                .fit_to_exact_size(Vec2::splat(26.0))
+                                .rounding(egui::Rounding::same(5.0)),
+                        );
+                    } else {
+                        pill_badge(ui, "AP", accent, true);
+                    }
                     ui.label(
                         RichText::new("ANDROPLAY")
                             .size(16.0)

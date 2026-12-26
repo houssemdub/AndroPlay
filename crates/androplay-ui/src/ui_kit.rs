@@ -8,73 +8,41 @@ use egui::{
 
 use crate::theme_apply::{contrasting_text, rgba_to_color32};
 
-/// Generates a crisp 64x64 RGBA application icon with a dark rounded-hex badge
-/// and neon `#00E5A3` play-triangle + circuit border.
+/// Embedded AndroPlay PNG logo bytes (`assets/logo.png`).
+pub const LOGO_PNG_BYTES: &[u8] = include_bytes!("../../../assets/logo.png");
+
+/// Loads the embedded AndroPlay logo as a 64x64 RGBA [`egui::IconData`] for the OS window/taskbar.
 pub fn generate_app_icon() -> egui::IconData {
-    const SIZE: usize = 64;
-    let mut rgba = vec![0u8; SIZE * SIZE * 4];
-
-    let bg_outer = [10u8, 14, 20, 255];
-    let bg_inner = [18u8, 25, 36, 255];
-    let neon = [0u8, 229, 163, 255];
-    let neon_dim = [0u8, 140, 104, 255];
-
-    let center = 31.5_f32;
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let px = x as f32 + 0.5 - center;
-            let py = y as f32 + 0.5 - center;
-
-            // Rounded-octagon/hex SDF for crisp badge silhouette
-            let ax = px.abs();
-            let ay = py.abs();
-            let hex_dist = (ax * 0.866 + ay * 0.5).max(ay);
-            let corner_dist = ax.max(ay);
-            let dist = hex_dist.max(corner_dist * 0.94);
-
-            let idx = (y * SIZE + x) * 4;
-            if dist > 29.5 {
-                // Transparent outside badge
-                continue;
-            }
-
-            let mut col = if dist > 26.8 {
-                neon
-            } else if dist > 24.8 {
-                bg_outer
-            } else {
-                bg_inner
-            };
-
-            // Subtle top/bottom circuit ticks on the inner bezel
-            if dist >= 22.0 && dist <= 24.8 && (px.abs() < 2.5 || py.abs() < 2.5) {
-                col = neon_dim;
-            }
-
-            // Neon play-triangle pointing right, centered slightly right for optical balance
-            let tx = px + 5.0;
-            if (-8.0..=16.0).contains(&tx) {
-                let half_h = (16.0 - tx) * 0.62;
-                if py.abs() <= half_h {
-                    // Hollow inner core for a circuit-styled play emblem
-                    let inner_half_h = (11.5 - tx) * 0.56;
-                    if tx > -4.0 && py.abs() < inner_half_h {
-                        col = bg_outer;
-                    } else {
-                        col = neon;
-                    }
-                }
-            }
-
-            rgba[idx..idx + 4].copy_from_slice(&col);
-        }
+    const SIZE: u32 = 64;
+    if let Ok(img) = image::load_from_memory(LOGO_PNG_BYTES) {
+        let resized = img
+            .resize_exact(SIZE, SIZE, image::imageops::FilterType::Lanczos3)
+            .to_rgba8();
+        return egui::IconData {
+            rgba: resized.into_raw(),
+            width: SIZE,
+            height: SIZE,
+        };
     }
 
     egui::IconData {
-        rgba,
-        width: SIZE as u32,
-        height: SIZE as u32,
+        rgba: vec![0u8; (SIZE * SIZE * 4) as usize],
+        width: SIZE,
+        height: SIZE,
     }
+}
+
+/// Loads the embedded AndroPlay logo as an [`egui::TextureHandle`] for rendering inside the UI.
+pub fn load_logo_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let img = image::load_from_memory(LOGO_PNG_BYTES).ok()?;
+    let resized = img
+        .resize_exact(128, 128, image::imageops::FilterType::Lanczos3)
+        .to_rgba8();
+    let color_image = egui::ColorImage::from_rgba_unmultiplied(
+        [resized.width() as usize, resized.height() as usize],
+        resized.as_raw(),
+    );
+    Some(ctx.load_texture("androplay_logo", color_image, egui::TextureOptions::LINEAR))
 }
 
 /// Returns an elevated surface card [`egui::Frame`] with a crisp 1.0px border
@@ -554,13 +522,13 @@ mod tests {
         let has_neon = icon
             .rgba
             .chunks_exact(4)
-            .any(|px| px[0] == 0 && px[1] == 229 && px[2] == 163 && px[3] == 255);
+            .any(|px| px[1] > 150 && px[1] > px[0].saturating_add(40) && px[3] > 128);
         let has_dark = icon
             .rgba
             .chunks_exact(4)
-            .any(|px| px[0] == 18 && px[1] == 25 && px[2] == 36 && px[3] == 255);
+            .any(|px| px[0] < 35 && px[1] < 35 && px[2] < 45 && px[3] > 200);
 
-        assert!(has_neon, "icon must contain neon #00E5A3 pixels");
+        assert!(has_neon, "icon must contain neon green-teal pixels");
         assert!(has_dark, "icon must contain dark inner badge pixels");
     }
 
