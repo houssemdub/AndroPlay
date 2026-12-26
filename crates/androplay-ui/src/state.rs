@@ -254,6 +254,8 @@ pub struct AppState {
     pub keymapper_engine: Option<KeymapperEngine>,
     /// Channel receiving completion status for background `winget` QEMU install.
     pub qemu_install_rx: Option<Receiver<Result<String, String>>>,
+    /// Channel receiving completion status for background ADB Google Auto Sign-In.
+    pub adb_signin_rx: Option<Receiver<Result<String, String>>>,
     /// Optional status banner `(level, message)` shown in the bottom bar.
     pub status_banner: Option<(StatusLevel, String)>,
     /// Cached texture handle for the embedded AndroPlay emblem.
@@ -384,6 +386,7 @@ impl AppState {
             show_config_preview: false,
             keymapper_engine: None,
             qemu_install_rx: None,
+            adb_signin_rx: None,
             status_banner: None,
             logo_texture,
         }
@@ -532,6 +535,11 @@ impl AppState {
                 Ok(dst_dir) => {
                     inst.avd_or_image_path = Some(dst_avd);
                     self.add_instance(inst);
+                    if let Err(err) = self.config.save(&self.config_path) {
+                        self.log(format!("Failed to save config after cloning: {err}"));
+                    } else {
+                        self.saved_config = self.config.clone();
+                    }
                     self.active_tab = NavTab::Instances;
                     self.notify(
                         StatusLevel::Success,
@@ -550,12 +558,74 @@ impl AppState {
             }
         } else {
             self.add_instance(inst);
+            if let Err(err) = self.config.save(&self.config_path) {
+                self.log(format!("Failed to save config: {err}"));
+            } else {
+                self.saved_config = self.config.clone();
+            }
             self.active_tab = NavTab::Instances;
             self.notify(
                 StatusLevel::Success,
                 format!("Created instance '{inst_name}' for {}", account.email),
             );
         }
+    }
+
+    /// Starts an asynchronous ADB + `uiautomator` Google Sign-In flow on the first online ADB device.
+    pub fn start_auto_google_signin(&mut self, account_id: Uuid) {
+        if self.adb_signin_rx.is_some() {
+            self.notify(StatusLevel::Info, "Google Auto Sign-In is already running...");
+            return;
+        }
+
+        let Some(account) = self.account_store.find_by_id(account_id).cloned() else {
+            self.notify(StatusLevel::Warning, "Google account not found.");
+            return;
+        };
+
+        let Some((client, serial)) = self.online_adb_client("run Auto Google Sign-In") else {
+            return;
+        };
+
+        let password = match AccountStore::decrypt_secret(&account) {
+            Ok(pw) => pw,
+            Err(err) => {
+                self.notify(
+                    StatusLevel::Error,
+                    format!("Failed to decrypt DPAPI password: {err}"),
+                );
+                return;
+            }
+        };
+
+        if let Some(acc) = self
+            .account_store
+            .accounts
+            .iter_mut()
+            .find(|a| a.id == account_id)
+        {
+            acc.last_used_at = Some(Utc::now());
+        }
+        let _ = self.account_store.save(&self.accounts_path);
+        self.saved_account_store = self.account_store.clone();
+
+        let (tx, rx) = mpsc::channel();
+        self.adb_signin_rx = Some(rx);
+        self.notify(
+            StatusLevel::Info,
+            format!("Running Auto Sign-In on {serial} for {}...", account.email),
+        );
+
+        let email = account.email;
+        std::thread::Builder::new()
+            .name("androplay-auto-signin".to_string())
+            .spawn(move || {
+                let res = client
+                    .auto_google_signin(&serial, &email, password.as_deref())
+                    .map_err(|e| e.to_string());
+                let _ = tx.send(res);
+            })
+            .ok();
     }
 
     /// Opens the Android "Add Google account" screen on the first online ADB device and updates `last_used_at`.
@@ -986,6 +1056,29 @@ impl AppState {
                     self.notify(
                         StatusLevel::Error,
                         "QEMU install worker disconnected unexpectedly.",
+                    );
+                }
+            }
+        }
+
+        if let Some(rx) = self.adb_signin_rx.as_ref() {
+            match rx.try_recv() {
+                Ok(Ok(msg)) => {
+                    self.adb_signin_rx = None;
+                    self.notify(StatusLevel::Success, msg);
+                }
+                Ok(Err(err)) => {
+                    self.adb_signin_rx = None;
+                    self.notify(StatusLevel::Error, format!("Auto Sign-In failed: {err}"));
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(250));
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.adb_signin_rx = None;
+                    self.notify(
+                        StatusLevel::Error,
+                        "Auto Sign-In worker disconnected unexpectedly.",
                     );
                 }
             }

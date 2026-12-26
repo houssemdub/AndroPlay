@@ -102,6 +102,7 @@ fn render_add_account_card(state: &mut AppState, ui: &mut Ui, avds: &[String]) {
 
 enum AccountRowAction {
     NewInstance(Uuid),
+    AutoSignIn(Uuid),
     OpenSignIn(Uuid),
     TypeEmail(Uuid),
     CopyPassword(Uuid),
@@ -175,9 +176,21 @@ fn render_accounts_list(state: &mut AppState, ui: &mut Ui, avds: &[String]) {
                     });
 
                     ui.add_space(8.0);
+                    let signin_busy = state.adb_signin_rx.is_some();
                     ui.horizontal_wrapped(|ui| {
                         if accent_button(ui, &theme, "+ New Instance (Auto-Login)").clicked() {
                             pending_action = Some(AccountRowAction::NewInstance(account.id));
+                        }
+                        let auto_label = if signin_busy {
+                            "Signing In..."
+                        } else {
+                            "Auto Sign-In (ADB)"
+                        };
+                        if ui
+                            .add_enabled(!signin_busy, egui::Button::new(auto_label))
+                            .clicked()
+                        {
+                            pending_action = Some(AccountRowAction::AutoSignIn(account.id));
                         }
                         if ui.button("Open Sign-In (ADB)").clicked() {
                             pending_action = Some(AccountRowAction::OpenSignIn(account.id));
@@ -255,6 +268,7 @@ fn render_accounts_list(state: &mut AppState, ui: &mut Ui, avds: &[String]) {
     if let Some(action) = pending_action {
         match action {
             AccountRowAction::NewInstance(id) => state.create_instance_for_account(id),
+            AccountRowAction::AutoSignIn(id) => state.start_auto_google_signin(id),
             AccountRowAction::OpenSignIn(id) => state.open_google_signin_on_adb(id),
             AccountRowAction::TypeEmail(id) => state.type_account_email_on_adb(id),
             AccountRowAction::CopyPassword(id) => match state.decrypt_account_password(id) {

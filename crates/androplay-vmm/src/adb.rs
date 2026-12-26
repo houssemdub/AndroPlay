@@ -93,6 +93,103 @@ impl AdbClient {
         self.shell(serial, &format!("input text {escaped}"))
     }
 
+    /// Automates the Android Google Sign-In UI via ADB + `uiautomator` (opens Add Account,
+    /// skips "Sign in with ease" if shown, enters `email`, and optionally enters `password`).
+    pub fn auto_google_signin(
+        &self,
+        serial: &str,
+        email: &str,
+        password: Option<&str>,
+    ) -> Result<String> {
+        self.open_google_add_account(serial)?;
+        std::thread::sleep(std::time::Duration::from_millis(1800));
+
+        // Handle "Sign in with ease" / SKIP screen if present, then locate the email field.
+        let mut email_coords = None;
+        for _ in 0..12 {
+            if let Ok(xml) = self.dump_ui_xml(serial) {
+                if let Some((sx, sy)) = find_node_center(&xml, "text=\"SKIP\"") {
+                    let _ = self.shell(serial, &format!("input tap {sx} {sy}"));
+                    std::thread::sleep(std::time::Duration::from_millis(1400));
+                    continue;
+                }
+                if let Some(coords) = find_node_center(&xml, "resource-id=\"identifierId\"")
+                    .or_else(|| find_node_center(&xml, "class=\"android.widget.EditText\""))
+                {
+                    email_coords = Some(coords);
+                    break;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(800));
+        }
+
+        let Some((ex, ey)) = email_coords else {
+            bail!("timed out waiting for Google Sign-In email field on {serial}");
+        };
+
+        self.shell(serial, &format!("input tap {ex} {ey}"))?;
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        self.input_text(serial, email)?;
+        std::thread::sleep(std::time::Duration::from_millis(300));
+
+        if let Ok(xml) = self.dump_ui_xml(serial) {
+            if let Some((nx, ny)) = find_node_center(&xml, "text=\"NEXT\"") {
+                let _ = self.shell(serial, &format!("input tap {nx} {ny}"));
+            } else {
+                let _ = self.shell(serial, "input keyevent 66");
+            }
+        } else {
+            let _ = self.shell(serial, "input keyevent 66");
+        }
+
+        let Some(pw) = password.filter(|s| !s.is_empty()) else {
+            return Ok(format!(
+                "Entered email {email} on {serial}; finish password/2FA on device."
+            ));
+        };
+
+        std::thread::sleep(std::time::Duration::from_millis(1800));
+        let mut pw_coords = None;
+        for _ in 0..12 {
+            if let Ok(xml) = self.dump_ui_xml(serial) {
+                if let Some(coords) = find_node_center(&xml, "password=\"true\"") {
+                    pw_coords = Some(coords);
+                    break;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(800));
+        }
+
+        let Some((px, py)) = pw_coords else {
+            return Ok(format!(
+                "Submitted email {email} on {serial}; password field did not appear automatically (complete on device)."
+            ));
+        };
+
+        self.shell(serial, &format!("input tap {px} {py}"))?;
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        self.input_text(serial, pw)?;
+        std::thread::sleep(std::time::Duration::from_millis(300));
+
+        if let Ok(xml) = self.dump_ui_xml(serial) {
+            if let Some((nx, ny)) = find_node_center(&xml, "text=\"NEXT\"") {
+                let _ = self.shell(serial, &format!("input tap {nx} {ny}"));
+            } else {
+                let _ = self.shell(serial, "input keyevent 66");
+            }
+        } else {
+            let _ = self.shell(serial, "input keyevent 66");
+        }
+
+        Ok(format!(
+            "Submitted email & password for {email} on {serial}; approve 2FA/terms on device if prompted."
+        ))
+    }
+
+    fn dump_ui_xml(&self, serial: &str) -> Result<String> {
+        self.shell(serial, "uiautomator dump /sdcard/ap_ui.xml >/dev/null && cat /sdcard/ap_ui.xml")
+    }
+
     /// Executes an arbitrary shell command on the target device (`adb -s <serial> shell <cmd>`).
     pub fn shell(&self, serial: &str, cmd: &str) -> Result<String> {
         self.run_adb(&["-s", serial, "shell", cmd])
@@ -135,21 +232,49 @@ impl AdbClient {
 
 /// Escapes text for safe use with `adb shell input text`.
 ///
-/// Spaces are converted to `%s` and shell metacharacters are backslash-escaped.
+/// Wraps the payload in POSIX single quotes (escaping `'` as `'\''`) and converts spaces to `%s`
+/// so symbols like `@`, `#`, `$`, `!`, `(`, and `)` are passed literally to Android `input text`.
 pub fn escape_adb_input_text(text: &str) -> String {
-    let mut escaped = String::with_capacity(text.len());
+    let mut escaped = String::with_capacity(text.len() + 4);
+    escaped.push('\'');
     for ch in text.chars() {
         match ch {
             ' ' => escaped.push_str("%s"),
-            '\\' | '\'' | '"' | '(' | ')' | '&' | ';' | '<' | '>' | '|' | '$' | '`' | '*'
-            | '?' | '#' | '@' | '!' | '~' => {
-                escaped.push('\\');
-                escaped.push(ch);
-            }
+            '\'' => escaped.push_str("'\\''"),
             _ => escaped.push(ch),
         }
     }
+    escaped.push('\'');
     escaped
+}
+
+/// Finds the first `<node ...>` containing `needle` in `uiautomator` XML and returns its `(x, y)` center.
+pub fn find_node_center(xml: &str, needle: &str) -> Option<(u32, u32)> {
+    for segment in xml.split("<node ") {
+        if !segment.contains(needle) {
+            continue;
+        }
+        let Some(bounds_idx) = segment.find("bounds=\"[") else {
+            continue;
+        };
+        let rest = &segment[bounds_idx + 8..];
+        let Some(end_quote) = rest.find('"') else {
+            continue;
+        };
+        let bounds_str = &rest[..end_quote];
+        let Some((p1, p2)) = bounds_str.strip_prefix('[')?.strip_suffix(']')?.split_once("][")
+        else {
+            continue;
+        };
+        let (x1, y1) = p1.split_once(',')?;
+        let (x2, y2) = p2.split_once(',')?;
+        let x1: u32 = x1.parse().ok()?;
+        let y1: u32 = y1.parse().ok()?;
+        let x2: u32 = x2.parse().ok()?;
+        let y2: u32 = y2.parse().ok()?;
+        return Some(((x1 + x2) / 2, (y1 + y2) / 2));
+    }
+    None
 }
 
 /// Parses the stdout of `adb devices -l` into structured [`AdbDevice`] records.
@@ -212,23 +337,31 @@ emulator-5554          device product:sdk_gphone64_x86_64 model:Pixel_8_Pro devi
     fn escapes_email_and_spaces_for_adb_input_text() {
         assert_eq!(
             escape_adb_input_text("player.one+test@example.com"),
-            r"player.one+test\@example.com"
+            "'player.one+test@example.com'"
         );
         assert_eq!(
             escape_adb_input_text("hello world"),
-            "hello%sworld"
+            "'hello%sworld'"
         );
     }
 
     #[test]
     fn escapes_shell_metacharacters_for_adb_input_text() {
-        let raw = r#"\'"()&;<>|$`*?#@!~"#;
-        let expected = r#"\\\'\"\(\)\&\;\<\>\|\$\`\*\?\#\@\!\~"#;
-        assert_eq!(escape_adb_input_text(raw), expected);
-
         assert_eq!(
             escape_adb_input_text("p@ss!w0rd$1 & (test)"),
-            r"p\@ss\!w0rd\$1%s\&%s\(test\)"
+            "'p@ss!w0rd$1%s&%s(test)'"
         );
+        assert_eq!(escape_adb_input_text("it's"), "'it'\\''s'");
+    }
+
+    #[test]
+    fn find_node_center_extracts_midpoint_from_uiautomator_xml() {
+        let xml = r#"<hierarchy><node index="0" text="SKIP" bounds="[21,1762][184,1888]" /><node index="1" resource-id="identifierId" bounds="[65,758][1015,900]" /></hierarchy>"#;
+        assert_eq!(find_node_center(xml, "text=\"SKIP\""), Some((102, 1825)));
+        assert_eq!(
+            find_node_center(xml, "resource-id=\"identifierId\""),
+            Some((540, 829))
+        );
+        assert_eq!(find_node_center(xml, "password=\"true\""), None);
     }
 }
