@@ -227,6 +227,13 @@ pub fn apply_theme(ctx: &egui::Context, theme: &ThemeConfig) {
         style.spacing.interact_size = Vec2::new(40.0, 26.0);
     }
 
+    ctx.set_theme(if theme.dark_mode {
+        egui::Theme::Dark
+    } else {
+        egui::Theme::Light
+    });
+    ctx.set_style_of(egui::Theme::Dark, style.clone());
+    ctx.set_style_of(egui::Theme::Light, style.clone());
     ctx.set_style(style);
 }
 

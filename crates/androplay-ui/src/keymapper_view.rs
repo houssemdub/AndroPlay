@@ -393,10 +393,15 @@ impl KeymapperView {
             ("Hover or drag on canvas".to_string(), text_muted)
         };
 
-        let readout_painter = ui.painter_at(readout_rect);
-        readout_painter.rect_filled(readout_rect, Rounding::same(6.0), bg_surface);
+        let readout_box_w = (ui.available_width() - 16.0).max(readout_rect.width());
+        let full_readout_rect = Rect::from_center_size(
+            readout_rect.center(),
+            Vec2::new(readout_box_w, readout_rect.height()),
+        );
+        let readout_painter = ui.painter_at(full_readout_rect);
+        readout_painter.rect_filled(full_readout_rect, Rounding::same(6.0), bg_surface);
         readout_painter.rect_stroke(
-            readout_rect,
+            full_readout_rect,
             Rounding::same(6.0),
             Stroke::new(
                 1.0_f32,
@@ -404,7 +409,7 @@ impl KeymapperView {
             ),
         );
         readout_painter.text(
-            readout_rect.center(),
+            full_readout_rect.center(),
             Align2::CENTER_CENTER,
             readout_text,
             FontId::new(11.5, FontFamily::Monospace),

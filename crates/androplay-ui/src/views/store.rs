@@ -26,6 +26,12 @@ enum StoreCardAction {
 
 /// Renders the Game & App Store workspace.
 pub fn render_store_view(state: &mut AppState, ui: &mut Ui) {
+    if state.store_entries.is_empty() && state.store_fetch_rx.is_none() && !state.store_auto_fetched
+    {
+        state.store_auto_fetched = true;
+        state.refresh_store_repos();
+    }
+
     page_header(
         ui,
         &state.theme,
@@ -115,9 +121,11 @@ fn render_direct_url_bar(state: &mut AppState, ui: &mut Ui) {
 
     card_frame(&theme, false).show(ui, |ui| {
         ui.horizontal(|ui| {
+            let primary = rgba_to_color32(theme.text_primary);
             ui.label(
                 RichText::new("Direct URL:")
                     .font(FontId::new(12.0, FontFamily::Monospace))
+                    .color(primary)
                     .strong(),
             );
             ui.add(
@@ -345,9 +353,11 @@ fn render_repositories_manager(state: &mut AppState, ui: &mut Ui) {
     let mut add_clicked = false;
 
     card_frame(&theme, false).show(ui, |ui| {
+        let primary = rgba_to_color32(theme.text_primary);
         egui::CollapsingHeader::new(
             RichText::new("Repositories Manager")
                 .size(14.0)
+                .color(primary)
                 .strong(),
         )
         .default_open(false)

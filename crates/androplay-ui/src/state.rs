@@ -278,6 +278,8 @@ pub struct AppState {
     pub store_search: String,
     /// Optional repository name filter for store entries.
     pub store_repo_filter: Option<String>,
+    /// Whether Store has already triggered an automatic initial repo sync.
+    pub store_auto_fetched: bool,
     /// Direct `.apk` / `.xapk` URL input buffer.
     pub store_direct_url: String,
     /// Draft repository name for adding a custom repository.
@@ -453,6 +455,7 @@ impl AppState {
             store_entries,
             store_search: String::new(),
             store_repo_filter: None,
+            store_auto_fetched: false,
             store_direct_url: String::new(),
             new_repo_name: String::new(),
             new_repo_kind: RepoKind::FDroidIndex,

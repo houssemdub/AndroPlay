@@ -131,7 +131,11 @@ fn render_runtime_health_matrix(state: &mut AppState, ui: &mut Ui) {
             .striped(true)
             .show(ui, |ui| {
                 for (name, ready, path, fallback_text) in &rows {
-                    ui.label(RichText::new(*name).strong());
+                    ui.label(
+                        RichText::new(*name)
+                            .color(rgba_to_color32(theme.text_primary))
+                            .strong(),
+                    );
 
                     if *ready {
                         status_badge(ui, "✓", "Ready", GREEN, false);
@@ -148,13 +152,20 @@ fn render_runtime_health_matrix(state: &mut AppState, ui: &mut Ui) {
                     } else {
                         muted
                     };
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(display_text)
-                                .font(FontId::new(11.5, FontFamily::Monospace))
-                                .color(text_color),
-                        )
-                        .truncate(),
+                    let path_width = (ui.available_width() - 200.0).max(320.0);
+                    ui.allocate_ui_with_layout(
+                        egui::Vec2::new(path_width, 20.0),
+                        Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(display_text)
+                                        .font(FontId::new(11.5, FontFamily::Monospace))
+                                        .color(text_color),
+                                )
+                                .truncate(),
+                            );
+                        },
                     );
 
                     if ui

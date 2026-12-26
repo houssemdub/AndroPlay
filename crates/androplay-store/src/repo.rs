@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use androplay_core::AppConfig;
@@ -66,9 +67,9 @@ impl Default for RepoConfig {
                 },
                 RepoSource {
                     id: Uuid::from_u128(0x0000_0000_0000_4000_8000_0000_0000_0003),
-                    name: "GitHub: Aurora Store".to_string(),
+                    name: "GitHub: NewPipe".to_string(),
                     kind: RepoKind::GitHubReleases,
-                    url: "https://api.github.com/repos/whyorean/AuroraStore/releases/latest"
+                    url: "https://api.github.com/repos/TeamNewPipe/NewPipe/releases/latest"
                         .to_string(),
                     enabled: true,
                 },
@@ -176,16 +177,20 @@ pub fn save_cached_entries(repo_id: Uuid, entries: &[StoreEntry]) -> Result<()> 
     Ok(())
 }
 
-/// Fetches, parses, and caches entries from a remote `RepoSource`.
-pub fn fetch_repo_entries(repo: &RepoSource) -> Result<Vec<StoreEntry>> {
-    debug!(repo = %repo.name, url = %repo.url, "fetching repository index");
-    let response = ureq::get(&repo.url)
-        .set("User-Agent", USER_AGENT)
-        .call()
-        .with_context(|| format!("HTTP request failed for {}", repo.url))?;
-    let body = response
-        .into_string()
-        .with_context(|| format!("failed to read response body from {}", repo.url))?;
+    /// Fetches, parses, and caches entries from a remote `RepoSource`.
+    pub fn fetch_repo_entries(repo: &RepoSource) -> Result<Vec<StoreEntry>> {
+        const MAX_INDEX_BYTES: u64 = 256 * 1024 * 1024;
+        debug!(repo = %repo.name, url = %repo.url, "fetching repository index");
+        let response = ureq::get(&repo.url)
+            .set("User-Agent", USER_AGENT)
+            .call()
+            .with_context(|| format!("HTTP request failed for {}", repo.url))?;
+        let mut body = String::new();
+        response
+            .into_reader()
+            .take(MAX_INDEX_BYTES)
+            .read_to_string(&mut body)
+            .with_context(|| format!("failed to read response body from {}", repo.url))?;
 
     let entries = match repo.kind {
         RepoKind::FDroidIndex => parse_fdroid_index(&body, &repo.name, &repo.url)?,

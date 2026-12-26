@@ -57,7 +57,11 @@ fn render_preset_gallery(state: &mut AppState, ui: &mut Ui) {
 
             card_frame(&active_theme, is_active).show(col_ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(&preset.name).strong());
+                    ui.label(
+                        RichText::new(&preset.name)
+                            .color(rgba_to_color32(active_theme.text_primary))
+                            .strong(),
+                    );
                     if is_active {
                         status_badge(
                             ui,
