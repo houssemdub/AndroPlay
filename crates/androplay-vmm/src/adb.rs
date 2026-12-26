@@ -190,6 +190,16 @@ impl AdbClient {
         self.shell(serial, "uiautomator dump /sdcard/ap_ui.xml >/dev/null && cat /sdcard/ap_ui.xml")
     }
 
+    /// Disables simulated HSPA cellular data and Private DNS overhead so guest traffic
+    /// routes strictly over Wi-Fi without DoT proxy stalls.
+    pub fn optimize_guest_network(&self, serial: &str) -> Result<String> {
+        self.shell(serial, "svc data disable")?;
+        self.shell(serial, "settings put global private_dns_mode off")?;
+        Ok(format!(
+            "Disabled simulated cellular (HSPA) and Private DNS on {serial}"
+        ))
+    }
+
     /// Executes an arbitrary shell command on the target device (`adb -s <serial> shell <cmd>`).
     pub fn shell(&self, serial: &str, cmd: &str) -> Result<String> {
         self.run_adb(&["-s", serial, "shell", cmd])
