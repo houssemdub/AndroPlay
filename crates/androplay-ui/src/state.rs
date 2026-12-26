@@ -11,7 +11,10 @@ use androplay_core::{
     CpuAffinityMode, FpsCap, GoogleAccount, GpuBackend, HostHardwareInfo, InstanceConfig,
     Orientation, ThemeConfig,
 };
-use androplay_input::KeymapperEngine;
+use androplay_input::{
+    archero2_default_profile, blank_portrait_preset, poll_all_xinput, GameInputProfile,
+    GamepadSnapshot, KeymapperEngine, ProfileLibrary,
+};
 use androplay_store::{
     download_file_with_progress, fetch_repo_entries, install_bundle_via_adb, load_cached_entries,
     verify_sha256, DownloadProgress, RepoConfig, RepoKind, RepoSource, StoreEntry,
@@ -240,6 +243,14 @@ pub struct AppState {
     pub log_search: String,
     /// Stateful visual keymapper canvas and macro editor.
     pub keymapper: KeymapperView,
+    /// Persistent library of per-game input & gamepad profiles.
+    pub profile_library: ProfileLibrary,
+    /// Search query filtering profiles in the Input & Gamepad Studio.
+    pub profile_search: String,
+    /// Profile ID awaiting inline two-step delete confirmation.
+    pub confirm_delete_profile_id: Option<Uuid>,
+    /// Latest XInput controller snapshots (`0..4`) polled with the active stick deadzone.
+    pub gamepad_snapshots: Vec<GamepadSnapshot>,
     /// Android package name used for ADB quick-launch.
     pub package_to_launch: String,
     /// Hexadecimal custom CPU affinity mask text buffer.
@@ -408,6 +419,32 @@ impl AppState {
         let saved_account_store = account_store.clone();
         let saved_theme = theme.clone();
 
+        let profiles_dir = ProfileLibrary::default_profiles_dir();
+        let profile_library = match ProfileLibrary::load_or_init(profiles_dir.clone()) {
+            Ok(lib) => {
+                logs.push(format!(
+                    "Loaded {} input profile(s) from {}",
+                    lib.profiles.len(),
+                    lib.dir.display()
+                ));
+                lib
+            }
+            Err(err) => {
+                logs.push(format!(
+                    "Failed to load input profiles ({err}); using built-in fallback"
+                ));
+                ProfileLibrary {
+                    profiles: vec![archero2_default_profile()],
+                    dir: profiles_dir,
+                }
+            }
+        };
+
+        let mut keymapper = KeymapperView::new();
+        if let Some(first_profile) = profile_library.profiles.first() {
+            keymapper.load_profile(first_profile.clone());
+        }
+
         Self {
             config,
             saved_config,
@@ -435,7 +472,11 @@ impl AppState {
             inspector_tab: InspectorTab::AdbBridge,
             log_filter: LogFilter::All,
             log_search: String::new(),
-            keymapper: KeymapperView::new(),
+            keymapper,
+            profile_library,
+            profile_search: String::new(),
+            confirm_delete_profile_id: None,
+            gamepad_snapshots: Vec::new(),
             package_to_launch: "com.xq.archeroii".to_string(),
             custom_affinity_hex,
             activity_log: logs,
@@ -973,6 +1014,170 @@ impl AppState {
         }
     }
 
+    /// Selects a profile from [`AppState::profile_library`] by `id` and loads it into the studio.
+    pub fn select_input_profile(&mut self, id: Uuid) {
+        if let Some(profile) = self.profile_library.profiles.iter().find(|p| p.id == id).cloned() {
+            let name = profile.name.clone();
+            self.keymapper.load_profile(profile);
+            self.confirm_delete_profile_id = None;
+            self.notify(StatusLevel::Info, format!("Loaded input profile '{name}'"));
+        }
+    }
+
+    /// Saves the currently active keymapper profile to [`AppState::profile_library`] on disk.
+    pub fn save_active_input_profile(&mut self) {
+        let profile = self.keymapper.profile.clone();
+        match self.profile_library.save_profile(&profile) {
+            Ok(path) => self.notify(
+                StatusLevel::Success,
+                format!("Saved profile '{}' to {}", profile.name, path.display()),
+            ),
+            Err(err) => self.notify(
+                StatusLevel::Error,
+                format!("Failed to save profile '{}': {err}", profile.name),
+            ),
+        }
+    }
+
+    /// Creates a new blank portrait input profile, persists it, and loads it into the studio.
+    pub fn create_blank_input_profile(&mut self) {
+        let name = format!("Profile {}", self.profile_library.profiles.len() + 1);
+        let profile = blank_portrait_preset(&name);
+        match self.profile_library.save_profile(&profile) {
+            Ok(_) => {
+                self.keymapper.load_profile(profile);
+                self.confirm_delete_profile_id = None;
+                self.notify(StatusLevel::Success, format!("Created profile '{name}'"));
+            }
+            Err(err) => self.notify(
+                StatusLevel::Error,
+                format!("Failed to create profile '{name}': {err}"),
+            ),
+        }
+    }
+
+    /// Clones the currently active profile with a new UUID and `"Copy"` suffix, persists it,
+    /// and loads it into the studio.
+    pub fn clone_active_input_profile(&mut self) {
+        let active = self.keymapper.profile.clone();
+        let copy_name = format!("{} Copy", active.name);
+
+        let cloned_res = if self.profile_library.profiles.iter().any(|p| p.id == active.id) {
+            self.profile_library.clone_profile(active.id, copy_name)
+        } else {
+            let mut copy = active;
+            copy.id = Uuid::new_v4();
+            copy.name = copy_name;
+            self.profile_library.save_profile(&copy).map(|_| copy)
+        };
+
+        match cloned_res {
+            Ok(cloned) => {
+                let name = cloned.name.clone();
+                self.keymapper.load_profile(cloned);
+                self.confirm_delete_profile_id = None;
+                self.notify(StatusLevel::Success, format!("Cloned profile '{name}'"));
+            }
+            Err(err) => self.notify(
+                StatusLevel::Error,
+                format!("Failed to clone profile: {err}"),
+            ),
+        }
+    }
+
+    /// Deletes the profile with `id` from [`AppState::profile_library`] and switches to another
+    /// available profile if the deleted one was active.
+    pub fn delete_input_profile(&mut self, id: Uuid) {
+        let deleted_name = self
+            .profile_library
+            .profiles
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| id.to_string());
+
+        match self.profile_library.delete_profile(id) {
+            Ok(()) => {
+                self.confirm_delete_profile_id = None;
+                if self.keymapper.profile.id == id {
+                    let next = self
+                        .profile_library
+                        .profiles
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(archero2_default_profile);
+                    self.keymapper.load_profile(next);
+                }
+                self.notify(
+                    StatusLevel::Info,
+                    format!("Deleted profile '{deleted_name}'"),
+                );
+            }
+            Err(err) => self.notify(
+                StatusLevel::Error,
+                format!("Failed to delete profile '{deleted_name}': {err}"),
+            ),
+        }
+    }
+
+    /// Imports a `.toml` [`GameInputProfile`] from disk into [`AppState::profile_library`].
+    pub fn import_input_profile(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("TOML Profile", &["toml"])
+            .pick_file()
+        {
+            match GameInputProfile::load_toml(&path) {
+                Ok(profile) => match self.profile_library.save_profile(&profile) {
+                    Ok(_) => {
+                        let name = profile.name.clone();
+                        self.keymapper.load_profile(profile);
+                        self.confirm_delete_profile_id = None;
+                        self.notify(
+                            StatusLevel::Success,
+                            format!("Imported profile '{name}' from {}", path.display()),
+                        );
+                    }
+                    Err(err) => self.notify(
+                        StatusLevel::Error,
+                        format!("Failed to save imported profile: {err}"),
+                    ),
+                },
+                Err(err) => self.notify(
+                    StatusLevel::Error,
+                    format!("Failed to import profile: {err}"),
+                ),
+            }
+        }
+    }
+
+    /// Exports the currently active [`GameInputProfile`] to a user-chosen `.toml` file.
+    pub fn export_active_input_profile(&mut self) {
+        let default_name = format!(
+            "{}.toml",
+            self.keymapper.profile.name.to_lowercase().replace(' ', "_")
+        );
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("TOML Profile", &["toml"])
+            .set_file_name(&default_name)
+            .save_file()
+        {
+            match self.keymapper.profile.save_toml(&path) {
+                Ok(()) => self.notify(
+                    StatusLevel::Success,
+                    format!(
+                        "Exported '{}' to {}",
+                        self.keymapper.profile.name,
+                        path.display()
+                    ),
+                ),
+                Err(err) => self.notify(
+                    StatusLevel::Error,
+                    format!("Failed to export profile: {err}"),
+                ),
+            }
+        }
+    }
+
     /// Returns the first online ADB device and its client, or notifies the user if none is ready.
     pub fn online_adb_client(&mut self, action: &str) -> Option<(AdbClient, String)> {
         let client = match AdbClient::from_discovery(&self.runtimes) {
@@ -1046,7 +1251,8 @@ impl AppState {
         }
     }
 
-    /// Launches [`AppState::package_to_launch`] via `adb shell monkey` on the first online ADB device.
+    /// Launches [`AppState::package_to_launch`] via `adb shell monkey` on the first online ADB device,
+    /// auto-loading any matching input profile from [`AppState::profile_library`].
     pub fn launch_package_via_adb(&mut self) {
         let pkg = self.package_to_launch.trim().to_string();
         if pkg.is_empty() {
@@ -1057,15 +1263,35 @@ impl AppState {
             return;
         }
 
+        let matched_profile_name = self
+            .profile_library
+            .find_by_package(&pkg)
+            .cloned()
+            .map(|matched| {
+                let name = matched.name.clone();
+                self.keymapper.load_profile(matched);
+                name
+            });
+
         let Some((client, serial)) = self.online_adb_client("launch package") else {
+            if let Some(name) = matched_profile_name {
+                self.log(format!(
+                    "Auto-loaded input profile '{name}' for package {pkg}"
+                ));
+            }
             return;
         };
 
         match client.launch_package(&serial, &pkg) {
-            Ok(out) => self.notify(
-                StatusLevel::Success,
-                format!("Launched {pkg} on {serial}: {out}"),
-            ),
+            Ok(out) => {
+                let msg = match matched_profile_name {
+                    Some(name) => format!(
+                        "Launched {pkg} on {serial} (auto-loaded profile '{name}'): {out}"
+                    ),
+                    None => format!("Launched {pkg} on {serial}: {out}"),
+                };
+                self.notify(StatusLevel::Success, msg);
+            }
             Err(err) => self.notify(
                 StatusLevel::Error,
                 format!("Failed to launch {pkg}: {err}"),
@@ -1240,8 +1466,9 @@ impl AppState {
     }
 
     /// Drains telemetry & ADB snapshots from the background worker without blocking the UI thread,
-    /// and updates runtime totals for any recently exited VM instances.
-    pub fn poll_telemetry(&mut self, _ctx: &egui::Context) {
+    /// polls XInput gamepad state when on the Keymapper studio tab, and updates runtime totals
+    /// for any recently exited VM instances.
+    pub fn poll_telemetry(&mut self, ctx: &egui::Context) {
         while let Ok(update) = self.telemetry_rx.try_recv() {
             self.current_cpu_pct = update.cpu_pct;
             self.used_ram_gb = update.used_ram_gb;
@@ -1256,6 +1483,13 @@ impl AppState {
             if let Some(devs) = update.adb_devices {
                 self.adb_devices = devs;
             }
+        }
+
+        if self.active_tab == NavTab::Keymapper {
+            self.gamepad_snapshots = poll_all_xinput(self.keymapper.profile.stick_deadzone);
+            let any_connected = self.gamepad_snapshots.iter().any(|s| s.connected);
+            let interval_ms = if any_connected { 16 } else { 100 };
+            ctx.request_repaint_after(Duration::from_millis(interval_ms));
         }
 
         let exited = self.instance_manager.take_recently_exited();

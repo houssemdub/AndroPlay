@@ -2,12 +2,16 @@
 
 use androplay_core::ThemeConfig;
 use androplay_input::{
-    archero2_default_profile, GameInputProfile, KeyBindNode, MacroSequence, MacroStep, NormPos,
+    archero2_default_profile, GameInputProfile, GamepadBind, GamepadButton, KeyBindNode,
+    MacroSequence, MacroStep, NormPos,
 };
-use egui::{Align2, Color32, FontFamily, FontId, Pos2, Rect, Rounding, Sense, Stroke, Ui, Vec2};
+use egui::{
+    Align2, Color32, FontFamily, FontId, Pos2, Rect, RichText, Rounding, Sense, Stroke, Ui, Vec2,
+};
 use uuid::Uuid;
 
 use crate::theme_apply::rgba_to_color32;
+use crate::ui_kit::{pill_badge, segmented_pill};
 
 const HANDLE_HIT_RADIUS_PX: f32 = 22.0;
 
@@ -32,6 +36,9 @@ pub struct KeymapperView {
     /// Currently selected macro sequence index.
     pub selected_macro: Option<usize>,
     drag_target: Option<DragTarget>,
+    new_gamepad_button: GamepadButton,
+    new_gamepad_target_key: String,
+    new_gamepad_label: String,
 }
 
 impl Default for KeymapperView {
@@ -51,36 +58,59 @@ impl KeymapperView {
             selected_node,
             selected_macro,
             drag_target: None,
+            new_gamepad_button: GamepadButton::A,
+            new_gamepad_target_key: "Space".to_string(),
+            new_gamepad_label: "Action".to_string(),
         }
+    }
+
+    /// Replaces the active [`GameInputProfile`] and resets selection and drag state.
+    pub fn load_profile(&mut self, profile: GameInputProfile) {
+        self.selected_node = (!profile.nodes.is_empty()).then_some(0);
+        self.selected_macro = (!profile.macros.is_empty()).then_some(0);
+        self.profile = profile;
+        self.drag_target = None;
     }
 
     /// Renders the keymapper toolbar, interactive phone viewport canvas, and node/macro inspector.
     /// Returns an optional status message for the activity log.
+    #[allow(dead_code)]
     pub fn ui(&mut self, ui: &mut Ui, theme: &ThemeConfig) -> Option<String> {
         let mut status_log: Option<String> = None;
 
-        if let Some(msg) = self.render_toolbar(ui) {
-            status_log = Some(msg);
-        }
-        ui.separator();
-
         ui.columns(2, |columns| {
-            let canvas_ui = &mut columns[0];
-            self.render_canvas(canvas_ui, theme);
+            status_log = self.render_canvas_pane(&mut columns[0], theme);
 
             let inspector_ui = &mut columns[1];
             egui::ScrollArea::vertical()
                 .id_salt("keymapper_inspector_scroll")
                 .show(inspector_ui, |ui| {
-                    self.render_profile_metadata(ui);
-                    ui.add_space(8.0);
-                    self.render_node_inspector(ui);
-                    ui.add_space(8.0);
-                    self.render_macro_editor(ui);
+                    self.render_inspector_pane(ui, theme);
                 });
         });
 
         status_log
+    }
+
+    /// Renders the node toolbar, interactive tactical viewport canvas, and coordinate readout.
+    /// Returns an optional status message for the activity log.
+    pub fn render_canvas_pane(&mut self, ui: &mut Ui, theme: &ThemeConfig) -> Option<String> {
+        let status_log = self.render_toolbar(ui);
+        ui.separator();
+        self.render_canvas(ui, theme);
+        status_log
+    }
+
+    /// Renders the Input & Gamepad Tuning, Profile Metadata, Selected Keybind Node, and Macro
+    /// Sequences panels.
+    pub fn render_inspector_pane(&mut self, ui: &mut Ui, theme: &ThemeConfig) {
+        self.render_input_and_gamepad_tuning(ui, theme);
+        ui.add_space(8.0);
+        self.render_profile_metadata(ui);
+        ui.add_space(8.0);
+        self.render_node_inspector(ui);
+        ui.add_space(8.0);
+        self.render_macro_editor(ui);
     }
 
     fn render_toolbar(&mut self, ui: &mut Ui) -> Option<String> {
@@ -267,6 +297,11 @@ impl KeymapperView {
                     painter.circle_filled(p, 18.0, fill_color);
                     painter.circle_stroke(p, 18.0, Stroke::new(2.0_f32, node_color));
                     painter.text(p, Align2::CENTER_CENTER, key, FontId::proportional(12.0), text_primary);
+                    if self.profile.gamepad_enabled {
+                        if let Some(gp) = gamepad_badge_for_key(&self.profile.gamepad_bindings, key) {
+                            draw_gamepad_badge(&painter, Pos2::new(p.x + 14.0, p.y - 18.0), gp, bg_surface, accent);
+                        }
+                    }
                     if !label.is_empty() {
                         painter.text(
                             Pos2::new(p.x, p.y + 26.0),
@@ -292,6 +327,11 @@ impl KeymapperView {
                     painter.circle_filled(s, 14.0, fill_color);
                     painter.circle_stroke(s, 14.0, Stroke::new(2.0_f32, node_color));
                     painter.text(s, Align2::CENTER_CENTER, key, FontId::proportional(11.0), text_primary);
+                    if self.profile.gamepad_enabled {
+                        if let Some(gp) = gamepad_badge_for_key(&self.profile.gamepad_bindings, key) {
+                            draw_gamepad_badge(&painter, Pos2::new(s.x + 12.0, s.y - 14.0), gp, bg_surface, accent);
+                        }
+                    }
 
                     painter.circle_filled(e, 9.0, node_color);
                     if !label.is_empty() {
@@ -316,6 +356,11 @@ impl KeymapperView {
                     painter.circle_filled(o, 15.0, fill_color);
                     painter.circle_stroke(o, 15.0, Stroke::new(2.0_f32, node_color));
                     painter.text(o, Align2::CENTER_CENTER, key, FontId::proportional(11.0), text_primary);
+                    if self.profile.gamepad_enabled {
+                        if let Some(gp) = gamepad_badge_for_key(&self.profile.gamepad_bindings, key) {
+                            draw_gamepad_badge(&painter, Pos2::new(o.x + 13.0, o.y - 15.0), gp, bg_surface, accent);
+                        }
+                    }
                     if !label.is_empty() {
                         painter.text(
                             Pos2::new(o.x, o.y + 22.0),
@@ -334,6 +379,11 @@ impl KeymapperView {
                     painter.circle_stroke(a, 14.0, Stroke::new(2.0_f32, node_color));
                     painter.line_segment([Pos2::new(a.x - 9.0, a.y), Pos2::new(a.x + 9.0, a.y)], Stroke::new(1.5_f32, node_color));
                     painter.line_segment([Pos2::new(a.x, a.y - 9.0), Pos2::new(a.x, a.y + 9.0)], Stroke::new(1.5_f32, node_color));
+                    if self.profile.gamepad_enabled {
+                        if let Some(gp) = gamepad_badge_for_key(&self.profile.gamepad_bindings, toggle_key) {
+                            draw_gamepad_badge(&painter, Pos2::new(a.x + 12.0, a.y - 14.0), gp, bg_surface, accent);
+                        }
+                    }
                     painter.text(
                         Pos2::new(a.x, a.y + 20.0),
                         Align2::CENTER_TOP,
@@ -463,6 +513,125 @@ impl KeymapperView {
         }
     }
 
+    fn render_input_and_gamepad_tuning(&mut self, ui: &mut Ui, theme: &ThemeConfig) {
+        let muted = rgba_to_color32(theme.text_muted);
+        let accent = rgba_to_color32(theme.accent);
+
+        egui::CollapsingHeader::new("Input & Gamepad Tuning")
+            .default_open(true)
+            .show(ui, |ui| {
+                egui::Grid::new("input_gamepad_tuning_grid")
+                    .num_columns(2)
+                    .spacing([8.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.label("Polling Rate:");
+                        ui.horizontal(|ui| {
+                            if segmented_pill(ui, theme, self.profile.polling_hz == 60, "60 Hz")
+                                .clicked()
+                            {
+                                self.profile.polling_hz = 60;
+                            }
+                            if segmented_pill(ui, theme, self.profile.polling_hz == 120, "120 Hz")
+                                .clicked()
+                            {
+                                self.profile.polling_hz = 120;
+                            }
+                        });
+                        ui.end_row();
+
+                        ui.label("Stick Deadzone:");
+                        ui.add(
+                            egui::Slider::new(&mut self.profile.stick_deadzone, 0.0..=0.45)
+                                .fixed_decimals(2),
+                        );
+                        ui.end_row();
+
+                        ui.label("Aim Sensitivity:");
+                        ui.add(
+                            egui::Slider::new(&mut self.profile.aim_sensitivity, 0.1..=5.0)
+                                .fixed_decimals(2),
+                        );
+                        ui.end_row();
+
+                        ui.label("Invert Y:");
+                        ui.checkbox(&mut self.profile.invert_y, "Invert vertical aim");
+                        ui.end_row();
+
+                        ui.label("Gamepad:");
+                        ui.checkbox(&mut self.profile.gamepad_enabled, "Enable XInput");
+                        ui.end_row();
+
+                        ui.label("Left Stick:");
+                        ui.checkbox(&mut self.profile.left_stick_to_wasd, "Map to WASD");
+                        ui.end_row();
+                    });
+
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("Gamepad Bindings")
+                        .color(rgba_to_color32(theme.text_primary))
+                        .strong(),
+                );
+                if self.profile.gamepad_bindings.is_empty() {
+                    ui.label(RichText::new("No gamepad button bindings yet.").color(muted));
+                } else {
+                    let mut remove_idx = None;
+                    for (idx, bind) in self.profile.gamepad_bindings.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            pill_badge(ui, bind.button.label(), accent, false);
+                            ui.label(RichText::new("->").color(muted));
+                            ui.strong(&bind.target_key);
+                            if !bind.label.is_empty() {
+                                ui.label(RichText::new(format!("({})", bind.label)).color(muted));
+                            }
+                            if ui.small_button("x").clicked() {
+                                remove_idx = Some(idx);
+                            }
+                        });
+                    }
+                    if let Some(idx) = remove_idx {
+                        self.profile.gamepad_bindings.remove(idx);
+                    }
+                }
+
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    egui::ComboBox::from_id_salt("gp_bind_btn_combo")
+                        .width(84.0)
+                        .selected_text(self.new_gamepad_button.label())
+                        .show_ui(ui, |ui| {
+                            for btn in GamepadButton::ALL {
+                                ui.selectable_value(
+                                    &mut self.new_gamepad_button,
+                                    btn,
+                                    btn.label(),
+                                );
+                            }
+                        });
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.new_gamepad_target_key)
+                            .desired_width(60.0)
+                            .hint_text("Key"),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.new_gamepad_label)
+                            .desired_width(72.0)
+                            .hint_text("Label"),
+                    );
+                    if ui.small_button("+ Bind").clicked() {
+                        let target = self.new_gamepad_target_key.trim().to_string();
+                        if !target.is_empty() {
+                            self.profile.gamepad_bindings.push(GamepadBind {
+                                button: self.new_gamepad_button,
+                                target_key: target,
+                                label: self.new_gamepad_label.trim().to_string(),
+                            });
+                        }
+                    }
+                });
+            });
+    }
+
     fn render_profile_metadata(&mut self, ui: &mut Ui) {
         egui::CollapsingHeader::new("Profile Metadata")
             .default_open(true)
@@ -480,7 +649,7 @@ impl KeymapperView {
                         ui.end_row();
 
                         ui.label("Orientation:");
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.selectable_value(
                                 &mut self.profile.orientation_portrait,
                                 true,
@@ -913,6 +1082,43 @@ fn find_nearest_handle(
     }
 
     best.map(|(_, target)| target)
+}
+
+fn gamepad_badge_for_key<'a>(bindings: &'a [GamepadBind], key: &str) -> Option<&'static str> {
+    bindings
+        .iter()
+        .find(|bind| bind.target_key.eq_ignore_ascii_case(key))
+        .map(|bind| bind.button.label())
+}
+
+fn draw_gamepad_badge(
+    painter: &egui::Painter,
+    center: Pos2,
+    label: &str,
+    bg_surface: Color32,
+    accent: Color32,
+) {
+    let text = format!("GP:{label}");
+    let width = (text.len() as f32 * 5.6 + 8.0).max(26.0);
+    let clip = painter.clip_rect();
+    let clamped_center = Pos2::new(
+        center
+            .x
+            .clamp(clip.left() + width * 0.5 + 3.0, (clip.right() - width * 0.5 - 3.0).max(clip.left() + width * 0.5 + 3.0)),
+        center
+            .y
+            .clamp(clip.top() + 9.0, (clip.bottom() - 9.0).max(clip.top() + 9.0)),
+    );
+    let rect = Rect::from_center_size(clamped_center, Vec2::new(width, 14.0));
+    painter.rect_filled(rect, Rounding::same(4.0), bg_surface);
+    painter.rect_stroke(rect, Rounding::same(4.0), Stroke::new(1.0_f32, accent));
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        text,
+        FontId::proportional(9.5),
+        accent,
+    );
 }
 
 fn draw_arrowhead(painter: &egui::Painter, start: Pos2, end: Pos2, color: Color32) {

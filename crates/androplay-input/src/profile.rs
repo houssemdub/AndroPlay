@@ -21,6 +21,101 @@ pub enum ProfileError {
     /// JSON serialization or deserialization failure.
     #[error("JSON error: {0}")]
     Json(#[from] serde_json::Error),
+    /// Requested profile ID was not found in the library.
+    #[error("profile not found: {0}")]
+    NotFound(Uuid),
+}
+
+/// Physical Xbox/XInput gamepad buttons that can be bound to profile actions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum GamepadButton {
+    /// Face button A (bottom).
+    A,
+    /// Face button B (right).
+    B,
+    /// Face button X (left).
+    X,
+    /// Face button Y (top).
+    Y,
+    /// Left bumper / shoulder button.
+    LB,
+    /// Right bumper / shoulder button.
+    RB,
+    /// Left analog trigger (treated as digital press past threshold).
+    LT,
+    /// Right analog trigger (treated as digital press past threshold).
+    RT,
+    /// Directional pad up.
+    DPadUp,
+    /// Directional pad down.
+    DPadDown,
+    /// Directional pad left.
+    DPadLeft,
+    /// Directional pad right.
+    DPadRight,
+    /// Start / Menu button.
+    Start,
+    /// Back / View button.
+    Back,
+    /// Left thumbstick click.
+    LeftThumb,
+    /// Right thumbstick click.
+    RightThumb,
+}
+
+impl GamepadButton {
+    /// All supported [`GamepadButton`] variants in display order.
+    pub const ALL: [Self; 16] = [
+        Self::A,
+        Self::B,
+        Self::X,
+        Self::Y,
+        Self::LB,
+        Self::RB,
+        Self::LT,
+        Self::RT,
+        Self::DPadUp,
+        Self::DPadDown,
+        Self::DPadLeft,
+        Self::DPadRight,
+        Self::Start,
+        Self::Back,
+        Self::LeftThumb,
+        Self::RightThumb,
+    ];
+
+    /// Returns a short human-readable label for this button.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::A => "A",
+            Self::B => "B",
+            Self::X => "X",
+            Self::Y => "Y",
+            Self::LB => "LB",
+            Self::RB => "RB",
+            Self::LT => "LT",
+            Self::RT => "RT",
+            Self::DPadUp => "D-Pad Up",
+            Self::DPadDown => "D-Pad Down",
+            Self::DPadLeft => "D-Pad Left",
+            Self::DPadRight => "D-Pad Right",
+            Self::Start => "Start",
+            Self::Back => "Back",
+            Self::LeftThumb => "L3",
+            Self::RightThumb => "R3",
+        }
+    }
+}
+
+/// Maps a physical [`GamepadButton`] to a profile key/tap/swipe/macro trigger key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GamepadBind {
+    /// Physical gamepad button.
+    pub button: GamepadButton,
+    /// Target key name in the profile (e.g. `"Q"`, `"Space"`, `"Escape"`).
+    pub target_key: String,
+    /// Human-readable label for UI overlays.
+    pub label: String,
 }
 
 /// Resolution-independent normalized screen coordinate in `0.0..=1.0`.
@@ -176,6 +271,22 @@ pub struct MacroSequence {
     pub steps: Vec<MacroStep>,
 }
 
+fn default_polling_hz() -> u32 {
+    60
+}
+
+fn default_stick_deadzone() -> f32 {
+    0.15
+}
+
+fn default_aim_sensitivity() -> f32 {
+    1.0
+}
+
+fn default_true() -> bool {
+    true
+}
+
 /// Complete keymapping and macro profile for an Android game package.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GameInputProfile {
@@ -191,6 +302,27 @@ pub struct GameInputProfile {
     pub nodes: Vec<KeyBindNode>,
     /// Automated macro sequences.
     pub macros: Vec<MacroSequence>,
+    /// Input polling rate in Hz (clamped to `30..=120` at runtime).
+    #[serde(default = "default_polling_hz")]
+    pub polling_hz: u32,
+    /// Radial deadzone for analog thumbsticks (`0.0..=0.99`).
+    #[serde(default = "default_stick_deadzone")]
+    pub stick_deadzone: f32,
+    /// Aim/camera sensitivity multiplier.
+    #[serde(default = "default_aim_sensitivity")]
+    pub aim_sensitivity: f32,
+    /// Invert vertical aim axis.
+    #[serde(default)]
+    pub invert_y: bool,
+    /// Enable XInput gamepad polling for this profile.
+    #[serde(default = "default_true")]
+    pub gamepad_enabled: bool,
+    /// Map the gamepad left thumbstick to the profile's WASD virtual joystick.
+    #[serde(default = "default_true")]
+    pub left_stick_to_wasd: bool,
+    /// Physical gamepad button mappings to profile target keys.
+    #[serde(default)]
+    pub gamepad_bindings: Vec<GamepadBind>,
 }
 
 impl GameInputProfile {
@@ -281,5 +413,217 @@ pub fn archero2_default_profile() -> GameInputProfile {
             },
         ],
         macros: Vec::new(),
+        polling_hz: 60,
+        stick_deadzone: 0.15,
+        aim_sensitivity: 1.0,
+        invert_y: false,
+        gamepad_enabled: true,
+        left_stick_to_wasd: true,
+        gamepad_bindings: vec![
+            GamepadBind {
+                button: GamepadButton::A,
+                target_key: "Q".to_string(),
+                label: "Skill 1".to_string(),
+            },
+            GamepadBind {
+                button: GamepadButton::B,
+                target_key: "Space".to_string(),
+                label: "Quick Dodge".to_string(),
+            },
+            GamepadBind {
+                button: GamepadButton::Y,
+                target_key: "E".to_string(),
+                label: "Ultimate".to_string(),
+            },
+            GamepadBind {
+                button: GamepadButton::Start,
+                target_key: "Escape".to_string(),
+                label: "Pause".to_string(),
+            },
+        ],
     }
+}
+
+/// Returns a built-in landscape 16:9 MOBA / Brawl preset with WASD movement and
+/// `Q`/`E`/`R`/`Space` ability bindings.
+pub fn moba_brawl_preset() -> GameInputProfile {
+    GameInputProfile {
+        id: Uuid::new_v4(),
+        name: "MOBA / Brawl (16:9)".to_string(),
+        package_name: "com.androplay.preset.moba".to_string(),
+        orientation_portrait: false,
+        nodes: vec![
+            KeyBindNode::WasdJoystick {
+                up: "W".to_string(),
+                down: "S".to_string(),
+                left: "A".to_string(),
+                right: "D".to_string(),
+                center: NormPos::new(0.16, 0.74),
+                radius: 0.11,
+            },
+            KeyBindNode::Tap {
+                key: "Space".to_string(),
+                pos: NormPos::new(0.88, 0.80),
+                label: "Basic Attack".to_string(),
+            },
+            KeyBindNode::Tap {
+                key: "Q".to_string(),
+                pos: NormPos::new(0.75, 0.82),
+                label: "Ability 1".to_string(),
+            },
+            KeyBindNode::Tap {
+                key: "E".to_string(),
+                pos: NormPos::new(0.79, 0.65),
+                label: "Ability 2".to_string(),
+            },
+            KeyBindNode::Tap {
+                key: "R".to_string(),
+                pos: NormPos::new(0.89, 0.56),
+                label: "Ultimate".to_string(),
+            },
+            KeyBindNode::Tap {
+                key: "Escape".to_string(),
+                pos: NormPos::new(0.95, 0.08),
+                label: "Menu".to_string(),
+            },
+        ],
+        macros: Vec::new(),
+        polling_hz: 60,
+        stick_deadzone: 0.15,
+        aim_sensitivity: 1.0,
+        invert_y: false,
+        gamepad_enabled: true,
+        left_stick_to_wasd: true,
+        gamepad_bindings: vec![
+            GamepadBind {
+                button: GamepadButton::A,
+                target_key: "Space".to_string(),
+                label: "Basic Attack".to_string(),
+            },
+            GamepadBind {
+                button: GamepadButton::X,
+                target_key: "Q".to_string(),
+                label: "Ability 1".to_string(),
+            },
+            GamepadBind {
+                button: GamepadButton::Y,
+                target_key: "E".to_string(),
+                label: "Ability 2".to_string(),
+            },
+            GamepadBind {
+                button: GamepadButton::RB,
+                target_key: "R".to_string(),
+                label: "Ultimate".to_string(),
+            },
+            GamepadBind {
+                button: GamepadButton::Start,
+                target_key: "Escape".to_string(),
+                label: "Menu".to_string(),
+            },
+        ],
+    }
+}
+
+/// Returns a built-in landscape 16:9 FPS shooter preset with WASD movement,
+/// `AimPan`, and Fire/Reload/Jump bindings.
+pub fn fps_shooter_preset() -> GameInputProfile {
+    GameInputProfile {
+        id: Uuid::new_v4(),
+        name: "FPS Shooter (16:9)".to_string(),
+        package_name: "com.androplay.preset.fps".to_string(),
+        orientation_portrait: false,
+        nodes: vec![
+            KeyBindNode::WasdJoystick {
+                up: "W".to_string(),
+                down: "S".to_string(),
+                left: "A".to_string(),
+                right: "D".to_string(),
+                center: NormPos::new(0.15, 0.72),
+                radius: 0.11,
+            },
+            KeyBindNode::AimPan {
+                toggle_key: "Tab".to_string(),
+                sensitivity: 1.0,
+                anchor: NormPos::new(0.68, 0.50),
+            },
+            KeyBindNode::Tap {
+                key: "F".to_string(),
+                pos: NormPos::new(0.86, 0.74),
+                label: "Fire".to_string(),
+            },
+            KeyBindNode::Tap {
+                key: "R".to_string(),
+                pos: NormPos::new(0.76, 0.84),
+                label: "Reload".to_string(),
+            },
+            KeyBindNode::Tap {
+                key: "Space".to_string(),
+                pos: NormPos::new(0.92, 0.56),
+                label: "Jump".to_string(),
+            },
+            KeyBindNode::Tap {
+                key: "Escape".to_string(),
+                pos: NormPos::new(0.95, 0.08),
+                label: "Pause".to_string(),
+            },
+        ],
+        macros: Vec::new(),
+        polling_hz: 90,
+        stick_deadzone: 0.12,
+        aim_sensitivity: 1.2,
+        invert_y: false,
+        gamepad_enabled: true,
+        left_stick_to_wasd: true,
+        gamepad_bindings: vec![
+            GamepadBind {
+                button: GamepadButton::RT,
+                target_key: "F".to_string(),
+                label: "Fire".to_string(),
+            },
+            GamepadBind {
+                button: GamepadButton::X,
+                target_key: "R".to_string(),
+                label: "Reload".to_string(),
+            },
+            GamepadBind {
+                button: GamepadButton::A,
+                target_key: "Space".to_string(),
+                label: "Jump".to_string(),
+            },
+            GamepadBind {
+                button: GamepadButton::Start,
+                target_key: "Escape".to_string(),
+                label: "Pause".to_string(),
+            },
+        ],
+    }
+}
+
+/// Returns an empty portrait-mode profile with the given display `name`.
+pub fn blank_portrait_preset(name: impl Into<String>) -> GameInputProfile {
+    GameInputProfile {
+        id: Uuid::new_v4(),
+        name: name.into(),
+        package_name: String::new(),
+        orientation_portrait: true,
+        nodes: Vec::new(),
+        macros: Vec::new(),
+        polling_hz: 60,
+        stick_deadzone: 0.15,
+        aim_sensitivity: 1.0,
+        invert_y: false,
+        gamepad_enabled: true,
+        left_stick_to_wasd: true,
+        gamepad_bindings: Vec::new(),
+    }
+}
+
+/// Returns all built-in preset profiles.
+pub fn all_presets() -> Vec<GameInputProfile> {
+    vec![
+        archero2_default_profile(),
+        moba_brawl_preset(),
+        fps_shooter_preset(),
+        blank_portrait_preset("Blank Portrait"),
+    ]
 }

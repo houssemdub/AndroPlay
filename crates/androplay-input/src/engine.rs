@@ -4,7 +4,10 @@
 use crate::dispatcher::{
     AdbInputDispatcher, InputCommand, InputDispatcher, WasdStateTracker, Win32SendInputHelper,
 };
-use crate::profile::{GameInputProfile, KeyBindNode, MacroSequence, MacroStep, NormPos};
+use crate::gamepad::{is_button_pressed, poll_xinput_slot, GamepadSnapshot};
+use crate::profile::{
+    GameInputProfile, GamepadButton, KeyBindNode, MacroSequence, MacroStep, NormPos,
+};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -12,9 +15,6 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use tracing::{debug, warn};
-
-/// Polling interval (~60 Hz) for the background keymapper loop.
-const POLL_INTERVAL: Duration = Duration::from_millis(16);
 
 /// Default swipe duration in milliseconds for WASD virtual joystick updates.
 const WASD_SWIPE_DURATION_MS: u32 = 100;
@@ -54,6 +54,11 @@ impl KeymapperEngine {
             .with_adb_path(adb_path.to_string_lossy().into_owned());
 
         let mut processor = KeymapperProcessor::from_profile(&profile, screen_width, screen_height);
+        let poll_hz = profile.polling_hz.clamp(30, 120);
+        let poll_interval = Duration::from_millis((1000 / poll_hz) as u64);
+        let gamepad_enabled = profile.gamepad_enabled;
+        let stick_deadzone = profile.stick_deadzone;
+
         let running = Arc::new(AtomicBool::new(true));
         let dispatched_count = Arc::new(AtomicU64::new(0));
 
@@ -63,15 +68,30 @@ impl KeymapperEngine {
         let thread = thread::Builder::new()
             .name("androplay-keymapper".to_string())
             .spawn(move || {
-                debug!(profile = %profile.name, "keymapper engine started");
+                debug!(
+                    profile = %profile.name,
+                    poll_hz,
+                    gamepad_enabled,
+                    "keymapper engine started"
+                );
                 while running_clone.load(Ordering::Acquire) {
-                    let count = processor.poll_once(&is_vk_down, &dispatcher, |dur| {
-                        sleep_interruptible(dur, &running_clone);
-                    });
+                    let gamepad_snap = if gamepad_enabled {
+                        Some(poll_xinput_slot(0, stick_deadzone))
+                    } else {
+                        None
+                    };
+                    let count = processor.poll_once_with_gamepad(
+                        &is_vk_down,
+                        gamepad_snap.as_ref(),
+                        &dispatcher,
+                        |dur| {
+                            sleep_interruptible(dur, &running_clone);
+                        },
+                    );
                     if count > 0 {
                         count_clone.fetch_add(count, Ordering::Relaxed);
                     }
-                    thread::sleep(POLL_INTERVAL);
+                    thread::sleep(poll_interval);
                 }
                 debug!("keymapper engine stopped");
             })?;
@@ -160,8 +180,8 @@ struct WasdBinding {
     last_target: Option<(u32, u32)>,
 }
 
-/// Stateful key-edge and WASD joystick processor decoupled from Win32 and threads
-/// for deterministic unit testing.
+/// Stateful key-edge, gamepad, and WASD joystick processor decoupled from Win32
+/// and threads for deterministic unit testing.
 struct KeymapperProcessor {
     screen_width: u32,
     screen_height: u32,
@@ -169,6 +189,10 @@ struct KeymapperProcessor {
     macro_triggers: Vec<MacroTrigger>,
     wasd_bindings: Vec<WasdBinding>,
     prev_keys: HashMap<u16, bool>,
+    gamepad_enabled: bool,
+    left_stick_to_wasd: bool,
+    gamepad_bindings: Vec<(GamepadButton, u16)>,
+    prev_gamepad_mask: u16,
 }
 
 impl KeymapperProcessor {
@@ -178,6 +202,7 @@ impl KeymapperProcessor {
         let mut macro_triggers = Vec::new();
         let mut wasd_bindings = Vec::new();
         let mut prev_keys = HashMap::new();
+        let mut gamepad_bindings = Vec::new();
 
         for node in &profile.nodes {
             match node {
@@ -252,6 +277,18 @@ impl KeymapperProcessor {
             }
         }
 
+        for bind in &profile.gamepad_bindings {
+            if let Some(vk) = Win32SendInputHelper::key_name_to_vk(&bind.target_key) {
+                gamepad_bindings.push((bind.button, vk));
+            } else {
+                warn!(
+                    button = ?bind.button,
+                    target_key = %bind.target_key,
+                    "ignoring GamepadBind with unknown target key name"
+                );
+            }
+        }
+
         Self {
             screen_width,
             screen_height,
@@ -259,14 +296,30 @@ impl KeymapperProcessor {
             macro_triggers,
             wasd_bindings,
             prev_keys,
+            gamepad_enabled: profile.gamepad_enabled,
+            left_stick_to_wasd: profile.left_stick_to_wasd,
+            gamepad_bindings,
+            prev_gamepad_mask: 0,
         }
     }
 
-    /// Evaluates one poll tick against `is_down`, dispatches any triggered commands,
-    /// and returns the number of commands dispatched during this tick.
+    /// Evaluates one keyboard-only poll tick against `is_down`.
+    #[cfg(test)]
     fn poll_once(
         &mut self,
         is_down: &dyn Fn(u16) -> bool,
+        dispatcher: &dyn InputDispatcher,
+        sleep_fn: impl Fn(Duration),
+    ) -> u64 {
+        self.poll_once_with_gamepad(is_down, None, dispatcher, sleep_fn)
+    }
+
+    /// Evaluates one poll tick against `is_down` and an optional [`GamepadSnapshot`],
+    /// dispatches any triggered commands, and returns the number of commands dispatched.
+    fn poll_once_with_gamepad(
+        &mut self,
+        is_down: &dyn Fn(u16) -> bool,
+        gamepad: Option<&GamepadSnapshot>,
         dispatcher: &dyn InputDispatcher,
         sleep_fn: impl Fn(Duration),
     ) -> u64 {
@@ -277,6 +330,21 @@ impl KeymapperProcessor {
             let now_down = is_down(vk);
             current_keys.insert(vk, now_down);
             rising_edges.insert(vk, !was_down && now_down);
+        }
+
+        if self.gamepad_enabled {
+            if let Some(gp) = gamepad.filter(|g| g.connected) {
+                for &(button, vk) in &self.gamepad_bindings {
+                    let was_btn = is_button_pressed(self.prev_gamepad_mask, button);
+                    let now_btn = is_button_pressed(gp.buttons_mask, button);
+                    if !was_btn && now_btn {
+                        rising_edges.insert(vk, true);
+                    }
+                }
+                self.prev_gamepad_mask = gp.buttons_mask;
+            } else {
+                self.prev_gamepad_mask = 0;
+            }
         }
 
         let mut dispatched = 0u64;
@@ -303,6 +371,12 @@ impl KeymapperProcessor {
             }
         }
 
+        let stick_active = self.gamepad_enabled
+            && self.left_stick_to_wasd
+            && gamepad
+                .filter(|g| g.connected && (g.left_x != 0.0 || g.left_y != 0.0))
+                .is_some();
+
         for wasd in &mut self.wasd_bindings {
             let mut changed = false;
             let pairs = [
@@ -320,26 +394,34 @@ impl KeymapperProcessor {
                 }
             }
 
-            if changed {
-                let next_target = wasd
-                    .tracker
-                    .target_pixels(self.screen_width, self.screen_height);
-                if next_target != wasd.last_target {
-                    if let Some((tx, ty)) = next_target {
-                        let (cx, cy) = wasd
-                            .tracker
-                            .center
-                            .to_pixels(self.screen_width, self.screen_height);
-                        let cmd =
-                            InputCommand::SwipePx(cx, cy, tx, ty, WASD_SWIPE_DURATION_MS);
-                        if let Err(err) = dispatcher.dispatch(&cmd) {
-                            warn!(error = %err, "failed to dispatch WASD joystick swipe");
-                        } else {
-                            dispatched += 1;
-                        }
+            let next_target = if stick_active {
+                let gp = gamepad.expect("stick_active guarantees Some(gamepad)");
+                let norm = NormPos::new(
+                    wasd.tracker.center.x + gp.left_x * wasd.tracker.radius,
+                    wasd.tracker.center.y - gp.left_y * wasd.tracker.radius,
+                );
+                Some(norm.to_pixels(self.screen_width, self.screen_height))
+            } else if changed || wasd.last_target.is_some() {
+                wasd.tracker
+                    .target_pixels(self.screen_width, self.screen_height)
+            } else {
+                wasd.last_target
+            };
+
+            if next_target != wasd.last_target {
+                if let Some((tx, ty)) = next_target {
+                    let (cx, cy) = wasd
+                        .tracker
+                        .center
+                        .to_pixels(self.screen_width, self.screen_height);
+                    let cmd = InputCommand::SwipePx(cx, cy, tx, ty, WASD_SWIPE_DURATION_MS);
+                    if let Err(err) = dispatcher.dispatch(&cmd) {
+                        warn!(error = %err, "failed to dispatch WASD joystick swipe");
+                    } else {
+                        dispatched += 1;
                     }
-                    wasd.last_target = next_target;
                 }
+                wasd.last_target = next_target;
             }
         }
 
@@ -596,5 +678,47 @@ mod tests {
             0
         );
         assert!(dispatcher.take().is_empty());
+    }
+
+    #[test]
+    fn gamepad_left_stick_and_button_bindings_dispatch_without_spam() {
+        use crate::gamepad::button_bitmask;
+
+        let profile = archero2_default_profile();
+        let mut processor = KeymapperProcessor::from_profile(&profile, 1000, 1000);
+        let dispatcher = MockDispatcher::default();
+
+        // Tick 1: press A (mapped to Q -> Tap(840, 760)) and push left stick up (0, 1).
+        let snap1 = GamepadSnapshot {
+            slot: 0,
+            connected: true,
+            buttons_mask: button_bitmask(GamepadButton::A),
+            left_x: 0.0,
+            left_y: 1.0,
+            ..Default::default()
+        };
+        let count = processor.poll_once_with_gamepad(&|_| false, Some(&snap1), &dispatcher, |_| {});
+        assert_eq!(count, 2);
+        assert_eq!(
+            dispatcher.take(),
+            vec![
+                InputCommand::TapPx(840, 760),
+                InputCommand::SwipePx(500, 780, 500, 660, WASD_SWIPE_DURATION_MS),
+            ]
+        );
+
+        // Tick 2: same button & stick held -> no duplicate events.
+        let count = processor.poll_once_with_gamepad(&|_| false, Some(&snap1), &dispatcher, |_| {});
+        assert_eq!(count, 0);
+        assert!(dispatcher.take().is_empty());
+
+        // Tick 3: release A and center stick -> neutral, no events.
+        let snap2 = GamepadSnapshot {
+            slot: 0,
+            connected: true,
+            ..Default::default()
+        };
+        let count = processor.poll_once_with_gamepad(&|_| false, Some(&snap2), &dispatcher, |_| {});
+        assert_eq!(count, 0);
     }
 }

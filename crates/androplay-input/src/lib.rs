@@ -1,8 +1,10 @@
-//! Input profiles, coordinate scaling, WASD joystick tracking, and dispatchers
-//! for AndroPlay.
+//! Input profiles, coordinate scaling, WASD joystick tracking, XInput gamepad
+//! support, persistent profile management, and dispatchers for AndroPlay.
 
 pub mod dispatcher;
 pub mod engine;
+pub mod gamepad;
+pub mod manager;
 pub mod profile;
 
 pub use dispatcher::{
@@ -10,9 +12,15 @@ pub use dispatcher::{
     Win32SendInputHelper,
 };
 pub use engine::KeymapperEngine;
+pub use gamepad::{
+    apply_radial_deadzone, button_bitmask, is_button_pressed, poll_all_xinput, poll_xinput_slot,
+    GamepadSnapshot, GAMEPAD_MASK_LT, GAMEPAD_MASK_RT,
+};
+pub use manager::ProfileLibrary;
 pub use profile::{
-    archero2_default_profile, GameInputProfile, KeyBindNode, MacroSequence, MacroStep, NormPos,
-    ProfileError,
+    all_presets, archero2_default_profile, blank_portrait_preset, fps_shooter_preset,
+    moba_brawl_preset, GameInputProfile, GamepadBind, GamepadButton, KeyBindNode, MacroSequence,
+    MacroStep, NormPos, ProfileError,
 };
 
 #[cfg(test)]
@@ -158,5 +166,36 @@ mod tests {
         assert!(Win32SendInputHelper::key_name_to_vk("Escape").is_some());
         assert!(Win32SendInputHelper::key_name_to_vk("F12").is_some());
         assert_eq!(Win32SendInputHelper::key_name_to_vk("NotAKey"), None);
+    }
+
+    #[test]
+    fn presets_and_legacy_toml_deserialize_with_defaults() {
+        let presets = all_presets();
+        assert_eq!(presets.len(), 4);
+        assert!(presets[0].orientation_portrait);
+        assert!(!presets[1].orientation_portrait);
+        assert!(!presets[2].orientation_portrait);
+        assert!(presets[3].orientation_portrait);
+
+        for btn in GamepadButton::ALL {
+            assert!(!btn.label().is_empty());
+        }
+
+        let legacy_toml = r#"
+id = "00000000-0000-0000-0000-000000000001"
+name = "Legacy"
+package_name = "com.example.legacy"
+orientation_portrait = true
+nodes = []
+macros = []
+"#;
+        let parsed = GameInputProfile::from_toml(legacy_toml).expect("legacy TOML should parse");
+        assert_eq!(parsed.polling_hz, 60);
+        assert!((parsed.stick_deadzone - 0.15).abs() < 1e-6);
+        assert!((parsed.aim_sensitivity - 1.0).abs() < 1e-6);
+        assert!(!parsed.invert_y);
+        assert!(parsed.gamepad_enabled);
+        assert!(parsed.left_stick_to_wasd);
+        assert!(parsed.gamepad_bindings.is_empty());
     }
 }
