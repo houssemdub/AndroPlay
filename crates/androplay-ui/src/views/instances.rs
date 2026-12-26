@@ -397,28 +397,27 @@ fn render_hero_stage(
                 let compute_val = format!("{}C · {} MB · {}", inst.cpu_cores, inst.ram_mb, inst.gpu);
                 let uptime_val = format!("Uptime: {}", format_duration_hms(live_elapsed));
 
-                ui.columns(3, |cols| {
-                    metric_tile(&mut cols[0], &state.theme, "DISPLAY", &display_val, None);
-                    metric_tile(&mut cols[1], &state.theme, "COMPUTE", &compute_val, None);
-
+                ui.horizontal_wrapped(|ui| {
+                    metric_tile(ui, &state.theme, "DISPLAY", &display_val, None);
+                    metric_tile(ui, &state.theme, "COMPUTE", &compute_val, None);
                     metric_tile(
-                        &mut cols[2],
+                        ui,
                         &state.theme,
                         "SESSION",
                         &uptime_val,
                         if running { Some(GREEN) } else { None },
                     );
-                    cols[2].add_space(2.0);
-                    cols[2].label(
-                        RichText::new(format!(
-                            "Total: {} · Last Used: {}",
-                            format_duration_hms(total_playtime),
-                            format_last_used(inst.last_used_at)
-                        ))
-                        .font(FontId::new(10.5, FontFamily::Monospace))
-                        .color(muted),
-                    );
                 });
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(format!(
+                        "Total Playtime: {}  ·  Last Used: {}",
+                        format_duration_hms(total_playtime),
+                        format_last_used(inst.last_used_at)
+                    ))
+                    .font(FontId::new(11.0, FontFamily::Monospace))
+                    .color(muted),
+                );
 
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {

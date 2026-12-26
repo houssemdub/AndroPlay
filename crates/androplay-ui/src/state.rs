@@ -522,6 +522,8 @@ impl AppState {
         let idx_num = self.config.instances.len() + 1;
         let inst_name = format!("{} {idx_num}", account.label);
         let mut inst = InstanceConfig::create_preset_gaming_portrait(inst_name.clone());
+        inst.backend = BackendKind::AndroidSdk;
+        inst.gpu = GpuBackend::VulkanHost;
         inst.account_id = Some(account_id);
 
         if let Some(src_avd) = account
