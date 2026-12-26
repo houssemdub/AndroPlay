@@ -1,0 +1,191 @@
+//! UI theme configuration, built-in presets, and TOML/JSON serialization.
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+/// Visual theme and layout configuration for the AndroPlay UI.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThemeConfig {
+    /// Display name of the theme.
+    pub name: String,
+    /// Whether the theme uses a dark palette.
+    pub dark_mode: bool,
+    /// Primary window background color (RGBA).
+    pub bg_primary: [u8; 4],
+    /// Secondary panel/sidebar background color (RGBA).
+    pub bg_secondary: [u8; 4],
+    /// Card / elevated surface background color (RGBA).
+    pub bg_surface: [u8; 4],
+    /// Primary accent color (RGBA).
+    pub accent: [u8; 4],
+    /// Hovered accent color (RGBA).
+    pub accent_hover: [u8; 4],
+    /// Primary foreground text color (RGBA).
+    pub text_primary: [u8; 4],
+    /// Muted / secondary text color (RGBA).
+    pub text_muted: [u8; 4],
+    /// Corner radius in logical pixels.
+    pub border_radius: f32,
+    /// Global UI font scale multiplier.
+    pub font_scale: f32,
+    /// Sidebar width in logical pixels.
+    pub sidebar_width: f32,
+    /// Compact spacing mode for dense layouts.
+    pub compact_mode: bool,
+    /// Show the live FPS / frame-time HUD overlay.
+    pub show_fps_hud: bool,
+}
+
+impl ThemeConfig {
+    /// Dark obsidian background with electric cyan-green neon accents.
+    pub fn obsidian_neon() -> Self {
+        Self {
+            name: "Obsidian Neon".to_string(),
+            dark_mode: true,
+            bg_primary: [11, 13, 18, 255],
+            bg_secondary: [17, 20, 28, 255],
+            bg_surface: [25, 29, 40, 255],
+            accent: [0, 229, 175, 255],
+            accent_hover: [38, 245, 196, 255],
+            text_primary: [240, 244, 248, 255],
+            text_muted: [148, 163, 184, 255],
+            border_radius: 10.0,
+            font_scale: 1.0,
+            sidebar_width: 240.0,
+            compact_mode: false,
+            show_fps_hud: true,
+        }
+    }
+
+    /// High-contrast dark theme with crimson gaming accents.
+    pub fn cyber_crimson() -> Self {
+        Self {
+            name: "Cyber Crimson".to_string(),
+            dark_mode: true,
+            bg_primary: [14, 11, 15, 255],
+            bg_secondary: [22, 16, 22, 255],
+            bg_surface: [33, 24, 32, 255],
+            accent: [239, 54, 92, 255],
+            accent_hover: [255, 82, 118, 255],
+            text_primary: [245, 240, 242, 255],
+            text_muted: [168, 148, 158, 255],
+            border_radius: 8.0,
+            font_scale: 1.0,
+            sidebar_width: 240.0,
+            compact_mode: false,
+            show_fps_hud: true,
+        }
+    }
+
+    /// Neutral slate dark theme tuned for distraction-free use.
+    pub fn minimal_slate() -> Self {
+        Self {
+            name: "Minimal Slate".to_string(),
+            dark_mode: true,
+            bg_primary: [20, 23, 28, 255],
+            bg_secondary: [28, 32, 39, 255],
+            bg_surface: [38, 43, 52, 255],
+            accent: [99, 140, 245, 255],
+            accent_hover: [125, 160, 250, 255],
+            text_primary: [235, 238, 245, 255],
+            text_muted: [140, 150, 168, 255],
+            border_radius: 6.0,
+            font_scale: 1.0,
+            sidebar_width: 220.0,
+            compact_mode: true,
+            show_fps_hud: false,
+        }
+    }
+
+    /// Crisp light theme for bright environments.
+    pub fn clean_light() -> Self {
+        Self {
+            name: "Clean Light".to_string(),
+            dark_mode: false,
+            bg_primary: [246, 248, 251, 255],
+            bg_secondary: [235, 239, 245, 255],
+            bg_surface: [255, 255, 255, 255],
+            accent: [37, 99, 235, 255],
+            accent_hover: [59, 120, 246, 255],
+            text_primary: [17, 24, 39, 255],
+            text_muted: [100, 116, 139, 255],
+            border_radius: 8.0,
+            font_scale: 1.0,
+            sidebar_width: 230.0,
+            compact_mode: false,
+            show_fps_hud: false,
+        }
+    }
+
+    /// Returns all 4 built-in theme presets.
+    pub fn presets() -> Vec<Self> {
+        vec![
+            Self::obsidian_neon(),
+            Self::cyber_crimson(),
+            Self::minimal_slate(),
+            Self::clean_light(),
+        ]
+    }
+
+    /// Looks up a built-in preset by case-insensitive name.
+    pub fn by_name(name: &str) -> Option<Self> {
+        Self::presets()
+            .into_iter()
+            .find(|t| t.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Exports this theme as a pretty-printed TOML string.
+    pub fn to_toml(&self) -> Result<String> {
+        toml::to_string_pretty(self).context("failed to serialize ThemeConfig to TOML")
+    }
+
+    /// Imports a theme from a TOML string.
+    pub fn from_toml(raw: &str) -> Result<Self> {
+        toml::from_str(raw).context("failed to parse ThemeConfig from TOML")
+    }
+
+    /// Exports this theme as a pretty-printed JSON string.
+    pub fn to_json(&self) -> Result<String> {
+        serde_json::to_string_pretty(self).context("failed to serialize ThemeConfig to JSON")
+    }
+
+    /// Imports a theme from a JSON string.
+    pub fn from_json(raw: &str) -> Result<Self> {
+        serde_json::from_str(raw).context("failed to parse ThemeConfig from JSON")
+    }
+}
+
+impl Default for ThemeConfig {
+    fn default() -> Self {
+        Self::obsidian_neon()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn built_in_presets_exist_and_lookup() {
+        let presets = ThemeConfig::presets();
+        assert_eq!(presets.len(), 4);
+        assert!(ThemeConfig::by_name("obsidian neon").unwrap().dark_mode);
+        assert!(ThemeConfig::by_name("Cyber Crimson").unwrap().dark_mode);
+        assert!(ThemeConfig::by_name("Minimal Slate").unwrap().dark_mode);
+        assert!(!ThemeConfig::by_name("Clean Light").unwrap().dark_mode);
+        assert!(ThemeConfig::by_name("NonExistent").is_none());
+    }
+
+    #[test]
+    fn theme_toml_and_json_roundtrip() {
+        for preset in ThemeConfig::presets() {
+            let toml_str = preset.to_toml().unwrap();
+            let from_toml = ThemeConfig::from_toml(&toml_str).unwrap();
+            assert_eq!(preset, from_toml);
+
+            let json_str = preset.to_json().unwrap();
+            let from_json = ThemeConfig::from_json(&json_str).unwrap();
+            assert_eq!(preset, from_json);
+        }
+    }
+}

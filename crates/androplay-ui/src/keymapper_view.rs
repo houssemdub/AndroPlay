@@ -1,0 +1,808 @@
+//! Interactive visual keymapper canvas and macro editor for [`GameInputProfile`].
+
+use androplay_core::ThemeConfig;
+use androplay_input::{
+    archero2_default_profile, GameInputProfile, KeyBindNode, MacroSequence, MacroStep, NormPos,
+};
+use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use uuid::Uuid;
+
+use crate::theme_apply::rgba_to_color32;
+
+const HANDLE_HIT_RADIUS_PX: f32 = 22.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HandleKind {
+    Primary,
+    SwipeEnd,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DragTarget {
+    node_index: usize,
+    handle: HandleKind,
+}
+
+/// Stateful UI controller for the visual keymapper canvas and macro editor.
+pub struct KeymapperView {
+    /// Active game input profile being edited.
+    pub profile: GameInputProfile,
+    /// Currently selected keybind node index.
+    pub selected_node: Option<usize>,
+    /// Currently selected macro sequence index.
+    pub selected_macro: Option<usize>,
+    drag_target: Option<DragTarget>,
+}
+
+impl Default for KeymapperView {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl KeymapperView {
+    /// Creates a new [`KeymapperView`] initialized with [`archero2_default_profile`].
+    pub fn new() -> Self {
+        let profile = archero2_default_profile();
+        let selected_node = (!profile.nodes.is_empty()).then_some(0);
+        let selected_macro = (!profile.macros.is_empty()).then_some(0);
+        Self {
+            profile,
+            selected_node,
+            selected_macro,
+            drag_target: None,
+        }
+    }
+
+    /// Renders the keymapper toolbar, interactive phone viewport canvas, and node/macro inspector.
+    /// Returns an optional status message for the activity log.
+    pub fn ui(&mut self, ui: &mut Ui, theme: &ThemeConfig) -> Option<String> {
+        let mut status_log: Option<String> = None;
+
+        if let Some(msg) = self.render_toolbar(ui) {
+            status_log = Some(msg);
+        }
+        ui.separator();
+
+        ui.columns(2, |columns| {
+            let canvas_ui = &mut columns[0];
+            self.render_canvas(canvas_ui, theme);
+
+            let inspector_ui = &mut columns[1];
+            egui::ScrollArea::vertical()
+                .id_salt("keymapper_inspector_scroll")
+                .show(inspector_ui, |ui| {
+                    self.render_profile_metadata(ui);
+                    ui.add_space(8.0);
+                    self.render_node_inspector(ui);
+                    ui.add_space(8.0);
+                    self.render_macro_editor(ui);
+                });
+        });
+
+        status_log
+    }
+
+    fn render_toolbar(&mut self, ui: &mut Ui) -> Option<String> {
+        let mut status_log = None;
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("+ Tap").clicked() {
+                self.profile.nodes.push(KeyBindNode::Tap {
+                    key: "Space".to_string(),
+                    pos: NormPos::new(0.5, 0.5),
+                    label: "Tap".to_string(),
+                });
+                self.selected_node = Some(self.profile.nodes.len() - 1);
+            }
+            if ui.button("+ Swipe").clicked() {
+                self.profile.nodes.push(KeyBindNode::Swipe {
+                    key: "Shift".to_string(),
+                    start: NormPos::new(0.5, 0.65),
+                    end: NormPos::new(0.5, 0.45),
+                    duration_ms: 90,
+                    label: "Swipe".to_string(),
+                });
+                self.selected_node = Some(self.profile.nodes.len() - 1);
+            }
+            if ui.button("+ SkillShot").clicked() {
+                self.profile.nodes.push(KeyBindNode::SkillShot {
+                    key: "Q".to_string(),
+                    origin: NormPos::new(0.78, 0.72),
+                    max_radius: 0.14,
+                    label: "Skill".to_string(),
+                });
+                self.selected_node = Some(self.profile.nodes.len() - 1);
+            }
+            if ui.button("+ AimPan").clicked() {
+                self.profile.nodes.push(KeyBindNode::AimPan {
+                    toggle_key: "F1".to_string(),
+                    sensitivity: 1.0,
+                    anchor: NormPos::new(0.5, 0.45),
+                });
+                self.selected_node = Some(self.profile.nodes.len() - 1);
+            }
+
+            let can_delete = self
+                .selected_node
+                .is_some_and(|idx| idx < self.profile.nodes.len());
+            if ui
+                .add_enabled(can_delete, egui::Button::new("Delete Node"))
+                .clicked()
+            {
+                if let Some(idx) = self.selected_node {
+                    self.profile.nodes.remove(idx);
+                    self.selected_node = if self.profile.nodes.is_empty() {
+                        None
+                    } else {
+                        Some(idx.min(self.profile.nodes.len() - 1))
+                    };
+                    self.drag_target = None;
+                }
+            }
+
+            ui.separator();
+
+            if ui.button("Load TOML").clicked() {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("TOML Profile", &["toml"])
+                    .pick_file()
+                {
+                    match GameInputProfile::load_toml(&path) {
+                        Ok(loaded) => {
+                            self.profile = loaded;
+                            self.selected_node = (!self.profile.nodes.is_empty()).then_some(0);
+                            self.selected_macro = (!self.profile.macros.is_empty()).then_some(0);
+                            self.drag_target = None;
+                            status_log = Some(format!("Loaded keymap profile: {}", path.display()));
+                        }
+                        Err(err) => {
+                            status_log = Some(format!("Failed to load keymap profile: {err}"));
+                        }
+                    }
+                }
+            }
+
+            if ui.button("Save TOML").clicked() {
+                let default_name = format!(
+                    "{}.toml",
+                    self.profile.name.to_lowercase().replace(' ', "_")
+                );
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("TOML Profile", &["toml"])
+                    .set_file_name(&default_name)
+                    .save_file()
+                {
+                    match self.profile.save_toml(&path) {
+                        Ok(()) => {
+                            status_log = Some(format!("Saved keymap profile: {}", path.display()));
+                        }
+                        Err(err) => {
+                            status_log = Some(format!("Failed to save keymap profile: {err}"));
+                        }
+                    }
+                }
+            }
+
+            if ui.button("Archero 2 Default").clicked() {
+                self.profile = archero2_default_profile();
+                self.selected_node = (!self.profile.nodes.is_empty()).then_some(0);
+                self.selected_macro = (!self.profile.macros.is_empty()).then_some(0);
+                self.drag_target = None;
+                status_log = Some("Reset keymap to Archero 2 default profile".to_string());
+            }
+        });
+        status_log
+    }
+
+    fn render_canvas(&mut self, ui: &mut Ui, theme: &ThemeConfig) {
+        let available = ui.available_rect_before_wrap();
+        let viewport = compute_viewport_rect(available, self.profile.orientation_portrait);
+        let response = ui.allocate_rect(viewport, Sense::click_and_drag());
+
+        self.handle_canvas_pointer(&response, viewport);
+
+        let painter = ui.painter_at(viewport);
+        let bg_primary = rgba_to_color32(theme.bg_primary);
+        let bg_surface = rgba_to_color32(theme.bg_surface);
+        let accent = rgba_to_color32(theme.accent);
+        let text_primary = rgba_to_color32(theme.text_primary);
+        let text_muted = rgba_to_color32(theme.text_muted);
+
+        // Phone bezel & screen surface
+        painter.rect_filled(viewport, 14.0, bg_primary);
+        painter.rect_stroke(viewport, 14.0, Stroke::new(2.0_f32, accent));
+
+        // Subtle 3x3 rule-of-thirds grid
+        let grid_color = Color32::from_rgba_unmultiplied(
+            text_muted.r(),
+            text_muted.g(),
+            text_muted.b(),
+            35,
+        );
+        for step in [1.0 / 3.0, 2.0 / 3.0] {
+            let x = viewport.left() + viewport.width() * step;
+            painter.line_segment(
+                [Pos2::new(x, viewport.top()), Pos2::new(x, viewport.bottom())],
+                Stroke::new(1.0_f32, grid_color),
+            );
+            let y = viewport.top() + viewport.height() * step;
+            painter.line_segment(
+                [Pos2::new(viewport.left(), y), Pos2::new(viewport.right(), y)],
+                Stroke::new(1.0_f32, grid_color),
+            );
+        }
+
+        let min_dim = viewport.width().min(viewport.height());
+        for (idx, node) in self.profile.nodes.iter().enumerate() {
+            let is_selected = self.selected_node == Some(idx);
+            let node_color = if is_selected {
+                accent
+            } else {
+                Color32::from_rgb(94, 179, 255)
+            };
+            let fill_color = Color32::from_rgba_unmultiplied(
+                bg_surface.r(),
+                bg_surface.g(),
+                bg_surface.b(),
+                220,
+            );
+
+            match node {
+                KeyBindNode::WasdJoystick {
+                    up,
+                    down,
+                    left,
+                    right,
+                    center,
+                    radius,
+                } => {
+                    let c = norm_to_screen(*center, viewport);
+                    let r_px = (radius * min_dim).max(24.0);
+                    painter.circle_filled(c, r_px, Color32::from_rgba_unmultiplied(node_color.r(), node_color.g(), node_color.b(), 28));
+                    painter.circle_stroke(c, r_px, Stroke::new(2.0_f32, node_color));
+                    painter.circle_filled(c, 8.0, node_color);
+
+                    let offset = r_px * 0.72;
+                    let font = FontId::proportional(12.0);
+                    painter.text(Pos2::new(c.x, c.y - offset), Align2::CENTER_CENTER, up, font.clone(), text_primary);
+                    painter.text(Pos2::new(c.x, c.y + offset), Align2::CENTER_CENTER, down, font.clone(), text_primary);
+                    painter.text(Pos2::new(c.x - offset, c.y), Align2::CENTER_CENTER, left, font.clone(), text_primary);
+                    painter.text(Pos2::new(c.x + offset, c.y), Align2::CENTER_CENTER, right, font, text_primary);
+                }
+                KeyBindNode::Tap { key, pos, label } => {
+                    let p = norm_to_screen(*pos, viewport);
+                    painter.circle_filled(p, 18.0, fill_color);
+                    painter.circle_stroke(p, 18.0, Stroke::new(2.0_f32, node_color));
+                    painter.text(p, Align2::CENTER_CENTER, key, FontId::proportional(12.0), text_primary);
+                    if !label.is_empty() {
+                        painter.text(
+                            Pos2::new(p.x, p.y + 26.0),
+                            Align2::CENTER_TOP,
+                            label,
+                            FontId::proportional(11.0),
+                            text_muted,
+                        );
+                    }
+                }
+                KeyBindNode::Swipe {
+                    key,
+                    start,
+                    end,
+                    label,
+                    ..
+                } => {
+                    let s = norm_to_screen(*start, viewport);
+                    let e = norm_to_screen(*end, viewport);
+                    painter.line_segment([s, e], Stroke::new(2.5_f32, node_color));
+                    draw_arrowhead(&painter, s, e, node_color);
+
+                    painter.circle_filled(s, 14.0, fill_color);
+                    painter.circle_stroke(s, 14.0, Stroke::new(2.0_f32, node_color));
+                    painter.text(s, Align2::CENTER_CENTER, key, FontId::proportional(11.0), text_primary);
+
+                    painter.circle_filled(e, 9.0, node_color);
+                    if !label.is_empty() {
+                        painter.text(
+                            Pos2::new(e.x, e.y - 16.0),
+                            Align2::CENTER_BOTTOM,
+                            label,
+                            FontId::proportional(11.0),
+                            text_muted,
+                        );
+                    }
+                }
+                KeyBindNode::SkillShot {
+                    key,
+                    origin,
+                    max_radius,
+                    label,
+                } => {
+                    let o = norm_to_screen(*origin, viewport);
+                    let r_px = (max_radius * min_dim).max(20.0);
+                    painter.circle_stroke(o, r_px, Stroke::new(1.5_f32, node_color));
+                    painter.circle_filled(o, 15.0, fill_color);
+                    painter.circle_stroke(o, 15.0, Stroke::new(2.0_f32, node_color));
+                    painter.text(o, Align2::CENTER_CENTER, key, FontId::proportional(11.0), text_primary);
+                    if !label.is_empty() {
+                        painter.text(
+                            Pos2::new(o.x, o.y + 22.0),
+                            Align2::CENTER_TOP,
+                            label,
+                            FontId::proportional(11.0),
+                            text_muted,
+                        );
+                    }
+                }
+                KeyBindNode::AimPan {
+                    toggle_key, anchor, ..
+                } => {
+                    let a = norm_to_screen(*anchor, viewport);
+                    painter.circle_filled(a, 14.0, fill_color);
+                    painter.circle_stroke(a, 14.0, Stroke::new(2.0_f32, node_color));
+                    painter.line_segment([Pos2::new(a.x - 9.0, a.y), Pos2::new(a.x + 9.0, a.y)], Stroke::new(1.5_f32, node_color));
+                    painter.line_segment([Pos2::new(a.x, a.y - 9.0), Pos2::new(a.x, a.y + 9.0)], Stroke::new(1.5_f32, node_color));
+                    painter.text(
+                        Pos2::new(a.x, a.y + 20.0),
+                        Align2::CENTER_TOP,
+                        format!("Aim ({toggle_key})"),
+                        FontId::proportional(11.0),
+                        text_muted,
+                    );
+                }
+            }
+        }
+    }
+
+    fn handle_canvas_pointer(&mut self, response: &egui::Response, viewport: Rect) {
+        if response.drag_started() || response.clicked() {
+            if let Some(pointer) = response.interact_pointer_pos() {
+                if let Some(hit) = find_nearest_handle(&self.profile.nodes, pointer, viewport) {
+                    self.selected_node = Some(hit.node_index);
+                    if response.drag_started() {
+                        self.drag_target = Some(hit);
+                    }
+                }
+            }
+        }
+
+        if response.dragged() {
+            if let (Some(target), Some(pointer)) = (self.drag_target, response.interact_pointer_pos()) {
+                let norm = screen_to_norm(pointer, viewport);
+                if let Some(node) = self.profile.nodes.get_mut(target.node_index) {
+                    match (node, target.handle) {
+                        (KeyBindNode::WasdJoystick { center, .. }, HandleKind::Primary) => {
+                            *center = norm;
+                        }
+                        (KeyBindNode::Tap { pos, .. }, HandleKind::Primary) => {
+                            *pos = norm;
+                        }
+                        (KeyBindNode::Swipe { start, .. }, HandleKind::Primary) => {
+                            *start = norm;
+                        }
+                        (KeyBindNode::Swipe { end, .. }, HandleKind::SwipeEnd) => {
+                            *end = norm;
+                        }
+                        (KeyBindNode::SkillShot { origin, .. }, HandleKind::Primary) => {
+                            *origin = norm;
+                        }
+                        (KeyBindNode::AimPan { anchor, .. }, HandleKind::Primary) => {
+                            *anchor = norm;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        if response.drag_stopped() {
+            self.drag_target = None;
+        }
+    }
+
+    fn render_profile_metadata(&mut self, ui: &mut Ui) {
+        egui::CollapsingHeader::new("Profile Metadata")
+            .default_open(true)
+            .show(ui, |ui| {
+                egui::Grid::new("keymapper_profile_grid")
+                    .num_columns(2)
+                    .spacing([8.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.label("Name:");
+                        ui.text_edit_singleline(&mut self.profile.name);
+                        ui.end_row();
+
+                        ui.label("Package:");
+                        ui.text_edit_singleline(&mut self.profile.package_name);
+                        ui.end_row();
+
+                        ui.label("Orientation:");
+                        ui.horizontal(|ui| {
+                            ui.selectable_value(
+                                &mut self.profile.orientation_portrait,
+                                true,
+                                "Portrait (9:16)",
+                            );
+                            ui.selectable_value(
+                                &mut self.profile.orientation_portrait,
+                                false,
+                                "Landscape (16:9)",
+                            );
+                        });
+                        ui.end_row();
+                    });
+            });
+    }
+
+    fn render_node_inspector(&mut self, ui: &mut Ui) {
+        egui::CollapsingHeader::new("Selected Keybind Node")
+            .default_open(true)
+            .show(ui, |ui| {
+                let Some(idx) = self.selected_node else {
+                    ui.label("Click a node on the canvas to inspect or drag it.");
+                    return;
+                };
+                let Some(node) = self.profile.nodes.get_mut(idx) else {
+                    ui.label("No node selected.");
+                    return;
+                };
+
+                egui::Grid::new("node_inspector_grid")
+                    .num_columns(2)
+                    .spacing([8.0, 6.0])
+                    .show(ui, |ui| match node {
+                        KeyBindNode::WasdJoystick {
+                            up,
+                            down,
+                            left,
+                            right,
+                            center,
+                            radius,
+                        } => {
+                            ui.label("Type:");
+                            ui.strong("WASD Joystick");
+                            ui.end_row();
+                            ui.label("Keys (U/D/L/R):");
+                            ui.horizontal(|ui| {
+                                ui.add(egui::TextEdit::singleline(up).desired_width(32.0));
+                                ui.add(egui::TextEdit::singleline(down).desired_width(32.0));
+                                ui.add(egui::TextEdit::singleline(left).desired_width(32.0));
+                                ui.add(egui::TextEdit::singleline(right).desired_width(32.0));
+                            });
+                            ui.end_row();
+                            edit_norm_pos_row(ui, "Center:", center);
+                            ui.label("Radius:");
+                            ui.add(egui::Slider::new(radius, 0.04..=0.35));
+                            ui.end_row();
+                        }
+                        KeyBindNode::Tap { key, pos, label } => {
+                            ui.label("Type:");
+                            ui.strong("Tap");
+                            ui.end_row();
+                            ui.label("Key:");
+                            ui.text_edit_singleline(key);
+                            ui.end_row();
+                            ui.label("Label:");
+                            ui.text_edit_singleline(label);
+                            ui.end_row();
+                            edit_norm_pos_row(ui, "Position:", pos);
+                        }
+                        KeyBindNode::Swipe {
+                            key,
+                            start,
+                            end,
+                            duration_ms,
+                            label,
+                        } => {
+                            ui.label("Type:");
+                            ui.strong("Swipe");
+                            ui.end_row();
+                            ui.label("Key:");
+                            ui.text_edit_singleline(key);
+                            ui.end_row();
+                            ui.label("Label:");
+                            ui.text_edit_singleline(label);
+                            ui.end_row();
+                            edit_norm_pos_row(ui, "Start:", start);
+                            edit_norm_pos_row(ui, "End:", end);
+                            ui.label("Duration (ms):");
+                            ui.add(egui::DragValue::new(duration_ms).range(10..=2000));
+                            ui.end_row();
+                        }
+                        KeyBindNode::SkillShot {
+                            key,
+                            origin,
+                            max_radius,
+                            label,
+                        } => {
+                            ui.label("Type:");
+                            ui.strong("SkillShot");
+                            ui.end_row();
+                            ui.label("Key:");
+                            ui.text_edit_singleline(key);
+                            ui.end_row();
+                            ui.label("Label:");
+                            ui.text_edit_singleline(label);
+                            ui.end_row();
+                            edit_norm_pos_row(ui, "Origin:", origin);
+                            ui.label("Max Radius:");
+                            ui.add(egui::Slider::new(max_radius, 0.04..=0.40));
+                            ui.end_row();
+                        }
+                        KeyBindNode::AimPan {
+                            toggle_key,
+                            sensitivity,
+                            anchor,
+                        } => {
+                            ui.label("Type:");
+                            ui.strong("AimPan");
+                            ui.end_row();
+                            ui.label("Toggle Key:");
+                            ui.text_edit_singleline(toggle_key);
+                            ui.end_row();
+                            ui.label("Sensitivity:");
+                            ui.add(egui::Slider::new(sensitivity, 0.1..=5.0));
+                            ui.end_row();
+                            edit_norm_pos_row(ui, "Anchor:", anchor);
+                        }
+                    });
+            });
+    }
+
+    fn render_macro_editor(&mut self, ui: &mut Ui) {
+        egui::CollapsingHeader::new("Macro Sequences")
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("+ New Macro").clicked() {
+                        self.profile.macros.push(MacroSequence {
+                            id: Uuid::new_v4(),
+                            name: format!("Macro {}", self.profile.macros.len() + 1),
+                            trigger_key: "F2".to_string(),
+                            repeat_count: 1,
+                            steps: vec![
+                                MacroStep::Tap {
+                                    pos: NormPos::new(0.5, 0.5),
+                                },
+                                MacroStep::Wait { ms: 100 },
+                            ],
+                        });
+                        self.selected_macro = Some(self.profile.macros.len() - 1);
+                    }
+                    let can_del = self
+                        .selected_macro
+                        .is_some_and(|i| i < self.profile.macros.len());
+                    if ui
+                        .add_enabled(can_del, egui::Button::new("Delete Macro"))
+                        .clicked()
+                    {
+                        if let Some(i) = self.selected_macro {
+                            self.profile.macros.remove(i);
+                            self.selected_macro = if self.profile.macros.is_empty() {
+                                None
+                            } else {
+                                Some(i.min(self.profile.macros.len() - 1))
+                            };
+                        }
+                    }
+                });
+
+                ui.horizontal_wrapped(|ui| {
+                    for (i, m) in self.profile.macros.iter().enumerate() {
+                        let selected = self.selected_macro == Some(i);
+                        if ui
+                            .selectable_label(selected, format!("{} [{}]", m.name, m.trigger_key))
+                            .clicked()
+                        {
+                            self.selected_macro = Some(i);
+                        }
+                    }
+                });
+
+                let Some(m_idx) = self.selected_macro else {
+                    ui.label("No macro selected.");
+                    return;
+                };
+                let Some(macro_seq) = self.profile.macros.get_mut(m_idx) else {
+                    return;
+                };
+
+                egui::Grid::new("macro_meta_grid")
+                    .num_columns(2)
+                    .spacing([8.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.label("Name:");
+                        ui.text_edit_singleline(&mut macro_seq.name);
+                        ui.end_row();
+                        ui.label("Trigger Key:");
+                        ui.text_edit_singleline(&mut macro_seq.trigger_key);
+                        ui.end_row();
+                        ui.label("Repeat Count:");
+                        ui.add(egui::DragValue::new(&mut macro_seq.repeat_count).range(1..=100));
+                        ui.end_row();
+                    });
+
+                ui.horizontal(|ui| {
+                    if ui.small_button("+ Tap").clicked() {
+                        macro_seq.steps.push(MacroStep::Tap {
+                            pos: NormPos::new(0.5, 0.5),
+                        });
+                    }
+                    if ui.small_button("+ Wait").clicked() {
+                        macro_seq.steps.push(MacroStep::Wait { ms: 100 });
+                    }
+                    if ui.small_button("+ Key").clicked() {
+                        macro_seq.steps.push(MacroStep::KeyPress {
+                            key: "Space".to_string(),
+                        });
+                    }
+                });
+
+                let mut remove_step: Option<usize> = None;
+                for (s_idx, step) in macro_seq.steps.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(format!("{}.", s_idx + 1));
+                        match step {
+                            MacroStep::Tap { pos } => {
+                                ui.label("Tap");
+                                ui.add(egui::DragValue::new(&mut pos.x).speed(0.01).range(0.0..=1.0));
+                                ui.add(egui::DragValue::new(&mut pos.y).speed(0.01).range(0.0..=1.0));
+                            }
+                            MacroStep::Swipe {
+                                start,
+                                end,
+                                duration_ms,
+                            } => {
+                                ui.label("Swipe");
+                                ui.add(egui::DragValue::new(&mut start.x).speed(0.01).range(0.0..=1.0));
+                                ui.add(egui::DragValue::new(&mut start.y).speed(0.01).range(0.0..=1.0));
+                                ui.label("->");
+                                ui.add(egui::DragValue::new(&mut end.x).speed(0.01).range(0.0..=1.0));
+                                ui.add(egui::DragValue::new(&mut end.y).speed(0.01).range(0.0..=1.0));
+                                ui.add(egui::DragValue::new(duration_ms).suffix("ms"));
+                            }
+                            MacroStep::KeyPress { key } => {
+                                ui.label("Key");
+                                ui.add(egui::TextEdit::singleline(key).desired_width(80.0));
+                            }
+                            MacroStep::Wait { ms } => {
+                                ui.label("Wait");
+                                ui.add(egui::DragValue::new(ms).range(1..=10000).suffix("ms"));
+                            }
+                        }
+                        if ui.small_button("x").clicked() {
+                            remove_step = Some(s_idx);
+                        }
+                    });
+                }
+                if let Some(idx) = remove_step {
+                    macro_seq.steps.remove(idx);
+                }
+            });
+    }
+}
+
+fn edit_norm_pos_row(ui: &mut Ui, label: &str, pos: &mut NormPos) {
+    ui.label(label);
+    ui.horizontal(|ui| {
+        ui.label("X");
+        ui.add(egui::DragValue::new(&mut pos.x).speed(0.005).range(0.0..=1.0));
+        ui.label("Y");
+        ui.add(egui::DragValue::new(&mut pos.y).speed(0.005).range(0.0..=1.0));
+    });
+    ui.end_row();
+}
+
+/// Computes a centered 9:16 (portrait) or 16:9 (landscape) viewport rectangle inside `available`.
+pub fn compute_viewport_rect(available: Rect, portrait: bool) -> Rect {
+    let aspect = if portrait { 9.0 / 16.0 } else { 16.0 / 9.0 };
+    let pad = 12.0;
+    let max_w = (available.width() - pad * 2.0).max(120.0);
+    let max_h = (available.height() - pad * 2.0).max(180.0);
+
+    let (w, h) = if max_w / max_h > aspect {
+        (max_h * aspect, max_h)
+    } else {
+        (max_w, max_w / aspect)
+    };
+
+    Rect::from_center_size(available.center(), Vec2::new(w, h))
+}
+
+/// Converts a normalized [`NormPos`] (`0.0..=1.0`) into screen coordinates inside `viewport`.
+pub fn norm_to_screen(pos: NormPos, viewport: Rect) -> Pos2 {
+    Pos2::new(
+        viewport.left() + pos.x.clamp(0.0, 1.0) * viewport.width(),
+        viewport.top() + pos.y.clamp(0.0, 1.0) * viewport.height(),
+    )
+}
+
+/// Converts a screen coordinate inside `viewport` into a clamped [`NormPos`].
+pub fn screen_to_norm(pos: Pos2, viewport: Rect) -> NormPos {
+    let nx = if viewport.width() > 0.0 {
+        (pos.x - viewport.left()) / viewport.width()
+    } else {
+        0.5
+    };
+    let ny = if viewport.height() > 0.0 {
+        (pos.y - viewport.top()) / viewport.height()
+    } else {
+        0.5
+    };
+    NormPos::new(nx, ny)
+}
+
+fn find_nearest_handle(
+    nodes: &[KeyBindNode],
+    pointer: Pos2,
+    viewport: Rect,
+) -> Option<DragTarget> {
+    let mut best: Option<(f32, DragTarget)> = None;
+
+    for (idx, node) in nodes.iter().enumerate() {
+        let mut consider = |pos: NormPos, handle: HandleKind| {
+            let dist = norm_to_screen(pos, viewport).distance(pointer);
+            if dist <= HANDLE_HIT_RADIUS_PX && best.is_none_or(|(b_dist, _)| dist < b_dist) {
+                best = Some((dist, DragTarget { node_index: idx, handle }));
+            }
+        };
+
+        match node {
+            KeyBindNode::WasdJoystick { center, .. } => consider(*center, HandleKind::Primary),
+            KeyBindNode::Tap { pos, .. } => consider(*pos, HandleKind::Primary),
+            KeyBindNode::Swipe { start, end, .. } => {
+                consider(*start, HandleKind::Primary);
+                consider(*end, HandleKind::SwipeEnd);
+            }
+            KeyBindNode::SkillShot { origin, .. } => consider(*origin, HandleKind::Primary),
+            KeyBindNode::AimPan { anchor, .. } => consider(*anchor, HandleKind::Primary),
+        }
+    }
+
+    best.map(|(_, target)| target)
+}
+
+fn draw_arrowhead(painter: &egui::Painter, start: Pos2, end: Pos2, color: Color32) {
+    let dir = end - start;
+    let len = dir.length();
+    if len < 4.0 {
+        return;
+    }
+    let unit = dir / len;
+    let perp = Vec2::new(-unit.y, unit.x);
+    let tip = end;
+    let left = end - unit * 10.0 + perp * 5.0;
+    let right = end - unit * 10.0 - perp * 5.0;
+    painter.line_segment([tip, left], Stroke::new(2.0_f32, color));
+    painter.line_segment([tip, right], Stroke::new(2.0_f32, color));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn norm_and_screen_roundtrip_and_clamp() {
+        let viewport = Rect::from_min_size(Pos2::new(100.0, 50.0), Vec2::new(360.0, 640.0));
+        let norm = NormPos::new(0.25, 0.75);
+        let screen = norm_to_screen(norm, viewport);
+        assert!((screen.x - 190.0).abs() < 1e-4);
+        assert!((screen.y - 530.0).abs() < 1e-4);
+
+        let back = screen_to_norm(screen, viewport);
+        assert!((back.x - 0.25).abs() < 1e-4);
+        assert!((back.y - 0.75).abs() < 1e-4);
+
+        let clamped = screen_to_norm(Pos2::new(-50.0, 9999.0), viewport);
+        assert_eq!(clamped, NormPos::new(0.0, 1.0));
+    }
+
+    #[test]
+    fn viewport_preserves_portrait_and_landscape_aspect() {
+        let avail = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 800.0));
+        let portrait = compute_viewport_rect(avail, true);
+        assert!((portrait.width() / portrait.height() - (9.0 / 16.0)).abs() < 1e-3);
+
+        let landscape = compute_viewport_rect(avail, false);
+        assert!((landscape.width() / landscape.height() - (16.0 / 9.0)).abs() < 1e-3);
+    }
+}

@@ -1,0 +1,600 @@
+//! Live background keymapper runtime that polls host keyboard state and
+//! dispatches touch/key events to an Android device via ADB.
+
+use crate::dispatcher::{
+    AdbInputDispatcher, InputCommand, InputDispatcher, WasdStateTracker, Win32SendInputHelper,
+};
+use crate::profile::{GameInputProfile, KeyBindNode, MacroSequence, MacroStep, NormPos};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+use tracing::{debug, warn};
+
+/// Polling interval (~60 Hz) for the background keymapper loop.
+const POLL_INTERVAL: Duration = Duration::from_millis(16);
+
+/// Default swipe duration in milliseconds for WASD virtual joystick updates.
+const WASD_SWIPE_DURATION_MS: u32 = 100;
+
+/// Live background keymapper engine that polls Win32 key states at ~60 Hz and
+/// translates [`GameInputProfile`] bindings into [`AdbInputDispatcher`] commands.
+pub struct KeymapperEngine {
+    running: Arc<AtomicBool>,
+    dispatched_count: Arc<AtomicU64>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl KeymapperEngine {
+    /// Starts the background keymapper polling thread for `profile` targeting the
+    /// Android device `serial` via `adb_path`.
+    pub fn start(
+        profile: GameInputProfile,
+        adb_path: PathBuf,
+        serial: String,
+        screen_width: u32,
+        screen_height: u32,
+    ) -> anyhow::Result<Self> {
+        if screen_width == 0 || screen_height == 0 {
+            anyhow::bail!(
+                "screen dimensions must be non-zero (got {}x{})",
+                screen_width,
+                screen_height
+            );
+        }
+
+        let serial_opt = if serial.trim().is_empty() {
+            None
+        } else {
+            Some(serial)
+        };
+        let dispatcher = AdbInputDispatcher::new(serial_opt)
+            .with_adb_path(adb_path.to_string_lossy().into_owned());
+
+        let mut processor = KeymapperProcessor::from_profile(&profile, screen_width, screen_height);
+        let running = Arc::new(AtomicBool::new(true));
+        let dispatched_count = Arc::new(AtomicU64::new(0));
+
+        let running_clone = Arc::clone(&running);
+        let count_clone = Arc::clone(&dispatched_count);
+
+        let thread = thread::Builder::new()
+            .name("androplay-keymapper".to_string())
+            .spawn(move || {
+                debug!(profile = %profile.name, "keymapper engine started");
+                while running_clone.load(Ordering::Acquire) {
+                    let count = processor.poll_once(&is_vk_down, &dispatcher, |dur| {
+                        sleep_interruptible(dur, &running_clone);
+                    });
+                    if count > 0 {
+                        count_clone.fetch_add(count, Ordering::Relaxed);
+                    }
+                    thread::sleep(POLL_INTERVAL);
+                }
+                debug!("keymapper engine stopped");
+            })?;
+
+        Ok(Self {
+            running,
+            dispatched_count,
+            thread: Some(thread),
+        })
+    }
+
+    /// Signals the background polling thread to stop and waits for it to exit.
+    pub fn stop(&mut self) {
+        self.running.store(false, Ordering::Release);
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
+    }
+
+    /// Returns `true` while the background polling thread is active.
+    pub fn is_running(&self) -> bool {
+        self.running.load(Ordering::Acquire)
+    }
+
+    /// Returns the total number of [`InputCommand`]s dispatched since start.
+    pub fn events_dispatched(&self) -> u64 {
+        self.dispatched_count.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for KeymapperEngine {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Sleeps for `duration` in small increments so `running` can interrupt long waits.
+fn sleep_interruptible(duration: Duration, running: &AtomicBool) {
+    let chunk = Duration::from_millis(10);
+    let mut remaining = duration;
+    while !remaining.is_zero() && running.load(Ordering::Acquire) {
+        let step = remaining.min(chunk);
+        thread::sleep(step);
+        remaining = remaining.saturating_sub(step);
+    }
+}
+
+/// Queries whether the Win32 virtual-key `vk` is currently held down.
+#[cfg(windows)]
+fn is_vk_down(vk: u16) -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    // SAFETY: `GetAsyncKeyState` is thread-safe and takes any `i32` virtual-key code.
+    let state = unsafe { GetAsyncKeyState(vk as i32) };
+    (state as u16 & 0x8000) != 0
+}
+
+/// Non-Windows stub for key polling; always returns `false`.
+#[cfg(not(windows))]
+fn is_vk_down(_vk: u16) -> bool {
+    false
+}
+
+/// Compiled tap or swipe trigger bound to a Win32 virtual-key code.
+#[derive(Debug, Clone)]
+struct EdgeTrigger {
+    vk: u16,
+    command: InputCommand,
+}
+
+/// Compiled macro trigger bound to a Win32 virtual-key code.
+#[derive(Debug, Clone)]
+struct MacroTrigger {
+    vk: u16,
+    repeat_count: u32,
+    steps: Vec<MacroStep>,
+}
+
+/// Compiled WASD joystick binding with its four virtual-key codes and state tracker.
+#[derive(Debug, Clone)]
+struct WasdBinding {
+    up_vk: u16,
+    down_vk: u16,
+    left_vk: u16,
+    right_vk: u16,
+    tracker: WasdStateTracker,
+    last_target: Option<(u32, u32)>,
+}
+
+/// Stateful key-edge and WASD joystick processor decoupled from Win32 and threads
+/// for deterministic unit testing.
+struct KeymapperProcessor {
+    screen_width: u32,
+    screen_height: u32,
+    edge_triggers: Vec<EdgeTrigger>,
+    macro_triggers: Vec<MacroTrigger>,
+    wasd_bindings: Vec<WasdBinding>,
+    prev_keys: HashMap<u16, bool>,
+}
+
+impl KeymapperProcessor {
+    /// Builds a [`KeymapperProcessor`] from a [`GameInputProfile`] and target viewport size.
+    fn from_profile(profile: &GameInputProfile, screen_width: u32, screen_height: u32) -> Self {
+        let mut edge_triggers = Vec::new();
+        let mut macro_triggers = Vec::new();
+        let mut wasd_bindings = Vec::new();
+        let mut prev_keys = HashMap::new();
+
+        for node in &profile.nodes {
+            match node {
+                KeyBindNode::Tap { key, pos, .. } => {
+                    if let Some(vk) = Win32SendInputHelper::key_name_to_vk(key) {
+                        let (x, y) = pos.to_pixels(screen_width, screen_height);
+                        edge_triggers.push(EdgeTrigger {
+                            vk,
+                            command: InputCommand::TapPx(x, y),
+                        });
+                        prev_keys.insert(vk, false);
+                    } else {
+                        warn!(key = %key, "ignoring Tap binding with unknown key name");
+                    }
+                }
+                KeyBindNode::Swipe {
+                    key,
+                    start,
+                    end,
+                    duration_ms,
+                    ..
+                } => {
+                    if let Some(vk) = Win32SendInputHelper::key_name_to_vk(key) {
+                        let (x1, y1) = start.to_pixels(screen_width, screen_height);
+                        let (x2, y2) = end.to_pixels(screen_width, screen_height);
+                        edge_triggers.push(EdgeTrigger {
+                            vk,
+                            command: InputCommand::SwipePx(x1, y1, x2, y2, *duration_ms),
+                        });
+                        prev_keys.insert(vk, false);
+                    } else {
+                        warn!(key = %key, "ignoring Swipe binding with unknown key name");
+                    }
+                }
+                KeyBindNode::WasdJoystick {
+                    up,
+                    down,
+                    left,
+                    right,
+                    ..
+                } => {
+                    if let (Some(up_vk), Some(down_vk), Some(left_vk), Some(right_vk), Some(tracker)) = (
+                        Win32SendInputHelper::key_name_to_vk(up),
+                        Win32SendInputHelper::key_name_to_vk(down),
+                        Win32SendInputHelper::key_name_to_vk(left),
+                        Win32SendInputHelper::key_name_to_vk(right),
+                        WasdStateTracker::from_node(node),
+                    ) {
+                        for vk in [up_vk, down_vk, left_vk, right_vk] {
+                            prev_keys.insert(vk, false);
+                        }
+                        wasd_bindings.push(WasdBinding {
+                            up_vk,
+                            down_vk,
+                            left_vk,
+                            right_vk,
+                            tracker,
+                            last_target: None,
+                        });
+                    } else {
+                        warn!("ignoring WasdJoystick binding with unknown directional key name");
+                    }
+                }
+                KeyBindNode::SkillShot { .. } | KeyBindNode::AimPan { .. } => {}
+            }
+        }
+
+        for macro_seq in &profile.macros {
+            if let Some(trigger) = compile_macro(macro_seq) {
+                prev_keys.insert(trigger.vk, false);
+                macro_triggers.push(trigger);
+            }
+        }
+
+        Self {
+            screen_width,
+            screen_height,
+            edge_triggers,
+            macro_triggers,
+            wasd_bindings,
+            prev_keys,
+        }
+    }
+
+    /// Evaluates one poll tick against `is_down`, dispatches any triggered commands,
+    /// and returns the number of commands dispatched during this tick.
+    fn poll_once(
+        &mut self,
+        is_down: &dyn Fn(u16) -> bool,
+        dispatcher: &dyn InputDispatcher,
+        sleep_fn: impl Fn(Duration),
+    ) -> u64 {
+        let mut current_keys: HashMap<u16, bool> = HashMap::with_capacity(self.prev_keys.len());
+        let mut rising_edges: HashMap<u16, bool> = HashMap::with_capacity(self.prev_keys.len());
+
+        for (&vk, &was_down) in &self.prev_keys {
+            let now_down = is_down(vk);
+            current_keys.insert(vk, now_down);
+            rising_edges.insert(vk, !was_down && now_down);
+        }
+
+        let mut dispatched = 0u64;
+
+        for trigger in &self.edge_triggers {
+            if rising_edges.get(&trigger.vk).copied().unwrap_or(false) {
+                if let Err(err) = dispatcher.dispatch(&trigger.command) {
+                    warn!(error = %err, "failed to dispatch edge trigger command");
+                } else {
+                    dispatched += 1;
+                }
+            }
+        }
+
+        for macro_trigger in &self.macro_triggers {
+            if rising_edges.get(&macro_trigger.vk).copied().unwrap_or(false) {
+                dispatched += execute_macro(
+                    macro_trigger,
+                    self.screen_width,
+                    self.screen_height,
+                    dispatcher,
+                    &sleep_fn,
+                );
+            }
+        }
+
+        for wasd in &mut self.wasd_bindings {
+            let mut changed = false;
+            let pairs = [
+                (wasd.up_vk, wasd.tracker.up_key.clone()),
+                (wasd.down_vk, wasd.tracker.down_key.clone()),
+                (wasd.left_vk, wasd.tracker.left_key.clone()),
+                (wasd.right_vk, wasd.tracker.right_key.clone()),
+            ];
+            for (vk, key_name) in pairs {
+                let was_down = self.prev_keys.get(&vk).copied().unwrap_or(false);
+                let now_down = current_keys.get(&vk).copied().unwrap_or(false);
+                if was_down != now_down {
+                    wasd.tracker.handle_key(&key_name, now_down);
+                    changed = true;
+                }
+            }
+
+            if changed {
+                let next_target = wasd
+                    .tracker
+                    .target_pixels(self.screen_width, self.screen_height);
+                if next_target != wasd.last_target {
+                    if let Some((tx, ty)) = next_target {
+                        let (cx, cy) = wasd
+                            .tracker
+                            .center
+                            .to_pixels(self.screen_width, self.screen_height);
+                        let cmd =
+                            InputCommand::SwipePx(cx, cy, tx, ty, WASD_SWIPE_DURATION_MS);
+                        if let Err(err) = dispatcher.dispatch(&cmd) {
+                            warn!(error = %err, "failed to dispatch WASD joystick swipe");
+                        } else {
+                            dispatched += 1;
+                        }
+                    }
+                    wasd.last_target = next_target;
+                }
+            }
+        }
+
+        self.prev_keys = current_keys;
+        dispatched
+    }
+}
+
+fn compile_macro(macro_seq: &MacroSequence) -> Option<MacroTrigger> {
+    let Some(vk) = Win32SendInputHelper::key_name_to_vk(&macro_seq.trigger_key) else {
+        warn!(
+            macro_name = %macro_seq.name,
+            key = %macro_seq.trigger_key,
+            "ignoring MacroSequence with unknown trigger key"
+        );
+        return None;
+    };
+
+    Some(MacroTrigger {
+        vk,
+        repeat_count: macro_seq.repeat_count,
+        steps: macro_seq.steps.clone(),
+    })
+}
+
+fn execute_macro(
+    macro_trigger: &MacroTrigger,
+    screen_width: u32,
+    screen_height: u32,
+    dispatcher: &dyn InputDispatcher,
+    sleep_fn: &impl Fn(Duration),
+) -> u64 {
+    let mut dispatched = 0u64;
+    for _ in 0..macro_trigger.repeat_count {
+        for step in &macro_trigger.steps {
+            match step {
+                MacroStep::Tap { pos } => {
+                    let (x, y) = norm_to_px(*pos, screen_width, screen_height);
+                    if dispatch_logged(dispatcher, &InputCommand::TapPx(x, y)) {
+                        dispatched += 1;
+                    }
+                }
+                MacroStep::Swipe {
+                    start,
+                    end,
+                    duration_ms,
+                } => {
+                    let (x1, y1) = norm_to_px(*start, screen_width, screen_height);
+                    let (x2, y2) = norm_to_px(*end, screen_width, screen_height);
+                    if dispatch_logged(
+                        dispatcher,
+                        &InputCommand::SwipePx(x1, y1, x2, y2, *duration_ms),
+                    ) {
+                        dispatched += 1;
+                    }
+                }
+                MacroStep::KeyPress { key } => {
+                    if dispatch_logged(dispatcher, &InputCommand::KeyEvent(key.clone(), true)) {
+                        dispatched += 1;
+                    }
+                    if dispatch_logged(dispatcher, &InputCommand::KeyEvent(key.clone(), false)) {
+                        dispatched += 1;
+                    }
+                }
+                MacroStep::Wait { ms } => {
+                    sleep_fn(Duration::from_millis(*ms as u64));
+                }
+            }
+        }
+    }
+    dispatched
+}
+
+fn norm_to_px(pos: NormPos, width: u32, height: u32) -> (u32, u32) {
+    pos.to_pixels(width, height)
+}
+
+fn dispatch_logged(dispatcher: &dyn InputDispatcher, cmd: &InputCommand) -> bool {
+    match dispatcher.dispatch(cmd) {
+        Ok(()) => true,
+        Err(err) => {
+            warn!(error = %err, "failed to dispatch macro command");
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dispatcher::InputError;
+    use crate::profile::archero2_default_profile;
+    use std::cell::RefCell;
+    use std::collections::HashSet;
+    use uuid::Uuid;
+
+    #[derive(Default)]
+    struct MockDispatcher {
+        commands: RefCell<Vec<InputCommand>>,
+    }
+
+    impl MockDispatcher {
+        fn take(&self) -> Vec<InputCommand> {
+            self.commands.borrow_mut().drain(..).collect()
+        }
+    }
+
+    impl InputDispatcher for MockDispatcher {
+        fn dispatch(&self, cmd: &InputCommand) -> Result<(), InputError> {
+            self.commands.borrow_mut().push(cmd.clone());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn keymapper_engine_start_stop_and_drop_lifecycle() {
+        let profile = archero2_default_profile();
+        let mut engine = KeymapperEngine::start(
+            profile,
+            PathBuf::from("adb"),
+            "127.0.0.1:5555".to_string(),
+            1080,
+            1920,
+        )
+        .expect("engine should start");
+
+        assert!(engine.is_running());
+        assert_eq!(engine.events_dispatched(), 0);
+
+        engine.stop();
+        assert!(!engine.is_running());
+
+        // Calling stop again is a safe no-op.
+        engine.stop();
+        assert!(!engine.is_running());
+    }
+
+    #[test]
+    fn keymapper_engine_rejects_zero_screen_dimensions() {
+        let profile = archero2_default_profile();
+        let err = KeymapperEngine::start(profile, PathBuf::from("adb"), String::new(), 0, 1920)
+            .err()
+            .expect("zero width should fail");
+        assert!(err.to_string().contains("non-zero"));
+    }
+
+    #[test]
+    fn edge_trigger_fires_once_on_key_down_and_resets_on_release() {
+        let mut profile = archero2_default_profile();
+        profile.macros.push(MacroSequence {
+            id: Uuid::new_v4(),
+            name: "Combo".to_string(),
+            trigger_key: "F1".to_string(),
+            repeat_count: 2,
+            steps: vec![
+                MacroStep::Tap {
+                    pos: NormPos::new(0.25, 0.5),
+                },
+                MacroStep::Wait { ms: 10 },
+            ],
+        });
+
+        let mut processor = KeymapperProcessor::from_profile(&profile, 1000, 2000);
+        let dispatcher = MockDispatcher::default();
+        let q_vk = Win32SendInputHelper::key_name_to_vk("Q").unwrap();
+        let space_vk = Win32SendInputHelper::key_name_to_vk("Space").unwrap();
+        let f1_vk = Win32SendInputHelper::key_name_to_vk("F1").unwrap();
+
+        // Tick 1: press Q (Tap) and Space (Swipe).
+        let pressed: HashSet<u16> = [q_vk, space_vk].into_iter().collect();
+        let count = processor.poll_once(&|vk| pressed.contains(&vk), &dispatcher, |_| {});
+        assert_eq!(count, 2);
+        let cmds = dispatcher.take();
+        assert_eq!(
+            cmds,
+            vec![
+                InputCommand::TapPx(840, 1520),
+                InputCommand::SwipePx(500, 1560, 500, 1200, 80),
+            ]
+        );
+
+        // Tick 2: keep Q and Space held — must NOT re-fire.
+        let count = processor.poll_once(&|vk| pressed.contains(&vk), &dispatcher, |_| {});
+        assert_eq!(count, 0);
+        assert!(dispatcher.take().is_empty());
+
+        // Tick 3: release Q, keep Space held.
+        let pressed: HashSet<u16> = [space_vk].into_iter().collect();
+        let count = processor.poll_once(&|vk| pressed.contains(&vk), &dispatcher, |_| {});
+        assert_eq!(count, 0);
+
+        // Tick 4: press Q again and trigger F1 macro (repeat_count = 2 -> 2 taps).
+        let pressed: HashSet<u16> = [q_vk, space_vk, f1_vk].into_iter().collect();
+        let count = processor.poll_once(&|vk| pressed.contains(&vk), &dispatcher, |_| {});
+        assert_eq!(count, 3);
+        let cmds = dispatcher.take();
+        assert_eq!(
+            cmds,
+            vec![
+                InputCommand::TapPx(840, 1520),
+                InputCommand::TapPx(250, 1000),
+                InputCommand::TapPx(250, 1000),
+            ]
+        );
+    }
+
+    #[test]
+    fn wasd_joystick_dispatches_on_direction_changes_without_spam() {
+        let profile = archero2_default_profile();
+        let mut processor = KeymapperProcessor::from_profile(&profile, 1000, 1000);
+        let dispatcher = MockDispatcher::default();
+
+        let w_vk = Win32SendInputHelper::key_name_to_vk("W").unwrap();
+        let d_vk = Win32SendInputHelper::key_name_to_vk("D").unwrap();
+
+        // Tick 1: press W -> swipe from center (500, 780) to up (500, 660).
+        let pressed: HashSet<u16> = [w_vk].into_iter().collect();
+        assert_eq!(
+            processor.poll_once(&|vk| pressed.contains(&vk), &dispatcher, |_| {}),
+            1
+        );
+        assert_eq!(
+            dispatcher.take(),
+            vec![InputCommand::SwipePx(
+                500,
+                780,
+                500,
+                660,
+                WASD_SWIPE_DURATION_MS
+            )]
+        );
+
+        // Tick 2: W still held -> no duplicate swipe.
+        assert_eq!(
+            processor.poll_once(&|vk| pressed.contains(&vk), &dispatcher, |_| {}),
+            0
+        );
+        assert!(dispatcher.take().is_empty());
+
+        // Tick 3: W + D held -> diagonal swipe.
+        let pressed: HashSet<u16> = [w_vk, d_vk].into_iter().collect();
+        assert_eq!(
+            processor.poll_once(&|vk| pressed.contains(&vk), &dispatcher, |_| {}),
+            1
+        );
+        let cmds = dispatcher.take();
+        assert_eq!(cmds.len(), 1);
+        assert!(matches!(cmds[0], InputCommand::SwipePx(500, 780, _, _, _)));
+
+        // Tick 4: all released -> returns to neutral, no swipe.
+        let pressed: HashSet<u16> = HashSet::new();
+        assert_eq!(
+            processor.poll_once(&|vk| pressed.contains(&vk), &dispatcher, |_| {}),
+            0
+        );
+        assert!(dispatcher.take().is_empty());
+    }
+}
