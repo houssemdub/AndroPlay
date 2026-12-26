@@ -85,6 +85,24 @@ impl InstanceManager {
             cmd.current_dir(dir);
         }
 
+        // Redirect child output to a per-instance log file and hide the Windows console window.
+        let log_dir = androplay_core::AppConfig::default_data_dir().join("logs");
+        if std::fs::create_dir_all(&log_dir).is_ok() {
+            let log_path = log_dir.join(format!("{}.log", instance.id));
+            if let Ok(out_file) = std::fs::File::create(&log_path) {
+                if let Ok(err_file) = out_file.try_clone() {
+                    cmd.stdout(std::process::Stdio::from(out_file));
+                    cmd.stderr(std::process::Stdio::from(err_file));
+                }
+            }
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
         let child = cmd.spawn().with_context(|| {
             format!(
                 "failed to spawn {} for instance {} ({})",

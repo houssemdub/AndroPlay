@@ -66,6 +66,7 @@ pub struct AndroPlayApp {
     activity_log: Vec<String>,
     sys_monitor: System,
     last_telemetry_poll: Instant,
+    telemetry_ticks: u64,
     cpu_history: Vec<f32>,
     ram_history: Vec<f32>,
     current_cpu_pct: f32,
@@ -153,6 +154,7 @@ impl AndroPlayApp {
             activity_log: logs,
             sys_monitor,
             last_telemetry_poll: Instant::now(),
+            telemetry_ticks: 0,
             cpu_history: vec![0.0; 12],
             ram_history: vec![ram_pct; 12],
             current_cpu_pct: 0.0,
@@ -199,6 +201,15 @@ impl AndroPlayApp {
 
             push_history(&mut self.cpu_history, self.current_cpu_pct);
             push_history(&mut self.ram_history, ram_pct);
+
+            self.telemetry_ticks = self.telemetry_ticks.wrapping_add(1);
+            if self.telemetry_ticks % 5 == 0 {
+                if let Ok(client) = AdbClient::from_discovery(&self.runtimes) {
+                    if let Ok(devs) = client.devices() {
+                        self.adb_devices = devs;
+                    }
+                }
+            }
         }
         ctx.request_repaint_after(Duration::from_secs(1));
     }
