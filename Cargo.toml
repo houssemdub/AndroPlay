@@ -4,6 +4,7 @@ members = [
     "crates/androplay-core",
     "crates/androplay-vmm",
     "crates/androplay-input",
+    "crates/androplay-store",
     "crates/androplay-ui",
     "crates/androplay-cli",
 ]
@@ -30,6 +31,9 @@ eframe = { version = "0.30", default-features = true }
 egui = "0.30"
 image = { version = "0.25", default-features = false, features = ["png"] }
 rfd = "0.15"
+sha2 = "0.10"
+ureq = { version = "2.12", features = ["json"] }
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Security_Cryptography",

@@ -3,12 +3,17 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::sync::atomic::AtomicBool;
 
 use androplay_core::{
     probe_host_hardware, AppConfig, BackendKind, FpsCap, GpuBackend, HostHardwareInfo,
     InstanceConfig, Orientation,
 };
 use androplay_input::archero2_default_profile;
+use androplay_store::{
+    download_file_with_progress, fetch_repo_entries, install_bundle_via_adb, load_cached_entries,
+    search_entries, verify_sha256, RepoConfig, RepoKind, RepoSource, StoreEntry,
+};
 use androplay_vmm::{
     build_launch_plan, discover_runtimes, generate_avd_config_ini, AdbClient, InstanceManager,
     RuntimeDiscovery,
@@ -54,6 +59,12 @@ pub enum Commands {
     InstallApk(InstallApkArgs),
     /// Export a built-in game keymap profile to TOML or JSON.
     KeymapExport(KeymapExportArgs),
+    /// Manage application repositories, search packages, and install via ADB.
+    Store {
+        /// Store subcommand to execute.
+        #[command(subcommand)]
+        action: StoreAction,
+    },
 }
 
 /// Arguments for the `probe` subcommand.
@@ -197,6 +208,65 @@ pub enum CliGame {
     Archero2,
 }
 
+/// Subcommands for `store`.
+#[derive(Debug, Subcommand)]
+pub enum StoreAction {
+    /// List configured application repositories.
+    #[command(name = "list-repos")]
+    ListRepos,
+    /// Add a new application repository and save `repos.toml`.
+    #[command(name = "add-repo")]
+    AddRepo {
+        /// Human-readable repository name.
+        name: String,
+        /// Repository index format (`fdroid`, `github`, or `json`).
+        #[arg(value_enum)]
+        kind: CliRepoKind,
+        /// Index or API endpoint URL.
+        url: String,
+    },
+    /// Search cached (or freshly fetched) repository entries.
+    Search {
+        /// Search query matching package name, title, summary, or category.
+        query: String,
+        /// Refresh repository indexes from remote URLs before searching.
+        #[arg(long)]
+        refresh: bool,
+    },
+    /// Download and install an app by URL, package name, or title via ADB.
+    Install {
+        /// Direct HTTP(S) URL, package name, or application title.
+        target: String,
+        /// Optional ADB device serial (auto-selected if exactly one online device is attached).
+        #[arg(long)]
+        serial: Option<String>,
+    },
+}
+
+/// CLI-friendly repository format selector mapped to [`RepoKind`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CliRepoKind {
+    /// F-Droid compatible repository (`index-v1.json` or `index-v2.json`).
+    #[value(name = "fdroid")]
+    Fdroid,
+    /// GitHub Releases API endpoint.
+    #[value(name = "github")]
+    Github,
+    /// Custom JSON catalog.
+    #[value(name = "json")]
+    Json,
+}
+
+impl From<CliRepoKind> for RepoKind {
+    fn from(value: CliRepoKind) -> Self {
+        match value {
+            CliRepoKind::Fdroid => Self::FDroidIndex,
+            CliRepoKind::Github => Self::GitHubReleases,
+            CliRepoKind::Json => Self::CustomJson,
+        }
+    }
+}
+
 fn parse_fps_cap(raw: &str) -> std::result::Result<FpsCap, String> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "30" => Ok(FpsCap::Fps30),
@@ -227,6 +297,7 @@ fn main() -> Result<()> {
         Commands::Start(args) => cmd_start(&config_path, &args),
         Commands::InstallApk(args) => cmd_install_apk(&args),
         Commands::KeymapExport(args) => cmd_keymap_export(&args),
+        Commands::Store { action } => cmd_store(&action),
     }
 }
 
@@ -549,6 +620,205 @@ fn cmd_keymap_export(args: &KeymapExportArgs) -> Result<()> {
     Ok(())
 }
 
+struct TempFileGuard(PathBuf);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn cmd_store(action: &StoreAction) -> Result<()> {
+    match action {
+        StoreAction::ListRepos => cmd_store_list_repos(),
+        StoreAction::AddRepo { name, kind, url } => cmd_store_add_repo(name, *kind, url),
+        StoreAction::Search { query, refresh } => cmd_store_search(query, *refresh),
+        StoreAction::Install { target, serial } => cmd_store_install(target, serial.as_deref()),
+    }
+}
+
+fn cmd_store_list_repos() -> Result<()> {
+    let config = RepoConfig::load_or_default(&RepoConfig::default_repos_path())?;
+    if config.repos.is_empty() {
+        println!("No repositories configured.");
+        return Ok(());
+    }
+
+    for repo in &config.repos {
+        let status = if repo.enabled { "enabled" } else { "disabled" };
+        println!(
+            "{} [{}] ({:?}) - {} [{}]",
+            repo.name, status, repo.kind, repo.url, repo.id
+        );
+    }
+    Ok(())
+}
+
+fn cmd_store_add_repo(name: &str, kind: CliRepoKind, url: &str) -> Result<()> {
+    let repos_path = RepoConfig::default_repos_path();
+    let mut config = RepoConfig::load_or_default(&repos_path)?;
+    config.repos.push(RepoSource {
+        id: Uuid::new_v4(),
+        name: name.to_string(),
+        kind: kind.into(),
+        url: url.to_string(),
+        enabled: true,
+    });
+    config.save(&repos_path)?;
+    println!(
+        "Added repository '{}' ({}) to {}",
+        name,
+        url,
+        repos_path.display()
+    );
+    Ok(())
+}
+
+fn cmd_store_search(query: &str, refresh: bool) -> Result<()> {
+    let entries = collect_store_entries(refresh)?;
+    let matches = search_entries(&entries, query, None);
+    if matches.is_empty() {
+        println!("No packages found matching '{query}'.");
+        return Ok(());
+    }
+
+    for entry in matches {
+        println!(
+            "{} ({}) v{} [{}] - {}",
+            entry.title, entry.package_name, entry.version, entry.repo_name, entry.summary
+        );
+    }
+    Ok(())
+}
+
+fn cmd_store_install(target: &str, serial: Option<&str>) -> Result<()> {
+    if target.starts_with("http://") || target.starts_with("https://") {
+        let filename = filename_from_url(target);
+        let (resolved_serial, output) =
+            download_and_install_bundle(target, &filename, None, serial)?;
+        println!(
+            "Installed {} on {}{}",
+            target,
+            resolved_serial,
+            if output.is_empty() {
+                String::new()
+            } else {
+                format!(": {output}")
+            }
+        );
+        return Ok(());
+    }
+
+    let entries = collect_store_entries(false)?;
+    let entry = find_store_entry(&entries, target).cloned().with_context(|| {
+        format!("no package found matching '{target}' (try `store search {target} --refresh`)")
+    })?;
+
+    let filename = filename_from_url(&entry.download_url);
+    let expected_sha = entry.sha256.as_deref().filter(|s| !s.trim().is_empty());
+    let (resolved_serial, output) =
+        download_and_install_bundle(&entry.download_url, &filename, expected_sha, serial)?;
+
+    println!(
+        "Installed {} ({}) v{} on {}{}",
+        entry.title,
+        entry.package_name,
+        entry.version,
+        resolved_serial,
+        if output.is_empty() {
+            String::new()
+        } else {
+            format!(": {output}")
+        }
+    );
+    Ok(())
+}
+
+fn collect_store_entries(refresh: bool) -> Result<Vec<StoreEntry>> {
+    let config = RepoConfig::load_or_default(&RepoConfig::default_repos_path())?;
+    let mut all_entries = Vec::new();
+
+    for repo in config.repos.iter().filter(|r| r.enabled) {
+        let loaded = if refresh {
+            fetch_repo_entries(repo)
+        } else if let Some(cached) = load_cached_entries(repo.id)? {
+            Ok(cached)
+        } else {
+            fetch_repo_entries(repo)
+        };
+
+        match loaded {
+            Ok(entries) => all_entries.extend(entries),
+            Err(err) => {
+                eprintln!("Warning: failed to load repository '{}': {err}", repo.name);
+            }
+        }
+    }
+
+    Ok(all_entries)
+}
+
+fn find_store_entry<'a>(entries: &'a [StoreEntry], target: &str) -> Option<&'a StoreEntry> {
+    let trimmed = target.trim();
+    if let Some(exact_pkg) = entries
+        .iter()
+        .find(|e| e.package_name.eq_ignore_ascii_case(trimmed))
+    {
+        return Some(exact_pkg);
+    }
+
+    if let Some(exact_title) = entries.iter().find(|e| e.title.eq_ignore_ascii_case(trimmed)) {
+        return Some(exact_title);
+    }
+
+    search_entries(entries, trimmed, None).into_iter().next()
+}
+
+fn filename_from_url(url: &str) -> String {
+    let without_fragment = url.split('#').next().unwrap_or(url);
+    let without_query = without_fragment.split('?').next().unwrap_or(without_fragment);
+    let candidate = without_query.rsplit('/').next().unwrap_or_default().trim();
+
+    let lower = candidate.to_ascii_lowercase();
+    if !candidate.is_empty()
+        && (lower.ends_with(".apk")
+            || lower.ends_with(".xapk")
+            || lower.ends_with(".apkm")
+            || lower.ends_with(".zip"))
+    {
+        candidate.to_string()
+    } else {
+        "androplay_download.apk".to_string()
+    }
+}
+
+fn download_and_install_bundle(
+    url: &str,
+    filename: &str,
+    expected_sha256: Option<&str>,
+    serial: Option<&str>,
+) -> Result<(String, String)> {
+    let dest_path = std::env::temp_dir().join(format!("androplay_{}_{}", std::process::id(), filename));
+    let _guard = TempFileGuard(dest_path.clone());
+
+    let cancel = AtomicBool::new(false);
+    download_file_with_progress(url, &dest_path, &cancel, |_| {})?;
+
+    if let Some(sha) = expected_sha256 {
+        verify_sha256(&dest_path, sha)?;
+    }
+
+    let discovery = discover_runtimes();
+    let adb = AdbClient::from_discovery(&discovery)?;
+    let resolved_serial = match serial {
+        Some(s) => s.to_string(),
+        None => resolve_default_adb_serial(&adb)?,
+    };
+
+    let output = install_bundle_via_adb(&adb, &resolved_serial, &dest_path)?;
+    Ok((resolved_serial, output))
+}
+
 /// Finds an instance by UUID or name (exact match first, then case-insensitive).
 fn find_instance<'a>(instances: &'a [InstanceConfig], name_or_id: &str) -> Result<&'a InstanceConfig> {
     if let Ok(uuid) = Uuid::from_str(name_or_id.trim()) {
@@ -755,5 +1025,174 @@ mod tests {
         assert_eq!(find_instance(&instances, "Arena").unwrap().name, "Arena");
         assert_eq!(find_instance(&instances, "arena").unwrap().name, "Arena");
         assert!(find_instance(&instances, "missing").is_err());
+    }
+
+    #[test]
+    fn parse_store_list_repos() {
+        let cli = Cli::try_parse_from(["androplay-cli", "store", "list-repos"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Store {
+                action: StoreAction::ListRepos
+            }
+        ));
+    }
+
+    #[test]
+    fn parse_store_add_repo() {
+        for (kind_str, expected_kind) in [
+            ("fdroid", CliRepoKind::Fdroid),
+            ("github", CliRepoKind::Github),
+            ("json", CliRepoKind::Json),
+        ] {
+            let cli = Cli::try_parse_from([
+                "androplay-cli",
+                "store",
+                "add-repo",
+                "MyRepo",
+                kind_str,
+                "https://example.com/repo.json",
+            ])
+            .unwrap();
+
+            match cli.command {
+                Commands::Store {
+                    action: StoreAction::AddRepo { name, kind, url },
+                } => {
+                    assert_eq!(name, "MyRepo");
+                    assert_eq!(kind, expected_kind);
+                    assert_eq!(url, "https://example.com/repo.json");
+                }
+                _ => panic!("expected Store AddRepo"),
+            }
+        }
+    }
+
+    #[test]
+    fn parse_store_search_with_and_without_refresh() {
+        let cli = Cli::try_parse_from(["androplay-cli", "store", "search", "aurora"]).unwrap();
+        match cli.command {
+            Commands::Store {
+                action: StoreAction::Search { query, refresh },
+            } => {
+                assert_eq!(query, "aurora");
+                assert!(!refresh);
+            }
+            _ => panic!("expected Store Search"),
+        }
+
+        let cli_refresh =
+            Cli::try_parse_from(["androplay-cli", "store", "search", "aurora", "--refresh"])
+                .unwrap();
+        match cli_refresh.command {
+            Commands::Store {
+                action: StoreAction::Search { query, refresh },
+            } => {
+                assert_eq!(query, "aurora");
+                assert!(refresh);
+            }
+            _ => panic!("expected Store Search"),
+        }
+    }
+
+    #[test]
+    fn parse_store_install_with_and_without_serial() {
+        let cli = Cli::try_parse_from([
+            "androplay-cli",
+            "store",
+            "install",
+            "https://example.com/app.xapk",
+        ])
+        .unwrap();
+        match cli.command {
+            Commands::Store {
+                action: StoreAction::Install { target, serial },
+            } => {
+                assert_eq!(target, "https://example.com/app.xapk");
+                assert!(serial.is_none());
+            }
+            _ => panic!("expected Store Install"),
+        }
+
+        let cli_serial = Cli::try_parse_from([
+            "androplay-cli",
+            "store",
+            "install",
+            "com.aurora.store",
+            "--serial",
+            "127.0.0.1:5555",
+        ])
+        .unwrap();
+        match cli_serial.command {
+            Commands::Store {
+                action: StoreAction::Install { target, serial },
+            } => {
+                assert_eq!(target, "com.aurora.store");
+                assert_eq!(serial.as_deref(), Some("127.0.0.1:5555"));
+            }
+            _ => panic!("expected Store Install"),
+        }
+    }
+
+    #[test]
+    fn filename_from_url_extracts_valid_bundle_names_and_falls_back() {
+        assert_eq!(
+            filename_from_url("https://example.com/releases/AuroraStore_4.5.1.apk?dl=1"),
+            "AuroraStore_4.5.1.apk"
+        );
+        assert_eq!(
+            filename_from_url("https://example.com/game.xapk#frag"),
+            "game.xapk"
+        );
+        assert_eq!(
+            filename_from_url("https://example.com/download/latest"),
+            "androplay_download.apk"
+        );
+    }
+
+    #[test]
+    fn find_store_entry_prefers_exact_package_then_title_then_search() {
+        let entries = vec![
+            StoreEntry {
+                package_name: "com.example.other".to_string(),
+                title: "Aurora Helper".to_string(),
+                summary: "Helper".to_string(),
+                version: "1.0".to_string(),
+                size_bytes: None,
+                sha256: None,
+                download_url: "https://example.com/helper.apk".to_string(),
+                repo_name: "Test".to_string(),
+                category: "Tools".to_string(),
+            },
+            StoreEntry {
+                package_name: "com.aurora.store".to_string(),
+                title: "Aurora Store".to_string(),
+                summary: "FOSS client".to_string(),
+                version: "4.5".to_string(),
+                size_bytes: None,
+                sha256: None,
+                download_url: "https://example.com/aurora.apk".to_string(),
+                repo_name: "Test".to_string(),
+                category: "System".to_string(),
+            },
+        ];
+
+        assert_eq!(
+            find_store_entry(&entries, "com.aurora.store")
+                .unwrap()
+                .package_name,
+            "com.aurora.store"
+        );
+        assert_eq!(
+            find_store_entry(&entries, "aurora store")
+                .unwrap()
+                .package_name,
+            "com.aurora.store"
+        );
+        assert_eq!(
+            find_store_entry(&entries, "helper").unwrap().package_name,
+            "com.example.other"
+        );
+        assert!(find_store_entry(&entries, "nonexistent").is_none());
     }
 }

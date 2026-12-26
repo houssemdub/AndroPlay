@@ -1,0 +1,20 @@
+[package]
+name = "androplay-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+androplay-core = { path = "../androplay-core" }
+androplay-vmm = { path = "../androplay-vmm" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+ureq = { workspace = true }
+zip = { workspace = true }
+sha2 = { workspace = true }

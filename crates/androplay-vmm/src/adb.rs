@@ -61,6 +61,28 @@ impl AdbClient {
         self.run_adb(&["-s", serial, "install", "-r", apk_str])
     }
 
+    /// Installs a split-APK set onto the target device (`adb -s <serial> install-multiple -r <apks...>`).
+    pub fn install_multiple_apks(&self, serial: &str, apk_paths: &[PathBuf]) -> Result<String> {
+        if apk_paths.is_empty() {
+            bail!("no APK files provided for install-multiple");
+        }
+        let mut args = vec!["-s".to_string(), serial.to_string(), "install-multiple".to_string(), "-r".to_string()];
+        for path in apk_paths {
+            let s = path.to_str().context("APK path contains invalid UTF-8")?;
+            args.push(s.to_string());
+        }
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.run_adb(&refs)
+    }
+
+    /// Pushes a local file or directory (such as an `.obb` asset) onto the target device.
+    pub fn push_path(&self, serial: &str, local: &Path, remote: &str) -> Result<String> {
+        let local_str = local
+            .to_str()
+            .context("local path contains invalid UTF-8")?;
+        self.run_adb(&["-s", serial, "push", local_str, remote])
+    }
+
     /// Overrides the guest display resolution (`wm size <width>x<height>`).
     pub fn set_resolution(&self, serial: &str, width: u32, height: u32) -> Result<String> {
         self.shell(serial, &format!("wm size {width}x{height}"))

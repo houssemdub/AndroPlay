@@ -1,7 +1,9 @@
 //! Centralized application state, navigation tabs, telemetry polling, and runtime actions.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use androplay_core::{
@@ -10,6 +12,10 @@ use androplay_core::{
     Orientation, ThemeConfig,
 };
 use androplay_input::KeymapperEngine;
+use androplay_store::{
+    download_file_with_progress, fetch_repo_entries, install_bundle_via_adb, load_cached_entries,
+    verify_sha256, DownloadProgress, RepoConfig, RepoKind, RepoSource, StoreEntry,
+};
 use androplay_vmm::{
     clone_avd_data, create_avd_if_missing, discover_runtimes, install_qemu_via_winget,
     sanitize_avd_name, AdbClient, AdbDevice, InstanceManager, RuntimeDiscovery,
@@ -59,6 +65,8 @@ pub enum NavTab {
     Keymapper,
     /// DPAPI-encrypted Google accounts and Golden AVD auto-login.
     Accounts,
+    /// Game & app repository browser and APK/XAPK installer.
+    Store,
     /// Palette, typography, and layout customization studio.
     Themes,
     /// Runtime binary discovery and activity terminal log.
@@ -67,11 +75,12 @@ pub enum NavTab {
 
 impl NavTab {
     /// Ordered list of all navigation tabs for rendering the rail and handling shortcuts.
-    pub const ALL: [NavTab; 6] = [
+    pub const ALL: [NavTab; 7] = [
         NavTab::Instances,
         NavTab::Tuning,
         NavTab::Keymapper,
         NavTab::Accounts,
+        NavTab::Store,
         NavTab::Themes,
         NavTab::RuntimesAndLogs,
     ];
@@ -83,6 +92,7 @@ impl NavTab {
             Self::Tuning => "Tuning",
             Self::Keymapper => "Keymapper",
             Self::Accounts => "Accounts",
+            Self::Store => "Store",
             Self::Themes => "Themes",
             Self::RuntimesAndLogs => "Runtimes & Logs",
         }
@@ -95,20 +105,22 @@ impl NavTab {
             Self::Tuning => NavIcon::Sliders,
             Self::Keymapper => NavIcon::Gamepad,
             Self::Accounts => NavIcon::User,
+            Self::Store => NavIcon::Store,
             Self::Themes => NavIcon::Palette,
             Self::RuntimesAndLogs => NavIcon::Terminal,
         }
     }
 
-    /// Numeric keyboard shortcut hint (`"1"`..`"6"`).
+    /// Numeric keyboard shortcut hint (`"1"`..`"7"`).
     pub const fn shortcut_hint(self) -> &'static str {
         match self {
             Self::Instances => "1",
             Self::Tuning => "2",
             Self::Keymapper => "3",
             Self::Accounts => "4",
-            Self::Themes => "5",
-            Self::RuntimesAndLogs => "6",
+            Self::Store => "5",
+            Self::Themes => "6",
+            Self::RuntimesAndLogs => "7",
         }
     }
 }
@@ -256,6 +268,32 @@ pub struct AppState {
     pub qemu_install_rx: Option<Receiver<Result<String, String>>>,
     /// Channel receiving completion status for background ADB Google Auto Sign-In.
     pub adb_signin_rx: Option<Receiver<Result<String, String>>>,
+    /// Configured application store repositories.
+    pub repo_config: RepoConfig,
+    /// Path to `repos.toml` on disk.
+    pub repos_path: PathBuf,
+    /// Combined cached or fetched store entries.
+    pub store_entries: Vec<StoreEntry>,
+    /// Search query filtering store entries.
+    pub store_search: String,
+    /// Optional repository name filter for store entries.
+    pub store_repo_filter: Option<String>,
+    /// Direct `.apk` / `.xapk` URL input buffer.
+    pub store_direct_url: String,
+    /// Draft repository name for adding a custom repository.
+    pub new_repo_name: String,
+    /// Draft repository kind for adding a custom repository.
+    pub new_repo_kind: RepoKind,
+    /// Draft repository URL for adding a custom repository.
+    pub new_repo_url: String,
+    /// Channel receiving background repository refresh results `(entries, warnings)`.
+    pub store_fetch_rx: Option<Receiver<Result<(Vec<StoreEntry>, Vec<String>), String>>>,
+    /// Channel receiving background store download & ADB install results.
+    pub store_install_rx: Option<Receiver<Result<String, String>>>,
+    /// Shared live download progress snapshot for the active store download.
+    pub store_progress: Arc<Mutex<Option<DownloadProgress>>>,
+    /// Cancellation flag for the active store download.
+    pub store_cancel: Arc<AtomicBool>,
     /// Optional status banner `(level, message)` shown in the bottom bar.
     pub status_banner: Option<(StatusLevel, String)>,
     /// Cached texture handle for the embedded AndroPlay emblem.
@@ -341,6 +379,29 @@ impl AppState {
             if host_info.whpx_supported { "Yes" } else { "No" }
         ));
 
+        let repos_path = RepoConfig::default_repos_path();
+        let repo_config = match RepoConfig::load_or_default(&repos_path) {
+            Ok(cfg) => {
+                logs.push(format!("Loaded store repos from {}", repos_path.display()));
+                cfg
+            }
+            Err(err) => {
+                logs.push(format!("Failed to load store repos ({err}); using defaults"));
+                RepoConfig::default()
+            }
+        };
+
+        let mut store_entries = Vec::new();
+        for repo in repo_config.repos.iter().filter(|r| r.enabled) {
+            match load_cached_entries(repo.id) {
+                Ok(Some(entries)) => store_entries.extend(entries),
+                Ok(None) => {}
+                Err(err) => {
+                    logs.push(format!("Failed to load cache for {}: {err}", repo.name));
+                }
+            }
+        }
+
         let saved_config = config.clone();
         let saved_account_store = account_store.clone();
         let saved_theme = theme.clone();
@@ -387,6 +448,19 @@ impl AppState {
             keymapper_engine: None,
             qemu_install_rx: None,
             adb_signin_rx: None,
+            repo_config,
+            repos_path,
+            store_entries,
+            store_search: String::new(),
+            store_repo_filter: None,
+            store_direct_url: String::new(),
+            new_repo_name: String::new(),
+            new_repo_kind: RepoKind::FDroidIndex,
+            new_repo_url: String::new(),
+            store_fetch_rx: None,
+            store_install_rx: None,
+            store_progress: Arc::new(Mutex::new(None)),
+            store_cancel: Arc::new(AtomicBool::new(false)),
             status_banner: None,
             logo_texture,
         }
@@ -996,6 +1070,172 @@ impl AppState {
         }
     }
 
+    /// Launches a specific Android `package_name` via ADB on the first online device.
+    pub fn launch_store_package(&mut self, package_name: &str) {
+        self.package_to_launch = package_name.to_string();
+        self.launch_package_via_adb();
+    }
+
+    /// Persists `repo_config` to `repos_path`.
+    pub fn save_repo_config(&mut self) {
+        if let Err(err) = self.repo_config.save(&self.repos_path) {
+            self.notify(
+                StatusLevel::Error,
+                format!("Failed to save store repos: {err}"),
+            );
+        }
+    }
+
+    /// Adds a custom repository from the draft inputs and persists `repo_config`.
+    pub fn add_store_repo(&mut self) {
+        let name = self.new_repo_name.trim().to_string();
+        let url = self.new_repo_url.trim().to_string();
+        if name.is_empty() || url.is_empty() {
+            self.notify(
+                StatusLevel::Warning,
+                "Enter both a repository name and URL.",
+            );
+            return;
+        }
+        self.repo_config.repos.push(RepoSource {
+            id: Uuid::new_v4(),
+            name: name.clone(),
+            kind: self.new_repo_kind,
+            url,
+            enabled: true,
+        });
+        self.new_repo_name.clear();
+        self.new_repo_url.clear();
+        self.save_repo_config();
+        self.notify(StatusLevel::Success, format!("Added repository '{name}'"));
+    }
+
+    /// Spawns a background thread fetching all enabled `repo_config.repos` via `fetch_repo_entries`.
+    pub fn refresh_store_repos(&mut self) {
+        if self.store_fetch_rx.is_some() {
+            return;
+        }
+        let enabled_repos: Vec<RepoSource> = self
+            .repo_config
+            .repos
+            .iter()
+            .filter(|r| r.enabled)
+            .cloned()
+            .collect();
+        if enabled_repos.is_empty() {
+            self.notify(
+                StatusLevel::Warning,
+                "Enable at least one repository before refreshing.",
+            );
+            return;
+        }
+
+        let (tx, rx) = mpsc::channel();
+        self.store_fetch_rx = Some(rx);
+        self.notify(
+            StatusLevel::Info,
+            format!("Refreshing {} store repository(s)...", enabled_repos.len()),
+        );
+
+        std::thread::Builder::new()
+            .name("androplay-store-fetch".to_string())
+            .spawn(move || {
+                let mut combined = Vec::new();
+                let mut warnings = Vec::new();
+                for repo in &enabled_repos {
+                    match fetch_repo_entries(repo) {
+                        Ok(entries) => combined.extend(entries),
+                        Err(err) => warnings.push(format!("{}: {err}", repo.name)),
+                    }
+                }
+                let _ = tx.send(Ok((combined, warnings)));
+            })
+            .ok();
+    }
+
+    /// Downloads an APK/XAPK from `url` into `%LOCALAPPDATA%\AndroPlay\cache\downloads\`,
+    /// optionally verifies `expected_sha256`, and installs it on the first online ADB device.
+    pub fn install_store_url(
+        &mut self,
+        url: String,
+        title: String,
+        expected_sha256: Option<String>,
+    ) {
+        if self.store_install_rx.is_some() {
+            self.notify(
+                StatusLevel::Warning,
+                "A store download/install is already in progress.",
+            );
+            return;
+        }
+
+        let trimmed_url = url.trim().to_string();
+        if trimmed_url.is_empty() {
+            self.notify(StatusLevel::Warning, "Enter a download URL.");
+            return;
+        }
+
+        let Some((client, serial)) = self.online_adb_client("install store package") else {
+            return;
+        };
+
+        self.store_cancel.store(false, Ordering::Relaxed);
+        if let Ok(mut guard) = self.store_progress.lock() {
+            *guard = None;
+        }
+
+        let filename = derive_download_filename(&trimmed_url);
+        let dest_path = AppConfig::default_data_dir()
+            .join("cache")
+            .join("downloads")
+            .join(filename);
+
+        let (tx, rx) = mpsc::channel();
+        self.store_install_rx = Some(rx);
+        let progress_arc = Arc::clone(&self.store_progress);
+        let cancel_arc = Arc::clone(&self.store_cancel);
+        let display_title = if title.trim().is_empty() {
+            trimmed_url.clone()
+        } else {
+            title
+        };
+
+        self.notify(
+            StatusLevel::Info,
+            format!("Downloading '{display_title}' for {serial}..."),
+        );
+
+        std::thread::Builder::new()
+            .name("androplay-store-install".to_string())
+            .spawn(move || {
+                let res = (|| -> anyhow::Result<String> {
+                    let downloaded = download_file_with_progress(
+                        &trimmed_url,
+                        &dest_path,
+                        &cancel_arc,
+                        |prog| {
+                            if let Ok(mut guard) = progress_arc.lock() {
+                                *guard = Some(prog);
+                            }
+                        },
+                    )?;
+
+                    if let Some(ref expected) = expected_sha256 {
+                        if !expected.trim().is_empty() {
+                            verify_sha256(&downloaded, expected)?;
+                        }
+                    }
+
+                    let out = install_bundle_via_adb(&client, &serial, &downloaded)?;
+                    Ok(format!("Installed '{display_title}' on {serial}: {out}"))
+                })()
+                .map_err(|e| e.to_string());
+
+                let _ = tx.send(res);
+            })
+            .ok();
+    }
+
     /// Drains telemetry & ADB snapshots from the background worker without blocking the UI thread,
     /// and updates runtime totals for any recently exited VM instances.
     pub fn poll_telemetry(&mut self, _ctx: &egui::Context) {
@@ -1082,6 +1322,84 @@ impl AppState {
                     self.notify(
                         StatusLevel::Error,
                         "Auto Sign-In worker disconnected unexpectedly.",
+                    );
+                }
+            }
+        }
+
+        if let Some(rx) = self.store_fetch_rx.as_ref() {
+            match rx.try_recv() {
+                Ok(Ok((entries, warnings))) => {
+                    self.store_fetch_rx = None;
+                    let count = entries.len();
+                    self.store_entries = entries;
+                    for w in &warnings {
+                        self.log(format!("Store repo warning: {w}"));
+                    }
+                    if warnings.is_empty() {
+                        self.notify(
+                            StatusLevel::Success,
+                            format!("Loaded {count} apps from enabled repositories."),
+                        );
+                    } else if count == 0 {
+                        self.notify(
+                            StatusLevel::Error,
+                            format!("Store refresh failed: {}", warnings.join("; ")),
+                        );
+                    } else {
+                        self.notify(
+                            StatusLevel::Warning,
+                            format!(
+                                "Loaded {count} apps ({} repository warning(s); see logs).",
+                                warnings.len()
+                            ),
+                        );
+                    }
+                }
+                Ok(Err(err)) => {
+                    self.store_fetch_rx = None;
+                    self.notify(StatusLevel::Error, format!("Store refresh failed: {err}"));
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(250));
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.store_fetch_rx = None;
+                    self.notify(
+                        StatusLevel::Error,
+                        "Store refresh worker disconnected unexpectedly.",
+                    );
+                }
+            }
+        }
+
+        if let Some(rx) = self.store_install_rx.as_ref() {
+            match rx.try_recv() {
+                Ok(Ok(msg)) => {
+                    self.store_install_rx = None;
+                    if let Ok(mut guard) = self.store_progress.lock() {
+                        *guard = None;
+                    }
+                    self.notify(StatusLevel::Success, msg);
+                }
+                Ok(Err(err)) => {
+                    self.store_install_rx = None;
+                    if let Ok(mut guard) = self.store_progress.lock() {
+                        *guard = None;
+                    }
+                    self.notify(StatusLevel::Error, format!("Store install failed: {err}"));
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(100));
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.store_install_rx = None;
+                    if let Ok(mut guard) = self.store_progress.lock() {
+                        *guard = None;
+                    }
+                    self.notify(
+                        StatusLevel::Error,
+                        "Store install worker disconnected unexpectedly.",
                     );
                 }
             }
@@ -1181,6 +1499,37 @@ fn spawn_telemetry_worker(
         });
 }
 
+fn derive_download_filename(url: &str) -> String {
+    let without_query = url.split('?').next().unwrap_or(url);
+    let raw_name = without_query
+        .rsplit('/')
+        .next()
+        .unwrap_or("package.apk")
+        .trim();
+    let sanitized: String = raw_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let lower = sanitized.to_ascii_lowercase();
+    if lower.ends_with(".apk")
+        || lower.ends_with(".xapk")
+        || lower.ends_with(".apkm")
+        || lower.ends_with(".zip")
+    {
+        sanitized
+    } else if sanitized.is_empty() {
+        "package.apk".to_string()
+    } else {
+        format!("{sanitized}.apk")
+    }
+}
+
 fn push_history(buf: &mut Vec<f32>, val: f32) {
     buf.push(val);
     if buf.len() > TELEMETRY_HISTORY_LEN {
@@ -1195,11 +1544,23 @@ mod tests {
 
     #[test]
     fn nav_tab_metadata_is_consistent() {
-        assert_eq!(NavTab::ALL.len(), 6);
+        assert_eq!(NavTab::ALL.len(), 7);
         for (idx, tab) in NavTab::ALL.iter().enumerate() {
             assert_eq!(tab.shortcut_hint(), (idx + 1).to_string());
             assert!(!tab.label().is_empty());
         }
+    }
+
+    #[test]
+    fn derive_download_filename_handles_queries_and_extensions() {
+        assert_eq!(
+            derive_download_filename("https://example.com/files/game.xapk?token=123"),
+            "game.xapk"
+        );
+        assert_eq!(
+            derive_download_filename("https://example.com/download/latest"),
+            "latest.apk"
+        );
     }
 
     #[test]

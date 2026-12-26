@@ -397,6 +397,8 @@ pub enum NavIcon {
     Palette,
     /// User / Google accounts icon.
     User,
+    /// Storefront / package repository icon.
+    Store,
     /// Terminal `>_` / runtimes & logs icon.
     Terminal,
 }
@@ -476,6 +478,39 @@ pub fn draw_nav_icon(painter: &egui::Painter, rect: Rect, icon: NavIcon, color: 
                 arc.push(Pos2::new(x, y));
             }
             painter.add(Shape::line(arc, stroke));
+        }
+        NavIcon::Store => {
+            // Storefront awning
+            let awning = Rect::from_center_size(
+                Pos2::new(c.x, c.y - 3.2 * s),
+                Vec2::new(11.6 * s, 2.8 * s),
+            );
+            painter.rect_stroke(awning, Rounding::same(1.0 * s), stroke);
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - 1.8 * s, awning.top()),
+                    Pos2::new(c.x - 1.8 * s, awning.bottom()),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x + 1.8 * s, awning.top()),
+                    Pos2::new(c.x + 1.8 * s, awning.bottom()),
+                ],
+                stroke,
+            );
+            // Store body & doorway
+            let body = Rect::from_min_max(
+                Pos2::new(c.x - 5.0 * s, awning.bottom()),
+                Pos2::new(c.x + 5.0 * s, c.y + 5.2 * s),
+            );
+            painter.rect_stroke(body, Rounding::same(1.0 * s), stroke);
+            let door = Rect::from_min_max(
+                Pos2::new(c.x - 1.6 * s, c.y + 1.2 * s),
+                Pos2::new(c.x + 1.6 * s, body.bottom()),
+            );
+            painter.rect_stroke(door, Rounding::same(0.5 * s), stroke);
         }
         NavIcon::Terminal => {
             let box_rect = Rect::from_center_size(c, Vec2::new(12.0 * s, 9.5 * s));
