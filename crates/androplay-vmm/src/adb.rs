@@ -79,6 +79,20 @@ impl AdbClient {
         )
     }
 
+    /// Opens the Android "Add Google account" settings screen on the target device.
+    pub fn open_google_add_account(&self, serial: &str) -> Result<String> {
+        self.shell(
+            serial,
+            "am start -a android.settings.ADD_ACCOUNT_SETTINGS --esa account_types com.google",
+        )
+    }
+
+    /// Types text into the currently focused guest input field via `adb shell input text`.
+    pub fn input_text(&self, serial: &str, text: &str) -> Result<String> {
+        let escaped = escape_adb_input_text(text);
+        self.shell(serial, &format!("input text {escaped}"))
+    }
+
     /// Executes an arbitrary shell command on the target device (`adb -s <serial> shell <cmd>`).
     pub fn shell(&self, serial: &str, cmd: &str) -> Result<String> {
         self.run_adb(&["-s", serial, "shell", cmd])
@@ -117,6 +131,25 @@ impl AdbClient {
 
         Ok(stdout)
     }
+}
+
+/// Escapes text for safe use with `adb shell input text`.
+///
+/// Spaces are converted to `%s` and shell metacharacters are backslash-escaped.
+pub fn escape_adb_input_text(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            ' ' => escaped.push_str("%s"),
+            '\\' | '\'' | '"' | '(' | ')' | '&' | ';' | '<' | '>' | '|' | '$' | '`' | '*'
+            | '?' | '#' | '@' | '!' | '~' => {
+                escaped.push('\\');
+                escaped.push(ch);
+            }
+            _ => escaped.push(ch),
+        }
+    }
+    escaped
 }
 
 /// Parses the stdout of `adb devices -l` into structured [`AdbDevice`] records.
@@ -173,5 +206,29 @@ emulator-5554          device product:sdk_gphone64_x86_64 model:Pixel_8_Pro devi
         assert_eq!(devices[1].serial, "127.0.0.1:58526");
         assert_eq!(devices[1].state, "offline");
         assert_eq!(devices[1].model, None);
+    }
+
+    #[test]
+    fn escapes_email_and_spaces_for_adb_input_text() {
+        assert_eq!(
+            escape_adb_input_text("player.one+test@example.com"),
+            r"player.one+test\@example.com"
+        );
+        assert_eq!(
+            escape_adb_input_text("hello world"),
+            "hello%sworld"
+        );
+    }
+
+    #[test]
+    fn escapes_shell_metacharacters_for_adb_input_text() {
+        let raw = r#"\'"()&;<>|$`*?#@!~"#;
+        let expected = r#"\\\'\"\(\)\&\;\<\>\|\$\`\*\?\#\@\!\~"#;
+        assert_eq!(escape_adb_input_text(raw), expected);
+
+        assert_eq!(
+            escape_adb_input_text("p@ss!w0rd$1 & (test)"),
+            r"p\@ss\!w0rd\$1%s\&%s\(test\)"
+        );
     }
 }

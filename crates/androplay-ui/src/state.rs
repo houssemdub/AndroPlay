@@ -5,13 +5,14 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
 use androplay_core::{
-    format_duration_hms, probe_host_hardware, AppConfig, BackendKind, CpuAffinityMode, FpsCap,
-    GpuBackend, HostHardwareInfo, InstanceConfig, Orientation, ThemeConfig,
+    format_duration_hms, probe_host_hardware, AccountStore, AppConfig, BackendKind,
+    CpuAffinityMode, FpsCap, GoogleAccount, GpuBackend, HostHardwareInfo, InstanceConfig,
+    Orientation, ThemeConfig,
 };
 use androplay_input::KeymapperEngine;
 use androplay_vmm::{
-    create_avd_if_missing, discover_runtimes, install_qemu_via_winget, AdbClient, AdbDevice,
-    InstanceManager, RuntimeDiscovery,
+    clone_avd_data, create_avd_if_missing, discover_runtimes, install_qemu_via_winget,
+    sanitize_avd_name, AdbClient, AdbDevice, InstanceManager, RuntimeDiscovery,
 };
 use chrono::Utc;
 use egui::{Color32, TextureHandle};
@@ -56,6 +57,8 @@ pub enum NavTab {
     Tuning,
     /// Visual touch-to-keyboard/mouse keymapper and macro editor.
     Keymapper,
+    /// DPAPI-encrypted Google accounts and Golden AVD auto-login.
+    Accounts,
     /// Palette, typography, and layout customization studio.
     Themes,
     /// Runtime binary discovery and activity terminal log.
@@ -64,10 +67,11 @@ pub enum NavTab {
 
 impl NavTab {
     /// Ordered list of all navigation tabs for rendering the rail and handling shortcuts.
-    pub const ALL: [NavTab; 5] = [
+    pub const ALL: [NavTab; 6] = [
         NavTab::Instances,
         NavTab::Tuning,
         NavTab::Keymapper,
+        NavTab::Accounts,
         NavTab::Themes,
         NavTab::RuntimesAndLogs,
     ];
@@ -78,6 +82,7 @@ impl NavTab {
             Self::Instances => "Instances",
             Self::Tuning => "Tuning",
             Self::Keymapper => "Keymapper",
+            Self::Accounts => "Accounts",
             Self::Themes => "Themes",
             Self::RuntimesAndLogs => "Runtimes & Logs",
         }
@@ -89,19 +94,21 @@ impl NavTab {
             Self::Instances => NavIcon::Monitor,
             Self::Tuning => NavIcon::Sliders,
             Self::Keymapper => NavIcon::Gamepad,
+            Self::Accounts => NavIcon::User,
             Self::Themes => NavIcon::Palette,
             Self::RuntimesAndLogs => NavIcon::Terminal,
         }
     }
 
-    /// Numeric keyboard shortcut hint (`"1"`..`"5"`).
+    /// Numeric keyboard shortcut hint (`"1"`..`"6"`).
     pub const fn shortcut_hint(self) -> &'static str {
         match self {
             Self::Instances => "1",
             Self::Tuning => "2",
             Self::Keymapper => "3",
-            Self::Themes => "4",
-            Self::RuntimesAndLogs => "5",
+            Self::Accounts => "4",
+            Self::Themes => "5",
+            Self::RuntimesAndLogs => "6",
         }
     }
 }
@@ -173,6 +180,22 @@ pub struct AppState {
     pub saved_config: AppConfig,
     /// Path to `config.toml` on disk.
     pub config_path: PathBuf,
+    /// Live editable DPAPI-encrypted Google account store.
+    pub account_store: AccountStore,
+    /// Last persisted snapshot of [`AccountStore`] for dirty-state detection.
+    pub saved_account_store: AccountStore,
+    /// Path to `accounts.toml` on disk.
+    pub accounts_path: PathBuf,
+    /// Draft label for adding a new Google account.
+    pub new_account_label: String,
+    /// Draft email for adding a new Google account.
+    pub new_account_email: String,
+    /// Draft password for adding a new Google account (cleared immediately on submit).
+    pub new_account_password: String,
+    /// Optional Golden AVD name selected for a new Google account.
+    pub new_account_golden_avd: Option<String>,
+    /// Account ID awaiting inline delete confirmation.
+    pub confirm_delete_account_id: Option<Uuid>,
     /// Live editable UI theme configuration.
     pub theme: ThemeConfig,
     /// Last persisted snapshot of [`ThemeConfig`] for dirty-state detection.
@@ -257,6 +280,18 @@ impl AppState {
             }
         };
 
+        let accounts_path = AccountStore::default_accounts_path();
+        let account_store = match AccountStore::load_or_default(&accounts_path) {
+            Ok(store) => {
+                logs.push(format!("Loaded accounts from {}", accounts_path.display()));
+                store
+            }
+            Err(err) => {
+                logs.push(format!("Failed to load accounts ({err}); using empty store"));
+                AccountStore::default()
+            }
+        };
+
         let theme = ThemeConfig::by_name(&config.active_theme_name).unwrap_or_default();
         apply_theme(&cc.egui_ctx, &theme);
         let logo_texture = load_logo_texture(&cc.egui_ctx);
@@ -305,12 +340,21 @@ impl AppState {
         ));
 
         let saved_config = config.clone();
+        let saved_account_store = account_store.clone();
         let saved_theme = theme.clone();
 
         Self {
             config,
             saved_config,
             config_path,
+            account_store,
+            saved_account_store,
+            accounts_path,
+            new_account_label: String::new(),
+            new_account_email: String::new(),
+            new_account_password: String::new(),
+            new_account_golden_avd: None,
+            confirm_delete_account_id: None,
             theme: theme.clone(),
             saved_theme,
             applied_theme_snapshot: Some(theme),
@@ -345,9 +389,11 @@ impl AppState {
         }
     }
 
-    /// Returns `true` when `config` or `theme` has unsaved modifications.
+    /// Returns `true` when `config`, `theme`, or `account_store` has unsaved modifications.
     pub fn is_dirty(&self) -> bool {
-        self.config != self.saved_config || self.theme != self.saved_theme
+        self.config != self.saved_config
+            || self.theme != self.saved_theme
+            || self.account_store != self.saved_account_store
     }
 
     /// Appends a message to the activity log and sets the bottom status banner.
@@ -366,9 +412,15 @@ impl AppState {
         }
     }
 
-    /// Persists `config` (including active theme name) to disk and updates saved snapshots.
+    /// Persists `config` (including active theme name) and `account_store` to disk and updates saved snapshots.
     pub fn save_config(&mut self) {
         self.config.active_theme_name = self.theme.name.clone();
+        if let Err(err) = self.account_store.save(&self.accounts_path) {
+            self.notify(StatusLevel::Error, format!("Error saving accounts: {err}"));
+            return;
+        }
+        self.saved_account_store = self.account_store.clone();
+
         match self.config.save(&self.config_path) {
             Ok(()) => {
                 self.saved_config = self.config.clone();
@@ -393,6 +445,194 @@ impl AppState {
     /// Returns a reference to the currently selected [`InstanceConfig`], if any.
     pub fn current_instance(&self) -> Option<&InstanceConfig> {
         self.config.instances.get(self.selected_instance)
+    }
+
+    /// Looks up a stored Google account by its UUID.
+    pub fn find_account(&self, id: Uuid) -> Option<&GoogleAccount> {
+        self.account_store.find_by_id(id)
+    }
+
+    /// Validates input, encrypts any optional password via Windows DPAPI, saves `account_store`,
+    /// and clears the draft password buffer immediately.
+    pub fn add_google_account(&mut self) {
+        let email = self.new_account_email.trim().to_string();
+        if email.is_empty() {
+            self.notify(
+                StatusLevel::Warning,
+                "Enter a Google account email address.",
+            );
+            return;
+        }
+
+        let label = {
+            let trimmed = self.new_account_label.trim();
+            if trimmed.is_empty() {
+                email.clone()
+            } else {
+                trimmed.to_string()
+            }
+        };
+
+        let golden_avd = self
+            .new_account_golden_avd
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+
+        let result = {
+            let secret = if self.new_account_password.is_empty() {
+                None
+            } else {
+                Some(self.new_account_password.as_str())
+            };
+            self.account_store
+                .add_account(label, email.clone(), secret, golden_avd)
+                .map(|_| ())
+        };
+        self.new_account_password.clear();
+
+        match result {
+            Ok(()) => {
+                self.new_account_label.clear();
+                self.new_account_email.clear();
+                self.new_account_golden_avd = None;
+                if let Err(err) = self.account_store.save(&self.accounts_path) {
+                    self.notify(StatusLevel::Error, format!("Failed to save accounts: {err}"));
+                    return;
+                }
+                self.saved_account_store = self.account_store.clone();
+                self.notify(StatusLevel::Success, format!("Added Google account '{email}'"));
+            }
+            Err(err) => self.notify(StatusLevel::Error, format!("Failed to add account: {err}")),
+        }
+    }
+
+    /// Creates a new `InstanceConfig` bound to `account_id`, cloning its Golden AVD if configured,
+    /// switches to `NavTab::Instances`, and notifies the user.
+    pub fn create_instance_for_account(&mut self, account_id: Uuid) {
+        let Some(account) = self.account_store.find_by_id(account_id).cloned() else {
+            self.notify(StatusLevel::Warning, "Selected Google account no longer exists.");
+            return;
+        };
+
+        let idx_num = self.config.instances.len() + 1;
+        let inst_name = format!("{} {idx_num}", account.label);
+        let mut inst = InstanceConfig::create_preset_gaming_portrait(inst_name.clone());
+        inst.account_id = Some(account_id);
+
+        if let Some(src_avd) = account
+            .golden_avd_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let dst_avd = sanitize_avd_name(&format!("{src_avd}_{idx_num}"));
+            match clone_avd_data(src_avd, &dst_avd) {
+                Ok(dst_dir) => {
+                    inst.avd_or_image_path = Some(dst_avd);
+                    self.add_instance(inst);
+                    self.active_tab = NavTab::Instances;
+                    self.notify(
+                        StatusLevel::Success,
+                        format!(
+                            "Created instance '{inst_name}' from Golden AVD '{src_avd}' ({})",
+                            dst_dir.display()
+                        ),
+                    );
+                }
+                Err(err) => {
+                    self.notify(
+                        StatusLevel::Error,
+                        format!("Failed to clone Golden AVD '{src_avd}': {err}"),
+                    );
+                }
+            }
+        } else {
+            self.add_instance(inst);
+            self.active_tab = NavTab::Instances;
+            self.notify(
+                StatusLevel::Success,
+                format!("Created instance '{inst_name}' for {}", account.email),
+            );
+        }
+    }
+
+    /// Opens the Android "Add Google account" screen on the first online ADB device and updates `last_used_at`.
+    pub fn open_google_signin_on_adb(&mut self, account_id: Uuid) {
+        let Some(email) = self
+            .account_store
+            .find_by_id(account_id)
+            .map(|a| a.email.clone())
+        else {
+            self.notify(StatusLevel::Warning, "Google account not found.");
+            return;
+        };
+
+        let Some((client, serial)) = self.online_adb_client("open Google Sign-In") else {
+            return;
+        };
+
+        match client.open_google_add_account(&serial) {
+            Ok(_) => {
+                if let Some(acc) = self
+                    .account_store
+                    .accounts
+                    .iter_mut()
+                    .find(|a| a.id == account_id)
+                {
+                    acc.last_used_at = Some(Utc::now());
+                }
+                if let Err(err) = self.account_store.save(&self.accounts_path) {
+                    self.log(format!("Failed to persist account last_used_at: {err}"));
+                } else {
+                    self.saved_account_store = self.account_store.clone();
+                }
+                self.notify(
+                    StatusLevel::Success,
+                    format!("Opened Google Sign-In on {serial} for {email}"),
+                );
+            }
+            Err(err) => self.notify(
+                StatusLevel::Error,
+                format!("Failed to open Google Sign-In: {err}"),
+            ),
+        }
+    }
+
+    /// Types the stored Google account email into the focused input field on the first online ADB device.
+    pub fn type_account_email_on_adb(&mut self, account_id: Uuid) {
+        let Some(email) = self
+            .account_store
+            .find_by_id(account_id)
+            .map(|a| a.email.clone())
+        else {
+            self.notify(StatusLevel::Warning, "Google account not found.");
+            return;
+        };
+
+        let Some((client, serial)) = self.online_adb_client("type account email") else {
+            return;
+        };
+
+        match client.input_text(&serial, &email) {
+            Ok(_) => self.notify(
+                StatusLevel::Success,
+                format!("Typed {email} on {serial}"),
+            ),
+            Err(err) => self.notify(
+                StatusLevel::Error,
+                format!("Failed to type email via ADB: {err}"),
+            ),
+        }
+    }
+
+    /// Decrypts the DPAPI-protected password for `account_id` without logging the plaintext secret.
+    pub fn decrypt_account_password(&self, account_id: Uuid) -> anyhow::Result<Option<String>> {
+        let Some(account) = self.account_store.find_by_id(account_id) else {
+            anyhow::bail!("Google account not found");
+        };
+        AccountStore::decrypt_secret(account)
     }
 
     /// Appends a new [`InstanceConfig`] and selects it.
@@ -859,7 +1099,7 @@ mod tests {
 
     #[test]
     fn nav_tab_metadata_is_consistent() {
-        assert_eq!(NavTab::ALL.len(), 5);
+        assert_eq!(NavTab::ALL.len(), 6);
         for (idx, tab) in NavTab::ALL.iter().enumerate() {
             assert_eq!(tab.shortcut_hint(), (idx + 1).to_string());
             assert!(!tab.label().is_empty());

@@ -395,6 +395,8 @@ pub enum NavIcon {
     Gamepad,
     /// Color palette / themes icon.
     Palette,
+    /// User / Google accounts icon.
+    User,
     /// Terminal `>_` / runtimes & logs icon.
     Terminal,
 }
@@ -461,6 +463,19 @@ pub fn draw_nav_icon(painter: &egui::Painter, rect: Rect, icon: NavIcon, color: 
             painter.circle_filled(Pos2::new(c.x + 1.8 * s, c.y - 2.2 * s), 1.1 * s, color);
             painter.circle_filled(Pos2::new(c.x + 2.6 * s, c.y + 1.2 * s), 1.1 * s, color);
             painter.circle_stroke(Pos2::new(c.x - 1.6 * s, c.y + 2.2 * s), 1.2 * s, stroke);
+        }
+        NavIcon::User => {
+            // Head
+            painter.circle_stroke(Pos2::new(c.x, c.y - 2.6 * s), 2.4 * s, stroke);
+            // Shoulders arc
+            let mut arc = Vec::with_capacity(9);
+            for i in 0..=8 {
+                let t = std::f32::consts::PI * (i as f32 / 8.0);
+                let x = c.x - 4.8 * s * t.cos();
+                let y = c.y + 4.8 * s - 3.3 * s * t.sin();
+                arc.push(Pos2::new(x, y));
+            }
+            painter.add(Shape::line(arc, stroke));
         }
         NavIcon::Terminal => {
             let box_rect = Rect::from_center_size(c, Vec2::new(12.0 * s, 9.5 * s));

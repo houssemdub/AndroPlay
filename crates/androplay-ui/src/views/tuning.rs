@@ -74,6 +74,7 @@ pub fn render_tuning_view(state: &mut AppState, ui: &mut Ui) {
         .id_salt("tuning_scroll")
         .show(ui, |ui| {
             let inst = &mut state.config.instances[state.selected_instance];
+            let accounts = &state.account_store.accounts;
             let custom_hex = &mut state.custom_affinity_hex;
             let show_preview = &mut state.show_config_preview;
 
@@ -381,6 +382,27 @@ pub fn render_tuning_view(state: &mut AppState, ui: &mut Ui) {
                                 egui::TextEdit::singleline(&mut inst.device_profile.android_id)
                                     .font(FontId::new(12.0, FontFamily::Monospace)),
                             );
+                            ui.end_row();
+
+                            ui.label("Assigned Google Account:");
+                            let selected_acc_label = inst
+                                .account_id
+                                .and_then(|id| accounts.iter().find(|a| a.id == id))
+                                .map(|a| format!("{} ({})", a.label, a.email))
+                                .unwrap_or_else(|| "None".to_string());
+                            egui::ComboBox::from_id_salt("tuning_assigned_account_combo")
+                                .selected_text(selected_acc_label)
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut inst.account_id, None, "None");
+                                    for acc in accounts {
+                                        let label = format!("{} ({})", acc.label, acc.email);
+                                        ui.selectable_value(
+                                            &mut inst.account_id,
+                                            Some(acc.id),
+                                            label,
+                                        );
+                                    }
+                                });
                             ui.end_row();
                         });
 

@@ -421,14 +421,25 @@ fn render_hero_stage(
                 });
 
                 ui.add_space(6.0);
-                ui.label(
-                    RichText::new(format!(
-                        "Spoof: {} {}",
-                        inst.device_profile.manufacturer, inst.device_profile.model
-                    ))
-                    .font(FontId::new(11.5, FontFamily::Monospace))
-                    .color(muted),
-                );
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "Spoof: {} {}",
+                            inst.device_profile.manufacturer, inst.device_profile.model
+                        ))
+                        .font(FontId::new(11.5, FontFamily::Monospace))
+                        .color(muted),
+                    );
+                    if let Some(account) = inst.account_id.and_then(|id| state.find_account(id)) {
+                        status_badge(
+                            ui,
+                            "",
+                            &format!("Account: {}", account.email),
+                            accent,
+                            false,
+                        );
+                    }
+                });
 
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {

@@ -257,6 +257,9 @@ pub struct InstanceConfig {
     pub device_profile: DeviceProfile,
     /// Optional path to an existing AVD directory or disk image.
     pub avd_or_image_path: Option<String>,
+    /// Optional Google account ID associated with this instance.
+    #[serde(default)]
+    pub account_id: Option<Uuid>,
     /// UTC timestamp when the instance was created.
     pub created_at: DateTime<Utc>,
     /// UTC timestamp when the instance was last launched.
@@ -294,6 +297,7 @@ impl InstanceConfig {
             play_store: true,
             device_profile: DeviceProfile::rog_phone_8(),
             avd_or_image_path: None,
+            account_id: None,
             created_at: Utc::now(),
             last_used_at: None,
             total_runtime_secs: 0,

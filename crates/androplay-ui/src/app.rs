@@ -41,6 +41,8 @@ impl AndroPlayApp {
                     Some(3)
                 } else if i.key_pressed(egui::Key::Num5) {
                     Some(4)
+                } else if i.key_pressed(egui::Key::Num6) {
+                    Some(5)
                 } else {
                     None
                 }
@@ -59,6 +61,7 @@ impl AndroPlayApp {
         if esc {
             self.state.status_banner = None;
             self.state.confirm_delete_id = None;
+            self.state.confirm_delete_account_id = None;
         }
         if let Some(idx) = tab_idx {
             if let Some(&tab) = NavTab::ALL.get(idx) {
@@ -90,6 +93,7 @@ impl eframe::App for AndroPlayApp {
                 NavTab::Instances => views::instances::render_instances_view(&mut self.state, ui),
                 NavTab::Tuning => views::tuning::render_tuning_view(&mut self.state, ui),
                 NavTab::Keymapper => views::keymapper::render_keymapper_view(&mut self.state, ui),
+                NavTab::Accounts => views::accounts::render_accounts_view(&mut self.state, ui),
                 NavTab::Themes => views::themes::render_themes_view(&mut self.state, ui),
                 NavTab::RuntimesAndLogs => views::runtimes::render_runtimes_view(&mut self.state, ui),
             });
