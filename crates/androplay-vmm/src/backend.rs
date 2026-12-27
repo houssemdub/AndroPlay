@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::process::{Child, Command};
 
 use androplay_core::{
-    apply_process_tuning, set_background_efficiency, AngleBackend, BackendKind, CpuAffinityMode,
-    GlEsVersion, GpuBackend, InstanceConfig, JobObjectGuard,
+    apply_process_tuning, find_descendant_pids, set_background_efficiency, AngleBackend,
+    BackendKind, CpuAffinityMode, GlEsVersion, GpuBackend, InstanceConfig, JobObjectGuard,
 };
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
@@ -140,29 +140,18 @@ impl InstanceManager {
         })?;
 
         let pid = child.id();
-        let affinity_mask = match instance.cpu_affinity {
-            CpuAffinityMode::CustomMask(mask) => Some(mask),
-            CpuAffinityMode::Auto | CpuAffinityMode::PerformanceCoresOnly => None,
-        };
-
-        if let Err(err) = apply_process_tuning(pid, affinity_mask, instance.high_priority) {
-            warn!(
-                instance_id = %instance.id,
-                pid,
-                error = %err,
-                "failed to apply host process tuning"
-            );
-        } else {
+        let tuned = apply_tuning_to_pid_tree(instance.id, pid, instance);
+        if tuned > 0 {
             info!(
                 instance_id = %instance.id,
                 pid,
+                tuned_processes = tuned,
                 high_priority = instance.high_priority,
                 "spawned instance and applied process tuning"
             );
         }
 
-        let memory_limit_mb = instance.ram_mb.saturating_add(1024);
-        let job_object = match JobObjectGuard::new_for_instance(Some(memory_limit_mb), true) {
+        let job_object = match JobObjectGuard::new_for_instance(None, false) {
             Ok(guard) => {
                 if let Err(err) = guard.assign_pid(pid) {
                     warn!(
@@ -257,12 +246,35 @@ impl InstanceManager {
         self.processes.values().map(|p| p.info.clone()).collect()
     }
 
-    /// Toggles Windows background efficiency mode (idle vs normal priority) for a running instance.
+    /// Applies CPU affinity and priority tuning to a running instance and all of its descendant processes.
+    ///
+    /// Returns the number of processes in the tree that were successfully tuned.
+    pub fn tune_running_instance_tree(&self, id: Uuid, instance: &InstanceConfig) -> usize {
+        let Some(managed) = self.processes.get(&id) else {
+            return 0;
+        };
+        apply_tuning_to_pid_tree(id, managed.info.pid, instance)
+    }
+
+    /// Toggles Windows background efficiency mode (idle vs normal priority) for a running instance
+    /// and all of its descendant processes.
     pub fn set_instance_efficiency_mode(&self, id: Uuid, enabled: bool) -> Result<()> {
         let Some(managed) = self.processes.get(&id) else {
             bail!("instance {id} is not running");
         };
-        set_background_efficiency(managed.info.pid, enabled)
+        set_background_efficiency(managed.info.pid, enabled)?;
+        for child_pid in find_descendant_pids(managed.info.pid) {
+            if let Err(err) = set_background_efficiency(child_pid, enabled) {
+                warn!(
+                    instance_id = %id,
+                    pid = child_pid,
+                    enabled,
+                    error = %err,
+                    "failed to toggle background efficiency on descendant process"
+                );
+            }
+        }
+        Ok(())
     }
 
     /// Reaps any exited child processes and returns `(instance_id, elapsed_secs)` for each
@@ -283,6 +295,34 @@ impl InstanceManager {
         });
         self.recently_exited.extend(exited);
     }
+}
+
+fn instance_affinity_mask(instance: &InstanceConfig) -> Option<u64> {
+    match instance.cpu_affinity {
+        CpuAffinityMode::CustomMask(mask) => Some(mask),
+        CpuAffinityMode::Auto | CpuAffinityMode::PerformanceCoresOnly => None,
+    }
+}
+
+fn apply_tuning_to_pid_tree(instance_id: Uuid, root_pid: u32, instance: &InstanceConfig) -> usize {
+    let affinity_mask = instance_affinity_mask(instance);
+    let mut pids = vec![root_pid];
+    pids.extend(find_descendant_pids(root_pid));
+
+    let mut tuned = 0usize;
+    for target_pid in pids {
+        if let Err(err) = apply_process_tuning(target_pid, affinity_mask, instance.high_priority) {
+            warn!(
+                instance_id = %instance_id,
+                pid = target_pid,
+                error = %err,
+                "failed to apply host process tuning"
+            );
+        } else {
+            tuned += 1;
+        }
+    }
+    tuned
 }
 
 fn resolve_android_gpu_mode(instance: &InstanceConfig) -> &'static str {
@@ -631,5 +671,12 @@ mod tests {
             .set_instance_efficiency_mode(Uuid::new_v4(), true)
             .unwrap_err();
         assert!(err.to_string().contains("is not running"));
+    }
+
+    #[test]
+    fn tune_running_instance_tree_returns_zero_when_not_running() {
+        let manager = InstanceManager::new();
+        let instance = InstanceConfig::default();
+        assert_eq!(manager.tune_running_instance_tree(Uuid::new_v4(), &instance), 0);
     }
 }

@@ -5,12 +5,12 @@
 <h1 align="center">AndroPlay</h1>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Rust-1.99+-00E5A3?style=for-the-badge&logo=rust&logoColor=0A0E14&labelColor=10161F" alt="Rust" />
-  <img src="https://img.shields.io/badge/Windows_11-WHPX-00E5A3?style=for-the-badge&logo=windows&logoColor=0A0E14&labelColor=10161F" alt="Windows 11 WHPX" />
-  <img src="https://img.shields.io/badge/UI-egui_%2F_eframe-00E5A3?style=for-the-badge&labelColor=10161F" alt="egui eframe" />
-  <img src="https://img.shields.io/badge/GPU-Vulkan_%2F_DX12-00E5A3?style=for-the-badge&labelColor=10161F" alt="GPU Vulkan DX12" />
-  <img src="https://img.shields.io/badge/License-GPLv3+-00E5A3?style=for-the-badge&labelColor=10161F" alt="License GPLv3+" />
-  <img src="https://img.shields.io/badge/Version-0.1.0-00E5A3?style=for-the-badge&labelColor=10161F" alt="Version 0.1.0" />
+  <img src="https://img.shields.io/badge/Rust-1.85%2B-5BC98C?style=for-the-badge&labelColor=25272B" alt="Rust" />
+  <img src="https://img.shields.io/badge/Windows_11-WHPX-8AB0FF?style=for-the-badge&labelColor=25272B" alt="Windows 11 WHPX" />
+  <img src="https://img.shields.io/badge/UI-egui_%2F_eframe-ECEDEF?style=for-the-badge&labelColor=25272B" alt="egui eframe" />
+  <img src="https://img.shields.io/badge/GPU-Vulkan_%2F_DX12-ECEDEF?style=for-the-badge&labelColor=25272B" alt="GPU Vulkan DX12" />
+  <img src="https://img.shields.io/badge/License-GPLv3%2B-ECEDEF?style=for-the-badge&labelColor=25272B" alt="License GPLv3+" />
+  <img src="https://img.shields.io/badge/Version-0.1.0-ECEDEF?style=for-the-badge&labelColor=25272B" alt="Version 0.1.0" />
 </p>
 
 <p align="center">

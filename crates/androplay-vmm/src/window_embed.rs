@@ -210,50 +210,64 @@ pub fn compute_grid_rects(count: usize, screen_w: i32, screen_h: i32) -> Vec<Win
         .collect()
 }
 
-/// Finds the first visible top-level window (`HWND` as `isize`) belonging to `pid`.
+/// Finds the first visible top-level window (`HWND` as `isize`) belonging to `pid`
+/// or any of its descendant processes.
 pub fn find_main_window_by_pid(pid: u32) -> Option<isize> {
     #[cfg(windows)]
     {
-        use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            EnumWindows, GetWindowThreadProcessId, IsWindowVisible,
-        };
-
-        struct SearchState {
-            target_pid: u32,
-            hwnd: isize,
+        if let Some(hwnd) = find_visible_window_for_exact_pid(pid) {
+            return Some(hwnd);
         }
-
-        unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
-            let state = &mut *(lparam as *mut SearchState);
-            if IsWindowVisible(hwnd) == 0 {
-                return 1;
+        for child_pid in androplay_core::find_descendant_pids(pid) {
+            if let Some(hwnd) = find_visible_window_for_exact_pid(child_pid) {
+                return Some(hwnd);
             }
-            let mut window_pid: u32 = 0;
-            GetWindowThreadProcessId(hwnd, &mut window_pid);
-            if window_pid == state.target_pid {
-                state.hwnd = hwnd as isize;
-                return 0;
-            }
-            1
         }
-
-        let mut state = SearchState {
-            target_pid: pid,
-            hwnd: 0,
-        };
-        unsafe {
-            EnumWindows(Some(enum_proc), (&mut state as *mut SearchState) as LPARAM);
-        }
-        if state.hwnd != 0 {
-            Some(state.hwnd)
-        } else {
-            None
-        }
+        None
     }
     #[cfg(not(windows))]
     {
         let _ = pid;
+        None
+    }
+}
+
+#[cfg(windows)]
+fn find_visible_window_for_exact_pid(pid: u32) -> Option<isize> {
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowThreadProcessId, IsWindowVisible,
+    };
+
+    struct SearchState {
+        target_pid: u32,
+        hwnd: isize,
+    }
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let state = &mut *(lparam as *mut SearchState);
+        if IsWindowVisible(hwnd) == 0 {
+            return 1;
+        }
+        let mut window_pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut window_pid);
+        if window_pid == state.target_pid {
+            state.hwnd = hwnd as isize;
+            return 0;
+        }
+        1
+    }
+
+    let mut state = SearchState {
+        target_pid: pid,
+        hwnd: 0,
+    };
+    unsafe {
+        EnumWindows(Some(enum_proc), (&mut state as *mut SearchState) as LPARAM);
+    }
+    if state.hwnd != 0 {
+        Some(state.hwnd)
+    } else {
         None
     }
 }

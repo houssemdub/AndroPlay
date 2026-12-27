@@ -1,8 +1,10 @@
 //! Host hardware probing and Windows process affinity/priority tuning.
 
+use std::collections::{HashMap, HashSet, VecDeque};
+
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
-use sysinfo::System;
+use sysinfo::{ProcessesToUpdate, System};
 
 /// Information about a single host GPU adapter discovered via DXGI or GDI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -590,6 +592,60 @@ pub fn set_background_efficiency(_pid: u32, _enabled: bool) -> Result<()> {
     Ok(())
 }
 
+/// Returns all descendant process IDs of `root_pid` (excluding `root_pid` itself).
+///
+/// Walks `parent()` links across all live host processes using `sysinfo::System`.
+pub fn find_descendant_pids(root_pid: u32) -> Vec<u32> {
+    if root_pid == 0 {
+        return Vec::new();
+    }
+
+    let mut sys = System::new();
+    sys.refresh_processes(ProcessesToUpdate::All, true);
+
+    let pid_parents: Vec<(u32, Option<u32>)> = sys
+        .processes()
+        .iter()
+        .map(|(pid, proc_info)| (pid.as_u32(), proc_info.parent().map(|p| p.as_u32())))
+        .collect();
+
+    collect_descendant_pids(root_pid, &pid_parents)
+}
+
+fn collect_descendant_pids(root_pid: u32, pid_parents: &[(u32, Option<u32>)]) -> Vec<u32> {
+    if root_pid == 0 {
+        return Vec::new();
+    }
+
+    let mut children_by_parent: HashMap<u32, Vec<u32>> = HashMap::new();
+    for &(pid, parent) in pid_parents {
+        if let Some(parent_pid) = parent {
+            if pid != 0 && pid != parent_pid {
+                children_by_parent.entry(parent_pid).or_default().push(pid);
+            }
+        }
+    }
+
+    let mut descendants = Vec::new();
+    let mut visited = HashSet::new();
+    visited.insert(root_pid);
+    let mut queue = VecDeque::new();
+    queue.push_back(root_pid);
+
+    while let Some(current) = queue.pop_front() {
+        if let Some(children) = children_by_parent.get(&current) {
+            for &child in children {
+                if visited.insert(child) {
+                    descendants.push(child);
+                    queue.push_back(child);
+                }
+            }
+        }
+    }
+
+    descendants
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -690,5 +746,34 @@ mod tests {
 
         let err_invalid = set_background_efficiency(u32::MAX, true).unwrap_err();
         assert!(err_invalid.to_string().contains("OpenProcess failed"));
+    }
+
+    #[test]
+    fn find_descendant_pids_walks_multi_level_tree_and_handles_cycles() {
+        let links = vec![
+            (10, Some(1)),
+            (20, Some(10)),
+            (21, Some(10)),
+            (30, Some(20)),
+            (40, Some(30)),
+            // Cycle back to 20 and self-parenting should not loop or duplicate.
+            (20, Some(40)),
+            (99, Some(99)),
+            (50, Some(2)),
+        ];
+        let mut descendants = collect_descendant_pids(10, &links);
+        descendants.sort_unstable();
+        assert_eq!(descendants, vec![20, 21, 30, 40]);
+
+        assert!(collect_descendant_pids(0, &links).is_empty());
+        assert!(collect_descendant_pids(999, &links).is_empty());
+    }
+
+    #[test]
+    fn find_descendant_pids_on_zero_and_self_is_safe() {
+        assert!(find_descendant_pids(0).is_empty());
+        let self_pid = std::process::id();
+        let descendants = find_descendant_pids(self_pid);
+        assert!(!descendants.contains(&self_pid));
     }
 }
