@@ -6,8 +6,8 @@ use std::str::FromStr;
 use std::sync::atomic::AtomicBool;
 
 use androplay_core::{
-    probe_host_hardware, AppConfig, BackendKind, FpsCap, GpuBackend, HostHardwareInfo,
-    InstanceConfig, Orientation,
+    estimate_admission, probe_host_hardware, AppConfig, BackendKind, FleetSpec, FpsCap, GpuBackend,
+    HostHardwareInfo, InstanceConfig, Orientation,
 };
 use androplay_input::archero2_default_profile;
 use androplay_store::{
@@ -15,8 +15,9 @@ use androplay_store::{
     search_entries, verify_sha256, RepoConfig, RepoKind, RepoSource, StoreEntry,
 };
 use androplay_vmm::{
-    build_launch_plan, discover_runtimes, generate_avd_config_ini, AdbClient, InstanceManager,
-    RuntimeDiscovery,
+    build_launch_plan, delete_avd_snapshot, discover_runtimes, generate_avd_config_ini,
+    list_avd_snapshots, load_avd_snapshot, run_doctor, save_avd_snapshot, AdbClient, CheckStatus,
+    InstanceManager, RuntimeDiscovery,
 };
 use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -45,8 +46,24 @@ pub struct Cli {
 pub enum Commands {
     /// Probe host CPU, RAM, GPU, display refresh rate, WHPX, and emulator runtimes.
     Probe(ProbeArgs),
+    /// Run host readiness diagnostics and report pass/warn/fail checks.
+    Doctor {
+        /// Output diagnostic report as formatted JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// List configured Android instances from AppConfig.
-    List,
+    List {
+        /// Output configured instances as formatted JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// List currently connected/running ADB devices and emulators.
+    Ps {
+        /// Output connected devices as formatted JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Create a new Android instance and save it to AppConfig.
     Create(CreateArgs),
     /// Clone an existing instance to a new name.
@@ -55,6 +72,27 @@ pub enum Commands {
     Plan(TargetArgs),
     /// Launch a configured instance via InstanceManager.
     Start(TargetArgs),
+    /// Stop a running emulator instance by name, UUID, serial, or `all`.
+    Stop {
+        /// Target instance name, UUID, ADB serial, or `all`.
+        target: String,
+    },
+    /// Manage AVD snapshots on a running emulator via ADB.
+    Snapshot {
+        /// Snapshot subcommand to execute.
+        #[command(subcommand)]
+        action: SnapshotAction,
+    },
+    /// Provision fleet instances from a `fleet.toml` file into AppConfig.
+    Up {
+        /// Path to the `fleet.toml` specification file.
+        file: PathBuf,
+    },
+    /// Remove fleet instances defined in a `fleet.toml` file from AppConfig.
+    Down {
+        /// Path to the `fleet.toml` specification file.
+        file: PathBuf,
+    },
     /// Install an APK onto a running device or emulator via ADB.
     InstallApk(InstallApkArgs),
     /// Export a built-in game keymap profile to TOML or JSON.
@@ -208,6 +246,41 @@ pub enum CliGame {
     Archero2,
 }
 
+/// Subcommands for `snapshot`.
+#[derive(Debug, Subcommand)]
+pub enum SnapshotAction {
+    /// List available AVD snapshots on the target emulator.
+    List {
+        /// Optional ADB device serial (auto-selected if exactly one online device is attached).
+        #[arg(long)]
+        serial: Option<String>,
+    },
+    /// Save the current emulator state to a named AVD snapshot.
+    Save {
+        /// Snapshot name.
+        name: String,
+        /// Optional ADB device serial (auto-selected if exactly one online device is attached).
+        #[arg(long)]
+        serial: Option<String>,
+    },
+    /// Load a named AVD snapshot on the target emulator.
+    Load {
+        /// Snapshot name.
+        name: String,
+        /// Optional ADB device serial (auto-selected if exactly one online device is attached).
+        #[arg(long)]
+        serial: Option<String>,
+    },
+    /// Delete a named AVD snapshot from the target emulator.
+    Delete {
+        /// Snapshot name.
+        name: String,
+        /// Optional ADB device serial (auto-selected if exactly one online device is attached).
+        #[arg(long)]
+        serial: Option<String>,
+    },
+}
+
 /// Subcommands for `store`.
 #[derive(Debug, Subcommand)]
 pub enum StoreAction {
@@ -290,11 +363,17 @@ fn main() -> Result<()> {
 
     match cli.command {
         Commands::Probe(args) => cmd_probe(&args),
-        Commands::List => cmd_list(&config_path),
+        Commands::Doctor { json } => cmd_doctor(json),
+        Commands::List { json } => cmd_list(&config_path, json),
+        Commands::Ps { json } => cmd_ps(json),
         Commands::Create(args) => cmd_create(&config_path, &args),
         Commands::Clone(args) => cmd_clone(&config_path, &args),
         Commands::Plan(args) => cmd_plan(&config_path, &args),
         Commands::Start(args) => cmd_start(&config_path, &args),
+        Commands::Stop { target } => cmd_stop(&config_path, &target),
+        Commands::Snapshot { action } => cmd_snapshot(&action),
+        Commands::Up { file } => cmd_up(&config_path, &file),
+        Commands::Down { file } => cmd_down(&config_path, &file),
         Commands::InstallApk(args) => cmd_install_apk(&args),
         Commands::KeymapExport(args) => cmd_keymap_export(&args),
         Commands::Store { action } => cmd_store(&action),
@@ -371,8 +450,45 @@ fn format_opt_path(path: Option<&Path>) -> String {
         .unwrap_or_else(|| "not found".to_string())
 }
 
-fn cmd_list(config_path: &Path) -> Result<()> {
+fn cmd_doctor(json: bool) -> Result<()> {
+    let hw = probe_host_hardware();
+    let runtimes = discover_runtimes();
+    let report = run_doctor(&hw, &runtimes);
+
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        for check in &report.checks {
+            let tag = match check.status {
+                CheckStatus::Pass => "PASS",
+                CheckStatus::Warn => "WARN",
+                CheckStatus::Fail => "FAIL",
+            };
+            println!("[{tag}] {}: {}", check.title, check.detail);
+            if let Some(hint) = &check.fix_hint {
+                println!("       hint: {hint}");
+            }
+        }
+        println!(
+            "Summary: {} passed, {} warned, {} failed",
+            report.passed, report.warned, report.failed
+        );
+    }
+
+    if !report.is_healthy() {
+        std::process::exit(1);
+    }
+
+    Ok(())
+}
+
+fn cmd_list(config_path: &Path, json: bool) -> Result<()> {
     let config = AppConfig::load_or_default(config_path)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&config.instances)?);
+        return Ok(());
+    }
+
     if config.instances.is_empty() {
         println!(
             "No instances configured in {}. Use `androplay-cli create <name>` to add one.",
@@ -401,6 +517,30 @@ fn cmd_list(config_path: &Path) -> Result<()> {
             fps,
             inst.gpu
         );
+    }
+
+    Ok(())
+}
+
+fn cmd_ps(json: bool) -> Result<()> {
+    let discovery = discover_runtimes();
+    let adb = AdbClient::from_discovery(&discovery)?;
+    let devices = adb.devices()?;
+
+    if json {
+        println!("{}", serde_json::to_string_pretty(&devices)?);
+        return Ok(());
+    }
+
+    if devices.is_empty() {
+        println!("No connected ADB devices or emulators found.");
+        return Ok(());
+    }
+
+    println!("Connected ADB devices ({}):", devices.len());
+    for dev in &devices {
+        let model = dev.model.as_deref().unwrap_or("-");
+        println!("- {} | {} | model: {}", dev.serial, dev.state, model);
     }
 
     Ok(())
@@ -532,6 +672,175 @@ fn cmd_start(config_path: &Path, args: &TargetArgs) -> Result<()> {
         instance.name, running.instance_id, running.backend, running.pid, running.started_at
     );
     Ok(())
+}
+
+fn cmd_stop(config_path: &Path, target: &str) -> Result<()> {
+    let discovery = discover_runtimes();
+    let adb = AdbClient::from_discovery(&discovery)?;
+    let devices = adb.devices()?;
+    let online_emulators: Vec<_> = devices
+        .iter()
+        .filter(|d| d.state == "device" && d.serial.starts_with("emulator-"))
+        .collect();
+
+    if target.eq_ignore_ascii_case("all") {
+        if online_emulators.is_empty() {
+            println!("No running ADB emulator instances found.");
+            return Ok(());
+        }
+        for dev in &online_emulators {
+            adb.run_adb(&["-s", &dev.serial, "emu", "kill"])?;
+            println!("Stopped emulator {}", dev.serial);
+        }
+        return Ok(());
+    }
+
+    let serial = if devices.iter().any(|d| d.serial == target) || target.starts_with("emulator-") {
+        target.to_string()
+    } else {
+        let config = AppConfig::load_or_default(config_path)?;
+        let instance = find_instance(&config.instances, target)?;
+        match online_emulators.len() {
+            0 => bail!(
+                "instance '{}' resolved, but no running ADB emulator was found",
+                instance.name
+            ),
+            1 => online_emulators[0].serial.clone(),
+            n => {
+                let list = online_emulators
+                    .iter()
+                    .map(|d| d.serial.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                bail!(
+                    "instance '{}' resolved, but {n} running emulators exist ({list}); pass an explicit serial",
+                    instance.name
+                );
+            }
+        }
+    };
+
+    adb.run_adb(&["-s", &serial, "emu", "kill"])?;
+    println!("Stopped emulator {serial}");
+    Ok(())
+}
+
+fn cmd_snapshot(action: &SnapshotAction) -> Result<()> {
+    let discovery = discover_runtimes();
+    let adb = AdbClient::from_discovery(&discovery)?;
+
+    match action {
+        SnapshotAction::List { serial } => {
+            let resolved = resolve_adb_serial(&adb, serial.as_deref())?;
+            let snapshots = list_avd_snapshots(&adb, &resolved)?;
+            if snapshots.is_empty() {
+                println!("No snapshots found on {resolved}.");
+                return Ok(());
+            }
+            println!("Snapshots on {resolved} ({}):", snapshots.len());
+            for snap in snapshots {
+                println!("- {} ({})", snap.name, snap.size_or_tag);
+            }
+        }
+        SnapshotAction::Save { name, serial } => {
+            let resolved = resolve_adb_serial(&adb, serial.as_deref())?;
+            let out = save_avd_snapshot(&adb, &resolved, name)?;
+            println!("Saved snapshot '{name}' on {resolved}: {out}");
+        }
+        SnapshotAction::Load { name, serial } => {
+            let resolved = resolve_adb_serial(&adb, serial.as_deref())?;
+            let out = load_avd_snapshot(&adb, &resolved, name)?;
+            println!("Loaded snapshot '{name}' on {resolved}: {out}");
+        }
+        SnapshotAction::Delete { name, serial } => {
+            let resolved = resolve_adb_serial(&adb, serial.as_deref())?;
+            let out = delete_avd_snapshot(&adb, &resolved, name)?;
+            println!("Deleted snapshot '{name}' on {resolved}: {out}");
+        }
+    }
+
+    Ok(())
+}
+
+fn cmd_up(config_path: &Path, file: &Path) -> Result<()> {
+    let spec = FleetSpec::load_from_file(file)?;
+    let fleet_instances = spec.to_instance_configs()?;
+    let mut config = AppConfig::load_or_default(config_path)?;
+
+    let mut added = 0usize;
+    let mut existing = 0usize;
+    for inst in &fleet_instances {
+        if config
+            .instances
+            .iter()
+            .any(|cur| cur.name.eq_ignore_ascii_case(&inst.name))
+        {
+            existing += 1;
+        } else {
+            config.instances.push(inst.clone());
+            added += 1;
+        }
+    }
+
+    config.save(config_path)?;
+
+    let hw = probe_host_hardware();
+    let sample_ram_mb = fleet_instances
+        .iter()
+        .map(|i| i.ram_mb)
+        .max()
+        .unwrap_or(4096);
+    let admission = estimate_admission(&hw, sample_ram_mb);
+
+    println!(
+        "Fleet '{}' provisioned to {}: {} added, {} already present ({} total in spec).",
+        spec.fleet.name,
+        config_path.display(),
+        added,
+        existing,
+        fleet_instances.len()
+    );
+    println!(
+        "Admission estimate ({} MB/instance): ~{} concurrent slot(s) available (available RAM: {} MB / {} MB total, will_swap: {}).",
+        admission.instance_ram_mb,
+        admission.estimated_slots,
+        admission.available_ram_mb,
+        admission.total_ram_mb,
+        admission.will_swap
+    );
+    Ok(())
+}
+
+fn cmd_down(config_path: &Path, file: &Path) -> Result<()> {
+    let spec = FleetSpec::load_from_file(file)?;
+    let mut config = AppConfig::load_or_default(config_path)?;
+    let before = config.instances.len();
+
+    config.instances.retain(|inst| {
+        !spec
+            .instance
+            .iter()
+            .any(|f| f.name.eq_ignore_ascii_case(&inst.name))
+    });
+
+    let removed = before.saturating_sub(config.instances.len());
+    config.save(config_path)?;
+
+    println!(
+        "Fleet '{}' down: removed {} instance(s) from {} ({} remaining).",
+        spec.fleet.name,
+        removed,
+        config_path.display(),
+        config.instances.len()
+    );
+    Ok(())
+}
+
+fn resolve_adb_serial(adb: &AdbClient, serial: Option<&str>) -> Result<String> {
+    match serial {
+        Some(s) => Ok(s.to_string()),
+        None => resolve_default_adb_serial(adb),
+    }
 }
 
 fn cmd_install_apk(args: &InstallApkArgs) -> Result<()> {
@@ -865,7 +1174,110 @@ mod tests {
         let cli =
             Cli::try_parse_from(["androplay-cli", "--config", "custom.toml", "list"]).unwrap();
         assert_eq!(cli.config, Some(PathBuf::from("custom.toml")));
-        assert!(matches!(cli.command, Commands::List));
+        assert!(matches!(cli.command, Commands::List { json: false }));
+
+        let cli_json = Cli::try_parse_from(["androplay-cli", "list", "--json"]).unwrap();
+        assert!(matches!(cli_json.command, Commands::List { json: true }));
+    }
+
+    #[test]
+    fn parse_doctor_and_ps_json() {
+        let doctor_cli = Cli::try_parse_from(["androplay-cli", "doctor", "--json"]).unwrap();
+        assert!(matches!(doctor_cli.command, Commands::Doctor { json: true }));
+
+        let doctor_default = Cli::try_parse_from(["androplay-cli", "doctor"]).unwrap();
+        assert!(matches!(
+            doctor_default.command,
+            Commands::Doctor { json: false }
+        ));
+
+        let ps_cli = Cli::try_parse_from(["androplay-cli", "ps", "--json"]).unwrap();
+        assert!(matches!(ps_cli.command, Commands::Ps { json: true }));
+
+        let ps_default = Cli::try_parse_from(["androplay-cli", "ps"]).unwrap();
+        assert!(matches!(ps_default.command, Commands::Ps { json: false }));
+    }
+
+    #[test]
+    fn parse_snapshot_subcommands() {
+        let list_cli = Cli::try_parse_from([
+            "androplay-cli",
+            "snapshot",
+            "list",
+            "--serial",
+            "emulator-5554",
+        ])
+        .unwrap();
+        match list_cli.command {
+            Commands::Snapshot {
+                action: SnapshotAction::List { serial },
+            } => assert_eq!(serial.as_deref(), Some("emulator-5554")),
+            _ => panic!("expected Snapshot List"),
+        }
+
+        let save_cli =
+            Cli::try_parse_from(["androplay-cli", "snapshot", "save", "clean-boot"]).unwrap();
+        match save_cli.command {
+            Commands::Snapshot {
+                action: SnapshotAction::Save { name, serial },
+            } => {
+                assert_eq!(name, "clean-boot");
+                assert!(serial.is_none());
+            }
+            _ => panic!("expected Snapshot Save"),
+        }
+
+        let load_cli = Cli::try_parse_from([
+            "androplay-cli",
+            "snapshot",
+            "load",
+            "clean-boot",
+            "--serial",
+            "emulator-5556",
+        ])
+        .unwrap();
+        match load_cli.command {
+            Commands::Snapshot {
+                action: SnapshotAction::Load { name, serial },
+            } => {
+                assert_eq!(name, "clean-boot");
+                assert_eq!(serial.as_deref(), Some("emulator-5556"));
+            }
+            _ => panic!("expected Snapshot Load"),
+        }
+
+        let delete_cli =
+            Cli::try_parse_from(["androplay-cli", "snapshot", "delete", "clean-boot"]).unwrap();
+        match delete_cli.command {
+            Commands::Snapshot {
+                action: SnapshotAction::Delete { name, serial },
+            } => {
+                assert_eq!(name, "clean-boot");
+                assert!(serial.is_none());
+            }
+            _ => panic!("expected Snapshot Delete"),
+        }
+    }
+
+    #[test]
+    fn parse_up_down_and_stop() {
+        let up_cli = Cli::try_parse_from(["androplay-cli", "up", "fleet.toml"]).unwrap();
+        match up_cli.command {
+            Commands::Up { file } => assert_eq!(file, PathBuf::from("fleet.toml")),
+            _ => panic!("expected Up"),
+        }
+
+        let down_cli = Cli::try_parse_from(["androplay-cli", "down", "fleet.toml"]).unwrap();
+        match down_cli.command {
+            Commands::Down { file } => assert_eq!(file, PathBuf::from("fleet.toml")),
+            _ => panic!("expected Down"),
+        }
+
+        let stop_cli = Cli::try_parse_from(["androplay-cli", "stop", "all"]).unwrap();
+        match stop_cli.command {
+            Commands::Stop { target } => assert_eq!(target, "all"),
+            _ => panic!("expected Stop"),
+        }
     }
 
     #[test]

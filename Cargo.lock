@@ -264,6 +264,7 @@ dependencies = [
  "chrono",
  "serde",
  "serde_json",
+ "sysinfo",
  "thiserror 2.0.24",
  "tracing",
  "uuid",

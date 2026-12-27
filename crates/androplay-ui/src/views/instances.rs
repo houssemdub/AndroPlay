@@ -168,6 +168,20 @@ fn render_toolbar_left(state: &mut AppState, ui: &mut Ui) {
         state.add_instance(preset_wsa_bridge(name));
         state.confirm_delete_id = None;
     }
+    if ui
+        .button("Import Fleet...")
+        .on_hover_text("Import instances from a declarative fleet.toml file")
+        .clicked()
+    {
+        state.import_fleet_file();
+    }
+    if ui
+        .button("Doctor")
+        .on_hover_text("Open System Doctor diagnostics in Runtimes & Logs")
+        .clicked()
+    {
+        state.active_tab = NavTab::RuntimesAndLogs;
+    }
 }
 
 fn render_toolbar_trailing_rtl(state: &mut AppState, ui: &mut Ui) {
@@ -502,6 +516,29 @@ fn render_hero_stage(
                         };
                         if ui.button(borderless_label).clicked() {
                             state.toggle_instance_borderless(inst.id, pid);
+                        }
+
+                        let efficiency_active = state.efficiency_instances.contains(&inst.id);
+                        let efficiency_label = if efficiency_active {
+                            "Normal Prio"
+                        } else {
+                            "Efficiency"
+                        };
+                        let eff_btn = if efficiency_active {
+                            egui::Button::new(
+                                RichText::new(efficiency_label).color(AMBER).strong(),
+                            )
+                            .rounding(Rounding::same(widget_radius(&state.theme)))
+                        } else {
+                            egui::Button::new(efficiency_label)
+                                .rounding(Rounding::same(widget_radius(&state.theme)))
+                        };
+                        if ui
+                            .add(eff_btn)
+                            .on_hover_text("Toggle Windows Background Efficiency / EcoQoS mode")
+                            .clicked()
+                        {
+                            state.toggle_efficiency_mode(inst.id);
                         }
                     } else if accent_button(ui, &state.theme, "▶ Launch").clicked() {
                         state.launch_instance_with_bootstrap(inst);

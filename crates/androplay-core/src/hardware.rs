@@ -47,6 +47,45 @@ pub struct HostHardwareInfo {
     pub whpx_supported: bool,
 }
 
+/// Summary of host memory capacity and estimated instance admission headroom.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdmissionEstimate {
+    /// Total installed physical RAM in megabytes.
+    pub total_ram_mb: u64,
+    /// Currently available physical RAM in megabytes.
+    pub available_ram_mb: u64,
+    /// RAM reserved for the host operating system in megabytes.
+    pub host_reserve_mb: u64,
+    /// Requested RAM per instance in megabytes.
+    pub instance_ram_mb: u64,
+    /// Estimated number of additional instances that can run without swapping.
+    pub estimated_slots: u32,
+    /// Whether launching a single instance is likely to cause memory swapping.
+    pub will_swap: bool,
+}
+
+/// Estimates how many instances of `instance_ram_mb` can be admitted on the host.
+pub fn estimate_admission(hw: &HostHardwareInfo, instance_ram_mb: u32) -> AdmissionEstimate {
+    let host_reserve_mb = if hw.total_ram_mb < 8192 {
+        hw.total_ram_mb / 2
+    } else {
+        6144
+    };
+    let instance_ram = instance_ram_mb as u64;
+    let will_swap = hw.available_ram_mb < (instance_ram + 1024);
+    let slot_divisor = instance_ram_mb.max(512) as u64;
+    let estimated_slots = (hw.available_ram_mb.saturating_sub(1024) / slot_divisor) as u32;
+
+    AdmissionEstimate {
+        total_ram_mb: hw.total_ram_mb,
+        available_ram_mb: hw.available_ram_mb,
+        host_reserve_mb,
+        instance_ram_mb: instance_ram,
+        estimated_slots,
+        will_swap,
+    }
+}
+
 /// Probes the host system for CPU, RAM, GPU, display refresh rate, and WHPX support.
 pub fn probe_host_hardware() -> HostHardwareInfo {
     let mut sys = System::new_all();
@@ -382,6 +421,175 @@ pub fn apply_process_tuning(
     Ok(())
 }
 
+/// RAII guard for a Windows Job Object used to enforce memory limits and lifetime cleanup.
+#[cfg(windows)]
+pub struct JobObjectGuard {
+    handle: windows_sys::Win32::Foundation::HANDLE,
+}
+
+#[cfg(windows)]
+unsafe impl Send for JobObjectGuard {}
+
+#[cfg(windows)]
+impl JobObjectGuard {
+    /// Creates a new Windows Job Object configured with optional process memory limit
+    /// and `KILL_ON_JOB_CLOSE` semantics.
+    pub fn new_for_instance(memory_limit_mb: Option<u32>, kill_on_close: bool) -> Result<Self> {
+        use windows_sys::Win32::System::JobObjects::{
+            CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOB_OBJECT_LIMIT_PROCESS_MEMORY,
+        };
+
+        let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if handle.is_null() {
+            let err = std::io::Error::last_os_error();
+            return Err(err).context("CreateJobObjectW failed");
+        }
+
+        let guard = Self { handle };
+
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        if kill_on_close {
+            info.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        }
+        if let Some(mb) = memory_limit_mb {
+            info.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+            info.ProcessMemoryLimit = (mb as usize).saturating_mul(1024 * 1024);
+        }
+
+        let ok = unsafe {
+            SetInformationJobObject(
+                guard.handle,
+                JobObjectExtendedLimitInformation,
+                (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        };
+        if ok == 0 {
+            let err = std::io::Error::last_os_error();
+            return Err(err).context("SetInformationJobObject failed");
+        }
+
+        Ok(guard)
+    }
+
+    /// Assigns a running process by PID to this Job Object.
+    pub fn assign_pid(&self, pid: u32) -> Result<()> {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+        };
+
+        if pid == 0 {
+            bail!("cannot assign system idle process (pid 0) to job object");
+        }
+
+        let proc_handle = unsafe { OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid) };
+        if proc_handle.is_null() {
+            let err = std::io::Error::last_os_error();
+            return Err(err).with_context(|| format!("OpenProcess failed for pid {pid}"));
+        }
+
+        struct ProcHandleGuard(windows_sys::Win32::Foundation::HANDLE);
+        impl Drop for ProcHandleGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    CloseHandle(self.0);
+                }
+            }
+        }
+        let _proc_guard = ProcHandleGuard(proc_handle);
+
+        let ok = unsafe { AssignProcessToJobObject(self.handle, proc_handle) };
+        if ok == 0 {
+            let err = std::io::Error::last_os_error();
+            return Err(err)
+                .with_context(|| format!("AssignProcessToJobObject failed for pid {pid}"));
+        }
+
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+impl Drop for JobObjectGuard {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            unsafe {
+                windows_sys::Win32::Foundation::CloseHandle(self.handle);
+            }
+        }
+    }
+}
+
+/// RAII guard for a Job Object (non-Windows stub).
+#[cfg(not(windows))]
+pub struct JobObjectGuard;
+
+#[cfg(not(windows))]
+impl JobObjectGuard {
+    /// Creates a new Job Object guard (non-Windows no-op).
+    pub fn new_for_instance(_memory_limit_mb: Option<u32>, _kill_on_close: bool) -> Result<Self> {
+        Ok(Self)
+    }
+
+    /// Assigns a running process by PID to this Job Object (non-Windows no-op).
+    pub fn assign_pid(&self, _pid: u32) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// Toggles background efficiency (idle priority class) for a running Windows process.
+#[cfg(windows)]
+pub fn set_background_efficiency(pid: u32, enabled: bool) -> Result<()> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, SetPriorityClass, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS,
+        PROCESS_SET_INFORMATION,
+    };
+
+    if pid == 0 {
+        bail!("cannot set background efficiency on system idle process (pid 0)");
+    }
+
+    let handle = unsafe { OpenProcess(PROCESS_SET_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        let err = std::io::Error::last_os_error();
+        return Err(err).with_context(|| format!("OpenProcess failed for pid {pid}"));
+    }
+
+    struct HandleGuard(windows_sys::Win32::Foundation::HANDLE);
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+    let _guard = HandleGuard(handle);
+
+    let priority_class = if enabled {
+        IDLE_PRIORITY_CLASS
+    } else {
+        NORMAL_PRIORITY_CLASS
+    };
+    let ok = unsafe { SetPriorityClass(handle, priority_class) };
+    if ok == 0 {
+        let err = std::io::Error::last_os_error();
+        return Err(err).with_context(|| format!("SetPriorityClass failed for pid {pid}"));
+    }
+
+    Ok(())
+}
+
+/// Toggles background efficiency mode (non-Windows stub).
+#[cfg(not(windows))]
+pub fn set_background_efficiency(_pid: u32, _enabled: bool) -> Result<()> {
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -432,5 +640,55 @@ mod tests {
     fn apply_process_tuning_on_self_succeeds() {
         let pid = std::process::id();
         apply_process_tuning(pid, Some(1), false).unwrap();
+    }
+
+    #[test]
+    fn estimate_admission_calculates_slots_and_swap_risk() {
+        let hw_large = HostHardwareInfo {
+            cpu_brand: "Test CPU".to_string(),
+            physical_cores: 8,
+            logical_cores: 16,
+            total_ram_mb: 32768,
+            available_ram_mb: 18432,
+            gpu_names: Vec::new(),
+            gpu_adapters: Vec::new(),
+            primary_refresh_hz: 60,
+            whpx_supported: true,
+        };
+        let est = estimate_admission(&hw_large, 4096);
+        assert_eq!(est.host_reserve_mb, 6144);
+        assert_eq!(est.instance_ram_mb, 4096);
+        assert!(!est.will_swap);
+        assert_eq!(est.estimated_slots, 4);
+
+        let hw_small = HostHardwareInfo {
+            total_ram_mb: 4096,
+            available_ram_mb: 2048,
+            ..hw_large
+        };
+        let est_small = estimate_admission(&hw_small, 2048);
+        assert_eq!(est_small.host_reserve_mb, 2048);
+        assert!(est_small.will_swap);
+        assert_eq!(est_small.estimated_slots, 0);
+    }
+
+    #[test]
+    fn job_object_guard_creation_and_drop_succeeds() {
+        let guard = JobObjectGuard::new_for_instance(Some(2048), true)
+            .expect("JobObjectGuard creation should succeed");
+        drop(guard);
+
+        let unlimited = JobObjectGuard::new_for_instance(None, false)
+            .expect("unlimited JobObjectGuard creation should succeed");
+        drop(unlimited);
+    }
+
+    #[test]
+    fn set_background_efficiency_rejects_invalid_pids() {
+        let err_zero = set_background_efficiency(0, true).unwrap_err();
+        assert!(err_zero.to_string().contains("pid 0"));
+
+        let err_invalid = set_background_efficiency(u32::MAX, true).unwrap_err();
+        assert!(err_invalid.to_string().contains("OpenProcess failed"));
     }
 }

@@ -8,9 +8,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use androplay_core::{
-    format_duration_hms, probe_host_hardware, AccountStore, AppConfig, BackendKind,
-    CpuAffinityMode, FpsCap, GoogleAccount, GpuBackend, HostHardwareInfo, InstanceConfig,
-    Orientation, ThemeConfig,
+    estimate_admission, format_duration_hms, probe_host_hardware, AccountStore, AdmissionEstimate,
+    AppConfig, BackendKind, CpuAffinityMode, FleetSpec, FpsCap, GoogleAccount, GpuBackend,
+    HostHardwareInfo, InstanceConfig, Orientation, ThemeConfig,
 };
 use androplay_input::{
     archero2_default_profile, blank_portrait_preset, poll_all_xinput, GameInputProfile,
@@ -23,9 +23,9 @@ use androplay_store::{
 use androplay_vmm::{
     arrange_windows_grid, clone_avd_data, create_avd_if_missing, delete_avd_snapshot,
     discover_runtimes, find_main_window_by_pid, install_qemu_via_winget, list_avd_snapshots,
-    load_avd_snapshot, sanitize_avd_name, save_avd_snapshot, set_windows_gpu_preference,
-    toggle_borderless_window, AdbClient, AdbDevice, GfxFrameStats, InstanceManager,
-    RuntimeDiscovery, SnapshotInfo,
+    load_avd_snapshot, run_doctor, sanitize_avd_name, save_avd_snapshot,
+    set_windows_gpu_preference, toggle_borderless_window, AdbClient, AdbDevice, DoctorReport,
+    GfxFrameStats, InstanceManager, RuntimeDiscovery, SnapshotInfo,
 };
 use chrono::Utc;
 use egui::{Color32, TextureHandle};
@@ -233,6 +233,8 @@ pub struct AppState {
     pub host_info: HostHardwareInfo,
     /// Discovered Android/QEMU/crosvm/WSA runtimes.
     pub runtimes: RuntimeDiscovery,
+    /// Host readiness diagnostic report from `run_doctor`.
+    pub doctor_report: DoctorReport,
     /// Currently attached ADB devices.
     pub adb_devices: Vec<AdbDevice>,
     /// Selected online ADB serials for multi-instance Sync-Input keymapping.
@@ -241,6 +243,8 @@ pub struct AppState {
     pub instance_manager: InstanceManager,
     /// Running instance IDs currently toggled into Borderless Play Mode.
     pub borderless_instances: HashSet<Uuid>,
+    /// Running instance IDs currently toggled into Background Efficiency Mode.
+    pub efficiency_instances: HashSet<Uuid>,
     /// Cached AVD snapshots for the active online emulator.
     pub snapshots: Vec<SnapshotInfo>,
     /// Draft snapshot name for saving a new AVD snapshot.
@@ -379,6 +383,7 @@ impl AppState {
 
         let host_info = probe_host_hardware();
         let runtimes = discover_runtimes();
+        let doctor_report = run_doctor(&host_info, &runtimes);
         let adb_devices = Vec::new();
 
         let custom_affinity_hex = config
@@ -490,10 +495,12 @@ impl AppState {
             applied_theme_snapshot: Some(theme),
             host_info,
             runtimes,
+            doctor_report,
             adb_devices,
             sync_serials: Vec::new(),
             instance_manager: InstanceManager::new(),
             borderless_instances: HashSet::new(),
+            efficiency_instances: HashSet::new(),
             snapshots: Vec::new(),
             new_snapshot_name: String::new(),
             selected_instance: 0,
@@ -886,6 +893,87 @@ impl AppState {
         );
     }
 
+    /// Re-probes host hardware and runtimes, updates `doctor_report`, and logs a summary.
+    pub fn refresh_doctor(&mut self) {
+        self.host_info = probe_host_hardware();
+        self.runtimes = discover_runtimes();
+        let _ = self.telemetry_wake_tx.send(self.runtimes.adb_path.clone());
+        self.doctor_report = run_doctor(&self.host_info, &self.runtimes);
+        let level = if self.doctor_report.failed > 0 {
+            StatusLevel::Error
+        } else if self.doctor_report.warned > 0 {
+            StatusLevel::Warning
+        } else {
+            StatusLevel::Success
+        };
+        self.notify(
+            level,
+            format!(
+                "Doctor: {} passed · {} warn · {} fail",
+                self.doctor_report.passed, self.doctor_report.warned, self.doctor_report.failed
+            ),
+        );
+    }
+
+    /// Toggles Background Efficiency Mode on or off for a running instance.
+    pub fn toggle_efficiency_mode(&mut self, id: Uuid) {
+        let enable = !self.efficiency_instances.contains(&id);
+        match self.instance_manager.set_instance_efficiency_mode(id, enable) {
+            Ok(()) => {
+                if enable {
+                    self.efficiency_instances.insert(id);
+                    self.notify(
+                        StatusLevel::Info,
+                        "Switched instance to Background Efficiency Mode",
+                    );
+                } else {
+                    self.efficiency_instances.remove(&id);
+                    self.notify(
+                        StatusLevel::Success,
+                        "Restored instance to Normal Priority",
+                    );
+                }
+            }
+            Err(err) => self.notify(
+                StatusLevel::Error,
+                format!("Failed to toggle efficiency mode: {err}"),
+            ),
+        }
+    }
+
+    /// Opens a file dialog to import a `fleet.toml` [`FleetSpec`], appends its instances, and saves config.
+    pub fn import_fleet_file(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("Fleet TOML", &["toml"])
+            .pick_file()
+        {
+            match FleetSpec::load_from_file(&path).and_then(|spec| spec.to_instance_configs()) {
+                Ok(instances) => {
+                    let count = instances.len();
+                    self.config.instances.extend(instances);
+                    self.save_config();
+                    self.notify(
+                        StatusLevel::Success,
+                        format!("Imported {count} fleet instance(s) from {}", path.display()),
+                    );
+                }
+                Err(err) => self.notify(
+                    StatusLevel::Error,
+                    format!("Failed to import fleet: {err}"),
+                ),
+            }
+        }
+    }
+
+    /// Estimates host memory admission capacity for the currently selected instance's RAM allocation.
+    pub fn admission_estimate_for_selected(&self) -> AdmissionEstimate {
+        let selected_ram_mb = self
+            .current_instance()
+            .map(|inst| inst.ram_mb)
+            .unwrap_or(4096);
+        estimate_admission(&self.host_info, selected_ram_mb)
+    }
+
     /// Validates backend prerequisites, bootstraps AVDs if needed, and launches `inst`.
     pub fn launch_instance_with_bootstrap(&mut self, inst: &InstanceConfig) {
         if inst.backend == BackendKind::QemuWhpx {
@@ -944,6 +1032,7 @@ impl AppState {
         match self.instance_manager.stop_instance(id) {
             Ok(elapsed) => {
                 self.borderless_instances.remove(&id);
+                self.efficiency_instances.remove(&id);
                 if let Some(cfg_inst) = self.config.instances.iter_mut().find(|i| i.id == id) {
                     cfg_inst.total_runtime_secs =
                         cfg_inst.total_runtime_secs.saturating_add(elapsed);
@@ -994,6 +1083,7 @@ impl AppState {
         let mut error_count = 0usize;
         for (id, res) in results {
             self.borderless_instances.remove(&id);
+            self.efficiency_instances.remove(&id);
             match res {
                 Ok(elapsed) => {
                     stopped_count += 1;

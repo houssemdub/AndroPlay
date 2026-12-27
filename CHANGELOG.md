@@ -5,6 +5,14 @@ All notable changes to **AndroPlay** are documented in this file.
 ## [Unreleased]
 
 ### Added
+- **System Doctor, Fleet-as-Code, Admission Control & Job Objects (`androplay-core`, `androplay-vmm`, `androplay-cli`, `androplay-ui`)**
+  - `FleetSpec` (`fleet.toml` parser & `to_instance_configs`) for declarative multi-instance fleets (`androplay-cli up/down`).
+  - `estimate_admission` (`AdmissionEstimate`) for RAM headroom & swap-risk prediction, plus live capacity badge in the UI top bar.
+  - `JobObjectGuard` (Windows Job Objects with `KILL_ON_JOB_CLOSE` + process memory caps) and `set_background_efficiency` (`IDLE_PRIORITY_CLASS` / `NORMAL_PRIORITY_CLASS`) wired into `InstanceManager`.
+  - `run_doctor` (`DoctorReport`) checking WHPX, DXGI GPU/VRAM, disk space, runtime binaries, ADB port `5037`, and RAM headroom, surfaced in the **Runtimes & Logs** System Doctor card and `androplay-cli doctor [--json]`.
+  - `create_linked_clone_qcow2` for thin `qcow2` backing-file clones when `qemu-img.exe` is available.
+  - Full CLI parity in `androplay-cli`: `doctor [--json]`, `list --json`, `ps [--json]`, `stop <target|all>`, `snapshot <list|save|load|delete>`, `up <fleet.toml>`, and `down <fleet.toml>`.
+  - **Import Fleet...**, **Doctor** shortcut, and **Efficiency** toggle in the **Instances** view.
 - **Graphics & Advanced GPU Studio (`androplay-core`, `androplay-vmm`, `androplay-ui`)**
   - DXGI GPU adapter enumeration (`GpuAdapterInfo` in `probe_host_hardware`) reporting adapter index, vendor ID, dedicated VRAM, shared memory, and discrete/software flags.
   - Backwards-compatible `AdvancedGraphicsConfig` (`gpu_adapter_index`, `gpu_power_mode`, `angle_backend`, `vulkan_enabled`, `gl_es_version`, `render_scale`, `msaa_samples`, `anisotropic_filtering`, `astc_decoding`, `texture_compression`, `vsync`, `triple_buffering`, `low_latency_present`, `shader_cache`, `gpu_cache_size_mb`, `hw_video_decode`, `spoof_gpu_renderer`, `spoof_gpu_vendor`) and `apply_graphics_preset` (`EsportsLowLatency`, `MaxFidelity`, `Balanced120Fps`, `MultiInstanceLite`).

@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::process::{Child, Command};
 
 use androplay_core::{
-    apply_process_tuning, AngleBackend, BackendKind, CpuAffinityMode, GlEsVersion, GpuBackend,
-    InstanceConfig,
+    apply_process_tuning, set_background_efficiency, AngleBackend, BackendKind, CpuAffinityMode,
+    GlEsVersion, GpuBackend, InstanceConfig, JobObjectGuard,
 };
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
@@ -59,6 +59,8 @@ impl RunningInstance {
 struct ManagedProcess {
     child: Child,
     info: RunningInstance,
+    #[allow(dead_code)]
+    job_object: Option<JobObjectGuard>,
 }
 
 /// Manages spawned emulator child processes and applies host process tuning.
@@ -159,6 +161,32 @@ impl InstanceManager {
             );
         }
 
+        let memory_limit_mb = instance.ram_mb.saturating_add(1024);
+        let job_object = match JobObjectGuard::new_for_instance(Some(memory_limit_mb), true) {
+            Ok(guard) => {
+                if let Err(err) = guard.assign_pid(pid) {
+                    warn!(
+                        instance_id = %instance.id,
+                        pid,
+                        error = %err,
+                        "failed to assign process to Windows Job Object"
+                    );
+                    None
+                } else {
+                    Some(guard)
+                }
+            }
+            Err(err) => {
+                warn!(
+                    instance_id = %instance.id,
+                    pid,
+                    error = %err,
+                    "failed to create Windows Job Object for instance"
+                );
+                None
+            }
+        };
+
         let info = RunningInstance {
             instance_id: instance.id,
             pid,
@@ -172,6 +200,7 @@ impl InstanceManager {
             ManagedProcess {
                 child,
                 info: info.clone(),
+                job_object,
             },
         );
 
@@ -226,6 +255,14 @@ impl InstanceManager {
     pub fn active_instances(&mut self) -> Vec<RunningInstance> {
         self.reap_exited();
         self.processes.values().map(|p| p.info.clone()).collect()
+    }
+
+    /// Toggles Windows background efficiency mode (idle vs normal priority) for a running instance.
+    pub fn set_instance_efficiency_mode(&self, id: Uuid, enabled: bool) -> Result<()> {
+        let Some(managed) = self.processes.get(&id) else {
+            bail!("instance {id} is not running");
+        };
+        set_background_efficiency(managed.info.pid, enabled)
     }
 
     /// Reaps any exited child processes and returns `(instance_id, elapsed_secs)` for each
@@ -585,5 +622,14 @@ mod tests {
         let drained = manager.take_recently_exited();
         assert_eq!(drained, vec![(id, 42)]);
         assert!(manager.take_recently_exited().is_empty());
+    }
+
+    #[test]
+    fn set_instance_efficiency_mode_errors_when_not_running() {
+        let manager = InstanceManager::new();
+        let err = manager
+            .set_instance_efficiency_mode(Uuid::new_v4(), true)
+            .unwrap_err();
+        assert!(err.to_string().contains("is not running"));
     }
 }

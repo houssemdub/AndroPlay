@@ -1,8 +1,9 @@
 //! Sleek 44px top command bar with branding, breadcrumbs, hardware status badges, and Save CTA.
 
+use androplay_core::AdmissionEstimate;
 use egui::{Align, Color32, Frame, Label, Layout, Margin, RichText, Sense, Stroke, Vec2};
 
-use crate::state::{AppState, NavTab, AMBER, GREEN};
+use crate::state::{AppState, NavTab, AMBER, GREEN, RED};
 use crate::theme_apply::rgba_to_color32;
 use crate::ui_kit::{accent_button, compact_gpu_label, pill_badge, status_badge};
 
@@ -62,6 +63,24 @@ pub fn render_top_bar(state: &mut AppState, ctx: &egui::Context) {
                         status_badge(ui, "", &gpu_label, muted, false);
                     }
                 }
+
+                let admission = state.admission_estimate_for_selected();
+                let (adm_glyph, adm_label, adm_color) = admission_badge_spec(&admission);
+                let adm_resp = ui.horizontal(|ui| {
+                    status_badge(ui, adm_glyph, &adm_label, adm_color, false);
+                });
+                ui.interact(
+                    adm_resp.response.rect,
+                    ui.id().with("top_bar_admission_tooltip"),
+                    Sense::hover(),
+                )
+                .on_hover_text(format!(
+                    "Admission headroom: ~{} slot(s) at {} MB/instance ({} MB / {} MB RAM free)",
+                    admission.estimated_slots,
+                    admission.instance_ram_mb,
+                    admission.available_ram_mb,
+                    admission.total_ram_mb
+                ));
 
                 // Allocate remaining left width so branding/breadcrumb truncate cleanly without clipping Save.
                 let remaining = ui.available_size();
@@ -138,6 +157,25 @@ fn hz_badge_spec(hz: u32, mid_accent: Color32) -> (&'static str, Color32) {
     (glyph, color)
 }
 
+fn admission_badge_spec(est: &AdmissionEstimate) -> (&'static str, String, Color32) {
+    if est.will_swap {
+        if est.estimated_slots == 0 {
+            ("!", "Swap Risk".to_string(), RED)
+        } else {
+            ("▲", "Low RAM".to_string(), AMBER)
+        }
+    } else if est.estimated_slots >= 2 {
+        ("●", format!("~{} slots", est.estimated_slots), GREEN)
+    } else {
+        let noun = if est.estimated_slots == 1 {
+            "slot"
+        } else {
+            "slots"
+        };
+        ("▲", format!("~{} {noun}", est.estimated_slots), AMBER)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use androplay_vmm::AdbDevice;
@@ -173,5 +211,47 @@ mod tests {
         assert_eq!(hz_badge_spec(120, mid), ("✓", GREEN));
         assert_eq!(hz_badge_spec(90, mid), ("▲", mid));
         assert_eq!(hz_badge_spec(60, mid), ("▲", AMBER));
+    }
+
+    #[test]
+    fn admission_badge_spec_handles_headroom_and_swap_risk() {
+        let healthy = AdmissionEstimate {
+            total_ram_mb: 32768,
+            available_ram_mb: 20480,
+            host_reserve_mb: 6144,
+            instance_ram_mb: 4096,
+            estimated_slots: 4,
+            will_swap: false,
+        };
+        assert_eq!(
+            admission_badge_spec(&healthy),
+            ("●", "~4 slots".to_string(), GREEN)
+        );
+
+        let swap_risk = AdmissionEstimate {
+            total_ram_mb: 8192,
+            available_ram_mb: 1500,
+            host_reserve_mb: 6144,
+            instance_ram_mb: 4096,
+            estimated_slots: 0,
+            will_swap: true,
+        };
+        assert_eq!(
+            admission_badge_spec(&swap_risk),
+            ("!", "Swap Risk".to_string(), RED)
+        );
+
+        let low_ram = AdmissionEstimate {
+            total_ram_mb: 8192,
+            available_ram_mb: 4500,
+            host_reserve_mb: 6144,
+            instance_ram_mb: 4096,
+            estimated_slots: 1,
+            will_swap: true,
+        };
+        assert_eq!(
+            admission_badge_spec(&low_ram),
+            ("▲", "Low RAM".to_string(), AMBER)
+        );
     }
 }

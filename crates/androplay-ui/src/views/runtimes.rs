@@ -4,13 +4,14 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use androplay_vmm::{CheckStatus, DoctorReport};
 use egui::{Color32, FontFamily, FontId, Layout, RichText, TextEdit, Ui};
 
 use crate::state::{AppState, LogFilter, StatusLevel, AMBER, GREEN, RED};
 use crate::theme_apply::rgba_to_color32;
 use crate::ui_kit::{
-    accent_button, card_frame, page_header, section_header, segmented_pill, status_badge,
-    subtle_divider,
+    accent_button, card_frame, page_header, pill_badge, section_header, segmented_pill,
+    status_badge, subtle_divider,
 };
 
 /// Semantic severity category derived from an activity log line.
@@ -37,10 +38,102 @@ pub fn render_runtimes_view(state: &mut AppState, ui: &mut Ui) {
     );
     ui.add_space(10.0);
 
+    render_system_doctor_card(state, ui);
+    ui.add_space(10.0);
+
     render_runtime_health_matrix(state, ui);
     ui.add_space(10.0);
 
     render_terminal_log_console(state, ui);
+}
+
+fn doctor_health_badge(report: &DoctorReport) -> (&'static str, Color32) {
+    if report.failed > 0 {
+        ("ISSUES FOUND", RED)
+    } else if report.warned > 0 {
+        ("WARNINGS", AMBER)
+    } else {
+        ("HEALTHY", GREEN)
+    }
+}
+
+fn check_status_badge(status: CheckStatus) -> (&'static str, Color32) {
+    match status {
+        CheckStatus::Pass => ("[PASS]", GREEN),
+        CheckStatus::Warn => ("[WARN]", AMBER),
+        CheckStatus::Fail => ("[FAIL]", RED),
+    }
+}
+
+fn render_system_doctor_card(state: &mut AppState, ui: &mut Ui) {
+    let theme = state.theme.clone();
+    let primary = rgba_to_color32(theme.text_primary);
+    let muted = rgba_to_color32(theme.text_muted);
+
+    let mut rerun_clicked = false;
+    let mut pin_gpu_clicked = false;
+
+    card_frame(&theme, false).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            section_header(ui, &theme, "DOC", "System Doctor (androplay doctor)");
+            ui.add_space(6.0);
+            let (health_label, health_color) = doctor_health_badge(&state.doctor_report);
+            pill_badge(ui, health_label, health_color, true);
+            ui.label(
+                RichText::new(format!(
+                    "{} passed · {} warn · {} fail",
+                    state.doctor_report.passed,
+                    state.doctor_report.warned,
+                    state.doctor_report.failed
+                ))
+                .size(12.0)
+                .color(muted),
+            );
+
+            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                if accent_button(ui, &theme, "Re-run Doctor").clicked() {
+                    rerun_clicked = true;
+                }
+                if ui
+                    .button("Pin Discrete GPU")
+                    .on_hover_text("Pin Windows High-Performance GPU preference for emulators")
+                    .clicked()
+                {
+                    pin_gpu_clicked = true;
+                }
+            });
+        });
+
+        subtle_divider(ui, &theme);
+
+        for check in &state.doctor_report.checks {
+            let (badge_text, badge_color) = check_status_badge(check.status);
+            ui.horizontal_wrapped(|ui| {
+                pill_badge(ui, badge_text, badge_color, false);
+                ui.label(RichText::new(&check.title).color(primary).strong());
+                ui.label(RichText::new("—").color(muted));
+                ui.label(RichText::new(&check.detail).color(muted));
+            });
+            if let Some(hint) = &check.fix_hint {
+                ui.horizontal(|ui| {
+                    ui.add_space(56.0);
+                    ui.label(
+                        RichText::new(format!("Fix: {hint}"))
+                            .size(11.5)
+                            .color(muted),
+                    );
+                });
+            }
+            ui.add_space(4.0);
+        }
+    });
+
+    if rerun_clicked {
+        state.refresh_doctor();
+    }
+    if pin_gpu_clicked {
+        state.pin_discrete_gpu_in_windows();
+    }
 }
 
 fn render_runtime_health_matrix(state: &mut AppState, ui: &mut Ui) {
@@ -418,5 +511,41 @@ mod tests {
         let errors = filter_logs(&entries, LogFilter::Errors, "");
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0], "ADB devices query failed: timeout");
+    }
+
+    #[test]
+    fn doctor_health_and_check_badges_map_status_correctly() {
+        use androplay_vmm::DoctorCheck;
+
+        let healthy = DoctorReport::from_checks(vec![DoctorCheck {
+            id: "whpx".into(),
+            title: "WHPX".into(),
+            status: CheckStatus::Pass,
+            detail: "OK".into(),
+            fix_hint: None,
+        }]);
+        assert_eq!(doctor_health_badge(&healthy), ("HEALTHY", GREEN));
+
+        let warned = DoctorReport::from_checks(vec![DoctorCheck {
+            id: "gpu".into(),
+            title: "GPU".into(),
+            status: CheckStatus::Warn,
+            detail: "Low VRAM".into(),
+            fix_hint: None,
+        }]);
+        assert_eq!(doctor_health_badge(&warned), ("WARNINGS", AMBER));
+
+        let failed = DoctorReport::from_checks(vec![DoctorCheck {
+            id: "whpx".into(),
+            title: "WHPX".into(),
+            status: CheckStatus::Fail,
+            detail: "Disabled".into(),
+            fix_hint: Some("Enable WHPX".into()),
+        }]);
+        assert_eq!(doctor_health_badge(&failed), ("ISSUES FOUND", RED));
+
+        assert_eq!(check_status_badge(CheckStatus::Pass), ("[PASS]", GREEN));
+        assert_eq!(check_status_badge(CheckStatus::Warn), ("[WARN]", AMBER));
+        assert_eq!(check_status_badge(CheckStatus::Fail), ("[FAIL]", RED));
     }
 }

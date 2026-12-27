@@ -4,6 +4,7 @@ pub mod adb;
 pub mod backend;
 pub mod bootstrap;
 pub mod discovery;
+pub mod doctor;
 pub mod gpu_tuning;
 pub mod snapshots;
 pub mod window_embed;
@@ -16,10 +17,11 @@ pub use backend::{
     build_launch_plan, generate_avd_config_ini, InstanceManager, LaunchPlan, RunningInstance,
 };
 pub use bootstrap::{
-    androplay_sdk_dir, clone_avd_data, create_avd_if_missing, install_qemu_via_winget,
-    merge_config_ini, sanitize_avd_name,
+    androplay_sdk_dir, clone_avd_data, create_avd_if_missing, create_linked_clone_qcow2,
+    install_qemu_via_winget, merge_config_ini, sanitize_avd_name,
 };
 pub use discovery::{discover_runtimes, RuntimeDiscovery};
+pub use doctor::{run_doctor, CheckStatus, DoctorCheck, DoctorReport};
 pub use gpu_tuning::{format_gpu_preference_value, set_windows_gpu_preference};
 pub use snapshots::{
     delete_avd_snapshot, list_avd_snapshots, load_avd_snapshot, parse_avd_snapshot_list,

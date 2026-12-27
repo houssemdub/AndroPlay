@@ -313,6 +313,63 @@ pub fn merge_config_ini(existing: &str, overrides: &str) -> String {
     result.join("\n")
 }
 
+/// Creates a linked QCOW2 overlay disk backed by `base_qcow2` using `qemu-img`.
+///
+/// Validates that `base_qcow2` exists, ensures `overlay_qcow2`'s parent directory exists,
+/// and invokes `qemu-img create -f qcow2 -F qcow2 -b <base> <overlay>`.
+pub fn create_linked_clone_qcow2(
+    base_qcow2: &Path,
+    overlay_qcow2: &Path,
+    qemu_img_exe: Option<&Path>,
+) -> Result<()> {
+    if !base_qcow2.exists() {
+        bail!("base qcow2 image not found: {}", base_qcow2.display());
+    }
+
+    if let Some(parent) = overlay_qcow2.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).with_context(|| {
+                format!(
+                    "failed to create overlay parent directory {}",
+                    parent.display()
+                )
+            })?;
+        }
+    }
+
+    let exe = qemu_img_exe
+        .context("qemu-img.exe not found; install QEMU to create linked qcow2 clones")?;
+
+    let output = Command::new(exe)
+        .arg("create")
+        .arg("-f")
+        .arg("qcow2")
+        .arg("-F")
+        .arg("qcow2")
+        .arg("-b")
+        .arg(base_qcow2)
+        .arg(overlay_qcow2)
+        .output()
+        .with_context(|| format!("failed to execute {}", exe.display()))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let detail = if !stderr.trim().is_empty() {
+            stderr.trim()
+        } else {
+            stdout.trim()
+        };
+        bail!(
+            "qemu-img create failed ({}): {}",
+            output.status,
+            detail
+        );
+    }
+
+    Ok(())
+}
+
 /// Collects candidate SDK root directories to search for installed system images.
 fn candidate_sdk_roots(discovery: &RuntimeDiscovery) -> Vec<PathBuf> {
     let mut roots = vec![androplay_sdk_dir()];
@@ -474,6 +531,26 @@ disk.dataPartition.size=6442450944";
 
         let dst_cfg = fs::read_to_string(dst_dir.join("config.ini")).unwrap();
         assert!(dst_cfg.contains("AvdId = Cloned_AVD"));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn create_linked_clone_qcow2_errors_on_missing_base_or_qemu_img() {
+        let tmp = env::temp_dir().join(format!("androplay_qcow2_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+
+        let missing_base = tmp.join("missing.qcow2");
+        let overlay = tmp.join("nested").join("overlay.qcow2");
+
+        let err_base = create_linked_clone_qcow2(&missing_base, &overlay, None).unwrap_err();
+        assert!(err_base.to_string().contains("base qcow2 image not found"));
+
+        let base = tmp.join("base.qcow2");
+        fs::write(&base, b"qcow2-stub").unwrap();
+        let err_exe = create_linked_clone_qcow2(&base, &overlay, None).unwrap_err();
+        assert!(err_exe.to_string().contains("qemu-img.exe not found"));
+        assert!(overlay.parent().unwrap().is_dir());
 
         let _ = fs::remove_dir_all(&tmp);
     }

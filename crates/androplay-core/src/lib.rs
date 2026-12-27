@@ -2,6 +2,7 @@
 
 pub mod accounts;
 pub mod config;
+pub mod fleet;
 pub mod hardware;
 pub mod theme;
 
@@ -12,5 +13,11 @@ pub use config::{
     GlEsVersion, GpuBackend, GpuPowerMode, GraphicsPresetKind, InstanceConfig, Orientation,
     TextureCompressionMode,
 };
-pub use hardware::{apply_process_tuning, probe_host_hardware, GpuAdapterInfo, HostHardwareInfo};
+pub use fleet::{
+    FleetDefaults, FleetDisplay, FleetHeader, FleetInstanceDef, FleetProvision, FleetSpec,
+};
+pub use hardware::{
+    apply_process_tuning, estimate_admission, probe_host_hardware, set_background_efficiency,
+    AdmissionEstimate, GpuAdapterInfo, HostHardwareInfo, JobObjectGuard,
+};
 pub use theme::ThemeConfig;

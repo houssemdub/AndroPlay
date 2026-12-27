@@ -15,6 +15,44 @@ androplay-cli.exe probe --json
 Lists all configured instances in `%LOCALAPPDATA%\AndroPlay\config.toml`.
 ```powershell
 androplay-cli.exe list
+androplay-cli.exe list --json
+```
+
+### `doctor`
+Runs pre-flight system diagnostics (WHPX, DXGI GPU, disk space, runtimes, ADB port `5037`, RAM headroom).
+```powershell
+androplay-cli.exe doctor
+androplay-cli.exe doctor --json
+```
+
+### `ps`
+Lists connected/running ADB devices.
+```powershell
+androplay-cli.exe ps
+androplay-cli.exe ps --json
+```
+
+### `stop`
+Stops a running emulator instance by name, UUID, ADB serial, or `all`.
+```powershell
+androplay-cli.exe stop "Gaming_Portrait_1"
+androplay-cli.exe stop all
+```
+
+### `snapshot`
+Manages AVD snapshots on a running emulator instance.
+```powershell
+androplay-cli.exe snapshot list
+androplay-cli.exe snapshot save clean-state
+androplay-cli.exe snapshot load clean-state
+androplay-cli.exe snapshot delete clean-state
+```
+
+### `up` / `down`
+Provisions or removes a declarative `fleet.toml` fleet.
+```powershell
+androplay-cli.exe up .\fleet.toml
+androplay-cli.exe down .\fleet.toml
 ```
 
 ### `create`
