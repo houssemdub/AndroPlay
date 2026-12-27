@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="AndroPlay"
+           Manufacturer="AndroPlay Contributors"
+           Version="0.1.0.0"
+           UpgradeCode="6E2A8F9B-4C31-4E5B-9A2D-8B7C1E4F9D01"
+           Scope="perMachine">
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="AndroPlayIcon.exe" SourceFile="assets\androplay.ico" />
+    <Property Id="ARPPRODUCTICON" Value="AndroPlayIcon.exe" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/houssemdub/AndroPlay" />
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+
+    <WixVariable Id="WixUILicenseRtf" Value="installer\License.rtf" />
+    <WixVariable Id="WixUIBannerBmp" Value="installer\banner.bmp" />
+    <WixVariable Id="WixUIDialogBmp" Value="installer\dialog.bmp" />
+
+    <ui:WixUI Id="WixUI_InstallDir" />
+
+    <Feature Id="MainApplication" Title="AndroPlay" Level="1">
+      <ComponentGroupRef Id="AppBinaries" />
+      <ComponentRef Id="StartMenuShortcut" />
+      <ComponentRef Id="DesktopShortcut" />
+      <ComponentRef Id="PathEnvEntry" />
+    </Feature>
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="AndroPlay" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="AndroPlay" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="DesktopFolder" />
+
+    <ComponentGroup Id="AppBinaries" Directory="INSTALLFOLDER">
+      <Component Id="AndroPlayGui" Guid="A3C1E7D4-2B18-4D90-9A11-5B8A0F2C1101">
+        <File Id="AndroPlayExe" Source="target\release\androplay.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="AndroPlayCli" Guid="B4D2F8E5-3C29-4E01-AB22-6C9B103D2202">
+        <File Id="AndroPlayCliExe" Source="target\release\androplay-cli.exe" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Component Id="PathEnvEntry" Directory="INSTALLFOLDER" Guid="C5E309F6-4D3A-4F12-BC33-7D0C214E3303">
+      <RegistryValue Root="HKLM"
+                     Key="Software\AndroPlay"
+                     Name="InstallDir"
+                     Type="string"
+                     Value="[INSTALLFOLDER]"
+                     KeyPath="yes" />
+      <Environment Id="AndroPlayPath"
+                   Name="PATH"
+                   Value="[INSTALLFOLDER]"
+                   Permanent="no"
+                   Part="last"
+                   Action="set"
+                   System="yes" />
+    </Component>
+
+    <Component Id="StartMenuShortcut" Directory="ApplicationProgramsFolder" Guid="D6F41007-5E4B-4023-CD44-8E1D325F4404">
+      <Shortcut Id="AndroPlayStartMenu"
+                Name="AndroPlay"
+                Description="GPU-accelerated Rust Android emulator manager &amp; gaming input studio"
+                Target="[INSTALLFOLDER]androplay.exe"
+                WorkingDirectory="INSTALLFOLDER"
+                Icon="AndroPlayIcon.exe" />
+      <RemoveFolder Id="RemoveProgramsFolder" On="uninstall" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\AndroPlay"
+                     Name="StartMenuShortcut"
+                     Type="integer"
+                     Value="1"
+                     KeyPath="yes" />
+    </Component>
+
+    <Component Id="DesktopShortcut" Directory="DesktopFolder" Guid="E7052118-6F5C-4134-DE55-9F2E43605505">
+      <Shortcut Id="AndroPlayDesktop"
+                Name="AndroPlay"
+                Description="Launch AndroPlay"
+                Target="[INSTALLFOLDER]androplay.exe"
+                WorkingDirectory="INSTALLFOLDER"
+                Icon="AndroPlayIcon.exe" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\AndroPlay"
+                     Name="DesktopShortcut"
+                     Type="integer"
+                     Value="1"
+                     KeyPath="yes" />
+    </Component>
+  </Package>
+</Wix>
