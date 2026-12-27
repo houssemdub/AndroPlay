@@ -421,6 +421,46 @@ impl Default for DeviceProfile {
     }
 }
 
+/// Persisted window geometry and presentation preferences for an instance viewport.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedWindowBounds {
+    /// Saved window X position in virtual screen coordinates, if known.
+    pub x: Option<i32>,
+    /// Saved window Y position in virtual screen coordinates, if known.
+    pub y: Option<i32>,
+    /// Saved client/window width in logical pixels.
+    pub width: u32,
+    /// Saved client/window height in logical pixels.
+    pub height: u32,
+    /// Whether the window was maximized when last closed.
+    pub maximized: bool,
+    /// Whether the window stays above other normal windows.
+    pub always_on_top: bool,
+    /// Whether the window uses borderless presentation.
+    pub borderless: bool,
+    /// Whether resizing preserves the guest display aspect ratio.
+    pub aspect_locked: bool,
+    /// User-selected viewport zoom/scale percentage (e.g., `100` for 100%).
+    pub scale_percent: u16,
+}
+
+impl Default for SavedWindowBounds {
+    fn default() -> Self {
+        Self {
+            x: None,
+            y: None,
+            width: 540,
+            height: 960,
+            maximized: false,
+            always_on_top: false,
+            borderless: false,
+            aspect_locked: true,
+            scale_percent: 100,
+        }
+    }
+}
+
 /// Complete configuration for a single Android emulator instance.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InstanceConfig {
@@ -470,6 +510,9 @@ pub struct InstanceConfig {
     /// Optional Google account ID associated with this instance.
     #[serde(default)]
     pub account_id: Option<Uuid>,
+    /// Optional saved viewport window bounds and presentation flags.
+    #[serde(default)]
+    pub window_bounds: Option<SavedWindowBounds>,
     /// UTC timestamp when the instance was created.
     pub created_at: DateTime<Utc>,
     /// UTC timestamp when the instance was last launched.
@@ -509,6 +552,7 @@ impl InstanceConfig {
             device_profile: DeviceProfile::rog_phone_8(),
             avd_or_image_path: None,
             account_id: None,
+            window_bounds: None,
             created_at: Utc::now(),
             last_used_at: None,
             total_runtime_secs: 0,
@@ -526,6 +570,10 @@ impl InstanceConfig {
         cloned.last_used_at = None;
         cloned.total_runtime_secs = 0;
         cloned.device_profile.android_id = DeviceProfile::generate_android_id();
+        if let Some(bounds) = &mut cloned.window_bounds {
+            bounds.x = None;
+            bounds.y = None;
+        }
         cloned
     }
 }
@@ -661,6 +709,14 @@ pub fn format_last_used(dt: Option<DateTime<Utc>>) -> String {
     }
 }
 
+fn default_ui_scale() -> f32 {
+    1.0
+}
+
+fn default_true() -> bool {
+    true
+}
+
 /// Top-level application configuration persisted as TOML.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppConfig {
@@ -669,6 +725,12 @@ pub struct AppConfig {
     /// Preferred UI appearance mode (`System`, `Light`, or `Dark`).
     #[serde(default)]
     pub appearance_mode: AppearanceMode,
+    /// Global UI scale factor (clamped to `0.80..=1.50`).
+    #[serde(default = "default_ui_scale")]
+    pub ui_scale: f32,
+    /// Whether to persist and restore per-instance viewport window bounds.
+    #[serde(default = "default_true")]
+    pub remember_window_bounds: bool,
     /// Root directory for AndroPlay data.
     pub data_dir: PathBuf,
     /// Directory where instance disk images and AVDs are stored.
@@ -685,6 +747,15 @@ pub struct AppConfig {
 }
 
 impl AppConfig {
+    /// Returns [`Self::ui_scale`] clamped to the supported `0.80..=1.50` range
+    /// (falling back to `1.0` if non-finite).
+    pub fn clamped_ui_scale(&self) -> f32 {
+        if !self.ui_scale.is_finite() {
+            return 1.0;
+        }
+        self.ui_scale.clamp(0.80, 1.50)
+    }
+
     /// Returns the default AndroPlay data directory (`%LOCALAPPDATA%\AndroPlay`).
     pub fn default_data_dir() -> PathBuf {
         std::env::var_os("LOCALAPPDATA")
@@ -732,6 +803,8 @@ impl Default for AppConfig {
         Self {
             active_theme_name: "Graphite".to_string(),
             appearance_mode: AppearanceMode::default(),
+            ui_scale: default_ui_scale(),
+            remember_window_bounds: true,
             instances_dir: data_dir.join("instances"),
             profiles_dir: data_dir.join("profiles"),
             data_dir,
@@ -1009,5 +1082,101 @@ msaa_samples = 2
         assert!((inst.graphics.render_scale - 0.75).abs() < f32::EPSILON);
         assert_eq!(inst.graphics.gpu_power_mode, GpuPowerMode::PowerSaver);
         assert_eq!(inst.graphics.gpu_adapter_index, Some(2));
+    }
+
+    #[test]
+    fn saved_window_bounds_defaults_and_toml_roundtrip() {
+        let defaults = SavedWindowBounds::default();
+        assert_eq!(defaults.x, None);
+        assert_eq!(defaults.y, None);
+        assert_eq!(defaults.width, 540);
+        assert_eq!(defaults.height, 960);
+        assert!(!defaults.maximized);
+        assert!(!defaults.always_on_top);
+        assert!(!defaults.borderless);
+        assert!(defaults.aspect_locked);
+        assert_eq!(defaults.scale_percent, 100);
+
+        let custom = SavedWindowBounds {
+            x: Some(120),
+            y: Some(-40),
+            width: 720,
+            height: 1280,
+            maximized: true,
+            always_on_top: true,
+            borderless: true,
+            aspect_locked: false,
+            scale_percent: 125,
+        };
+        let encoded = toml::to_string_pretty(&custom).unwrap();
+        let decoded: SavedWindowBounds = toml::from_str(&encoded).unwrap();
+        assert_eq!(custom, decoded);
+
+        let partial_toml = r#"
+width = 800
+"#;
+        let partial: SavedWindowBounds = toml::from_str(partial_toml).unwrap();
+        assert_eq!(partial.width, 800);
+        assert_eq!(partial.height, 960);
+        assert!(partial.aspect_locked);
+        assert_eq!(partial.scale_percent, 100);
+    }
+
+    #[test]
+    fn clone_instance_resets_window_position_but_preserves_bounds_prefs() {
+        let mut original = InstanceConfig::create_preset_gaming_portrait("Main");
+        original.window_bounds = Some(SavedWindowBounds {
+            x: Some(300),
+            y: Some(200),
+            width: 600,
+            height: 1000,
+            maximized: false,
+            always_on_top: true,
+            borderless: false,
+            aspect_locked: false,
+            scale_percent: 150,
+        });
+
+        let cloned = original.clone_instance("Clone");
+        let cloned_bounds = cloned.window_bounds.expect("window_bounds preserved");
+        assert_eq!(cloned_bounds.x, None);
+        assert_eq!(cloned_bounds.y, None);
+        assert_eq!(cloned_bounds.width, 600);
+        assert_eq!(cloned_bounds.height, 1000);
+        assert!(cloned_bounds.always_on_top);
+        assert!(!cloned_bounds.aspect_locked);
+        assert_eq!(cloned_bounds.scale_percent, 150);
+    }
+
+    #[test]
+    fn app_config_ui_scale_clamping_and_legacy_toml() {
+        let mut cfg = AppConfig::default();
+        assert!((cfg.ui_scale - 1.0).abs() < f32::EPSILON);
+        assert!((cfg.clamped_ui_scale() - 1.0).abs() < f32::EPSILON);
+        assert!(cfg.remember_window_bounds);
+
+        cfg.ui_scale = 0.5;
+        assert!((cfg.clamped_ui_scale() - 0.80).abs() < f32::EPSILON);
+
+        cfg.ui_scale = 2.0;
+        assert!((cfg.clamped_ui_scale() - 1.50).abs() < f32::EPSILON);
+
+        cfg.ui_scale = 1.25;
+        assert!((cfg.clamped_ui_scale() - 1.25).abs() < f32::EPSILON);
+
+        cfg.ui_scale = f32::NAN;
+        assert!((cfg.clamped_ui_scale() - 1.0).abs() < f32::EPSILON);
+
+        let legacy_toml = r#"
+active_theme_name = "Graphite"
+data_dir = "C:\\AndroPlay"
+instances_dir = "C:\\AndroPlay\\instances"
+profiles_dir = "C:\\AndroPlay\\profiles"
+auto_boost_priority = true
+close_to_tray = false
+"#;
+        let parsed: AppConfig = toml::from_str(legacy_toml).unwrap();
+        assert!((parsed.ui_scale - 1.0).abs() < f32::EPSILON);
+        assert!(parsed.remember_window_bounds);
     }
 }

@@ -182,6 +182,7 @@ impl FleetSpec {
                     .clone()
                     .or_else(|| self.fleet.image.clone()),
                 account_id: None,
+                window_bounds: None,
                 created_at: now,
                 last_used_at: None,
                 total_runtime_secs: 0,

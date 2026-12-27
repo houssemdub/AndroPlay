@@ -59,6 +59,8 @@ fn render_appearance_card(state: &mut AppState, ui: &mut Ui) {
     let theme = state.theme.clone();
     let muted = rgba_to_color32(theme.text_muted);
     let mut selected_mode: Option<AppearanceMode> = None;
+    let mut selected_zoom: Option<f32> = None;
+    let mut remember_changed = false;
 
     card_frame(&theme, false).show(ui, |ui| {
         ui.horizontal(|ui| {
@@ -82,10 +84,99 @@ fn render_appearance_card(state: &mut AppState, ui: &mut Ui) {
                 }
             });
         });
+
+        ui.add_space(8.0);
+        subtle_divider(ui, &theme);
+        ui.add_space(8.0);
+
+        section_header(ui, &theme, "", "Window & Zoom");
+        ui.add_space(6.0);
+
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Window Size").size(12.5).color(muted));
+            ui.add_space(6.0);
+            for (w, h, label) in [
+                (1120.0_f32, 720.0_f32, "1120×720"),
+                (1280.0_f32, 800.0_f32, "1280×800"),
+                (1600.0_f32, 960.0_f32, "1600×960"),
+            ] {
+                if segmented_pill(ui, &theme, false, label).clicked() {
+                    if state.manager_fullscreen {
+                        state.manager_fullscreen = false;
+                        ui.ctx()
+                            .send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+                    }
+                    ui.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::Maximized(false));
+                    ui.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w, h)));
+                }
+            }
+            if segmented_pill(ui, &theme, false, "Maximize").clicked() {
+                if state.manager_fullscreen {
+                    state.manager_fullscreen = false;
+                    ui.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+                }
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+            }
+            if segmented_pill(
+                ui,
+                &theme,
+                state.manager_fullscreen,
+                "Fullscreen (F11)",
+            )
+            .clicked()
+            {
+                state.manager_fullscreen = !state.manager_fullscreen;
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(
+                    state.manager_fullscreen,
+                ));
+            }
+        });
+
+        ui.add_space(6.0);
+
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Interface Zoom").size(12.5).color(muted));
+            ui.add_space(6.0);
+            let current_scale = state.config.clamped_ui_scale();
+            for (scale, label) in [
+                (0.85_f32, "85%"),
+                (1.00_f32, "100%"),
+                (1.15_f32, "115%"),
+                (1.25_f32, "125%"),
+                (1.50_f32, "150%"),
+            ] {
+                let active = (current_scale - scale).abs() < 0.01;
+                if segmented_pill(ui, &theme, active, label).clicked() {
+                    selected_zoom = Some(scale);
+                }
+            }
+        });
+
+        ui.add_space(6.0);
+
+        if ui
+            .checkbox(
+                &mut state.config.remember_window_bounds,
+                "Remember instance window size and position",
+            )
+            .changed()
+        {
+            remember_changed = true;
+        }
     });
 
     if let Some(mode) = selected_mode {
         state.set_appearance_mode(mode, ui.ctx());
+    }
+    if let Some(scale) = selected_zoom {
+        state.set_ui_scale(scale, ui.ctx());
+    }
+    if remember_changed {
+        state.save_config();
     }
 }
 

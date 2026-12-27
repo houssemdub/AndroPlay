@@ -10,7 +10,8 @@ use std::time::Duration;
 use androplay_core::{
     delete_saved_accounts_file, estimate_admission, format_duration_hms, probe_host_hardware,
     AdmissionEstimate, AppConfig, AppearanceMode, BackendKind, CpuAffinityMode, FleetSpec,
-    FpsCap, GpuBackend, HostHardwareInfo, InstanceConfig, Orientation, ThemeConfig,
+    FpsCap, GpuBackend, HostHardwareInfo, InstanceConfig, Orientation, SavedWindowBounds,
+    ThemeConfig,
 };
 use androplay_input::{
     archero2_default_profile, blank_portrait_preset, poll_all_xinput, GameInputProfile,
@@ -21,11 +22,13 @@ use androplay_store::{
     verify_sha256, DownloadProgress, RepoConfig, RepoKind, RepoSource, StoreEntry,
 };
 use androplay_vmm::{
-    create_avd_if_missing, delete_avd_snapshot, discover_runtimes,
-    find_main_window_by_pid, install_qemu_via_winget, instance_thumbnail_path, list_avd_snapshots,
-    load_avd_snapshot, run_doctor, save_avd_snapshot, set_windows_gpu_preference,
-    toggle_borderless_window, AdbClient, AdbDevice, DoctorReport, GfxFrameStats, InstanceManager,
-    RuntimeDiscovery, SnapshotInfo,
+    compute_scaled_window_size, create_avd_if_missing, delete_avd_snapshot, discover_runtimes,
+    enumerate_monitors, find_main_window_by_pid, get_window_bounds, install_qemu_via_winget,
+    instance_thumbnail_path, list_avd_snapshots, load_avd_snapshot, resize_window_to_size,
+    run_doctor, save_avd_snapshot, set_window_always_on_top, set_window_fullscreen,
+    set_windows_gpu_preference, snap_window_to_region, toggle_borderless_window, AdbClient,
+    AdbDevice, DoctorReport, GfxFrameStats, InstanceManager, MonitorInfo, RuntimeDiscovery,
+    SnapshotInfo, SnapRegion, WindowRect,
 };
 use chrono::Utc;
 use egui::{Color32, TextureHandle};
@@ -220,6 +223,27 @@ pub struct AppState {
     pub borderless_instances: HashSet<Uuid>,
     /// Running instance IDs currently toggled into Background Efficiency Mode.
     pub efficiency_instances: HashSet<Uuid>,
+    /// Enumerated host display monitors and work areas.
+    #[allow(dead_code)]
+    pub monitors: Vec<MonitorInfo>,
+    /// Running instance IDs currently pinned always-on-top.
+    pub always_on_top_instances: HashSet<Uuid>,
+    /// Running instance IDs currently toggled into fullscreen mode.
+    pub fullscreen_instances: HashSet<Uuid>,
+    /// Draft target window width for per-instance window resizing.
+    #[allow(dead_code)]
+    pub window_resize_w: String,
+    /// Draft target window height for per-instance window resizing.
+    #[allow(dead_code)]
+    pub window_resize_h: String,
+    /// Whether manual instance window resizing preserves guest aspect ratio.
+    #[allow(dead_code)]
+    pub window_aspect_locked: bool,
+    /// Whether the AndroPlay manager window itself is in fullscreen mode.
+    pub manager_fullscreen: bool,
+    /// Current live ADB user rotation step (`0..=3`, representing `0°..270°`).
+    #[allow(dead_code)]
+    pub live_rotation_step: u8,
     /// Cached AVD snapshots for the active online emulator.
     pub snapshots: Vec<SnapshotInfo>,
     /// Draft snapshot name for saving a new AVD snapshot.
@@ -464,6 +488,14 @@ impl AppState {
             instance_manager: InstanceManager::new(),
             borderless_instances: HashSet::new(),
             efficiency_instances: HashSet::new(),
+            monitors: enumerate_monitors(),
+            always_on_top_instances: HashSet::new(),
+            fullscreen_instances: HashSet::new(),
+            window_resize_w: "540".to_string(),
+            window_resize_h: "960".to_string(),
+            window_aspect_locked: true,
+            manager_fullscreen: false,
+            live_rotation_step: 0,
             snapshots: Vec::new(),
             new_snapshot_name: String::new(),
             selected_instance: 0,
@@ -838,10 +870,33 @@ impl AppState {
 
     /// Stops a running instance by `id` and persists accumulated session runtime.
     pub fn stop_instance(&mut self, id: Uuid, name: &str) {
+        if self.config.remember_window_bounds {
+            if let Some(running) = self.instance_manager.running_info(id) {
+                if let Some(hwnd) = find_main_window_by_pid(running.pid) {
+                    if let Ok(rect) = get_window_bounds(hwnd) {
+                        if let Some(cfg_inst) = self.config.instances.iter_mut().find(|i| i.id == id)
+                        {
+                            let bounds = cfg_inst
+                                .window_bounds
+                                .get_or_insert_with(SavedWindowBounds::default);
+                            bounds.x = Some(rect.x);
+                            bounds.y = Some(rect.y);
+                            bounds.width = rect.width.max(1) as u32;
+                            bounds.height = rect.height.max(1) as u32;
+                            bounds.always_on_top = self.always_on_top_instances.contains(&id);
+                            bounds.borderless = self.borderless_instances.contains(&id);
+                        }
+                    }
+                }
+            }
+        }
+
         match self.instance_manager.stop_instance(id) {
             Ok(elapsed) => {
                 self.borderless_instances.remove(&id);
                 self.efficiency_instances.remove(&id);
+                self.always_on_top_instances.remove(&id);
+                self.fullscreen_instances.remove(&id);
                 if let Some(cfg_inst) = self.config.instances.iter_mut().find(|i| i.id == id) {
                     cfg_inst.total_runtime_secs =
                         cfg_inst.total_runtime_secs.saturating_add(elapsed);
@@ -857,6 +912,280 @@ impl AppState {
                 );
             }
             Err(err) => self.notify(StatusLevel::Error, format!("Stop failed: {err}")),
+        }
+    }
+
+    /// Re-enumerates connected host display monitors and their usable work areas.
+    #[allow(dead_code)]
+    pub fn refresh_monitors(&mut self) {
+        self.monitors = enumerate_monitors();
+    }
+
+    /// Clamps `scale` to `0.80..=1.50`, applies it as the `egui` zoom factor,
+    /// persists `config.ui_scale`, and updates the status banner.
+    pub fn set_ui_scale(&mut self, scale: f32, ctx: &egui::Context) {
+        let clamped = clamp_ui_scale(scale);
+        self.config.ui_scale = clamped;
+        ctx.set_zoom_factor(clamped);
+        self.save_config();
+        self.notify(
+            StatusLevel::Success,
+            format!("UI zoom set to {}%", (clamped * 100.0).round() as u32),
+        );
+    }
+
+    #[allow(dead_code)]
+    fn find_instance_hwnd(&mut self, id: Uuid) -> Option<isize> {
+        let Some(running) = self.instance_manager.running_info(id) else {
+            self.notify(StatusLevel::Warning, "Instance is not running");
+            return None;
+        };
+        let Some(hwnd) = find_main_window_by_pid(running.pid) else {
+            self.notify(
+                StatusLevel::Warning,
+                format!("Could not find main window for PID {}", running.pid),
+            );
+            return None;
+        };
+        Some(hwnd)
+    }
+
+    #[allow(dead_code)]
+    fn persist_window_bounds_quiet(&mut self) {
+        if let Err(err) = self.config.save(&self.config_path) {
+            self.log(format!("Failed to persist window bounds: {err}"));
+        } else {
+            self.saved_config = self.config.clone();
+        }
+    }
+
+    /// Resizes a running instance window to `(width, height)`, optionally locking
+    /// the guest display aspect ratio, and persists the bounds when enabled.
+    #[allow(dead_code)]
+    pub fn resize_instance_window(
+        &mut self,
+        id: Uuid,
+        width: u32,
+        height: u32,
+        lock_aspect: bool,
+    ) {
+        let Some(hwnd) = self.find_instance_hwnd(id) else {
+            return;
+        };
+        let (guest_w, guest_h) = self
+            .config
+            .instances
+            .iter()
+            .find(|i| i.id == id)
+            .map(|i| (i.width, i.height))
+            .unwrap_or((0, 0));
+
+        match resize_window_to_size(hwnd, width, height, guest_w, guest_h, lock_aspect) {
+            Ok((applied_w, applied_h)) => {
+                self.window_resize_w = applied_w.to_string();
+                self.window_resize_h = applied_h.to_string();
+                if self.config.remember_window_bounds {
+                    if let Some(inst) = self.config.instances.iter_mut().find(|i| i.id == id) {
+                        let bounds = inst
+                            .window_bounds
+                            .get_or_insert_with(SavedWindowBounds::default);
+                        bounds.width = applied_w;
+                        bounds.height = applied_h;
+                        bounds.aspect_locked = lock_aspect;
+                    }
+                    self.persist_window_bounds_quiet();
+                }
+                self.notify(
+                    StatusLevel::Success,
+                    format!("Resized instance window to {applied_w}×{applied_h}"),
+                );
+            }
+            Err(err) => self.notify(StatusLevel::Error, format!("Failed to resize window: {err}")),
+        }
+    }
+
+    /// Scales a running instance window by `scale_percent` against the primary monitor's
+    /// work area and saves `scale_percent` in `window_bounds` when enabled.
+    #[allow(dead_code)]
+    pub fn scale_instance_window(&mut self, id: Uuid, scale_percent: u16) {
+        if self.monitors.is_empty() {
+            self.refresh_monitors();
+        }
+        let work_rect = self
+            .monitors
+            .iter()
+            .find(|m| m.is_primary)
+            .or_else(|| self.monitors.first())
+            .map(|m| m.work_rect)
+            .unwrap_or(WindowRect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            });
+        let (guest_w, guest_h) = self
+            .config
+            .instances
+            .iter()
+            .find(|i| i.id == id)
+            .map(|i| (i.width, i.height))
+            .unwrap_or((720, 1280));
+        let (w, h) = compute_scaled_window_size(guest_w, guest_h, scale_percent, work_rect);
+        self.resize_instance_window(id, w, h, true);
+        if self.config.remember_window_bounds {
+            if let Some(inst) = self.config.instances.iter_mut().find(|i| i.id == id) {
+                let bounds = inst
+                    .window_bounds
+                    .get_or_insert_with(SavedWindowBounds::default);
+                bounds.scale_percent = scale_percent;
+            }
+            self.persist_window_bounds_quiet();
+        }
+    }
+
+    /// Toggles always-on-top (`HWND_TOPMOST`) for a running instance window.
+    #[allow(dead_code)]
+    pub fn toggle_instance_always_on_top(&mut self, id: Uuid) {
+        let next_state = !self.always_on_top_instances.contains(&id);
+        let Some(hwnd) = self.find_instance_hwnd(id) else {
+            return;
+        };
+        match set_window_always_on_top(hwnd, next_state) {
+            Ok(()) => {
+                if next_state {
+                    self.always_on_top_instances.insert(id);
+                    self.notify(StatusLevel::Success, "Pinned instance window always on top");
+                } else {
+                    self.always_on_top_instances.remove(&id);
+                    self.notify(StatusLevel::Info, "Unpinned instance window from top");
+                }
+                if self.config.remember_window_bounds {
+                    if let Some(inst) = self.config.instances.iter_mut().find(|i| i.id == id) {
+                        let bounds = inst
+                            .window_bounds
+                            .get_or_insert_with(SavedWindowBounds::default);
+                        bounds.always_on_top = next_state;
+                    }
+                    self.persist_window_bounds_quiet();
+                }
+            }
+            Err(err) => self.notify(
+                StatusLevel::Error,
+                format!("Failed to toggle always-on-top: {err}"),
+            ),
+        }
+    }
+
+    /// Toggles borderless monitor-filling fullscreen for a running instance window.
+    #[allow(dead_code)]
+    pub fn toggle_instance_fullscreen(&mut self, id: Uuid) {
+        let next_state = !self.fullscreen_instances.contains(&id);
+        let Some(hwnd) = self.find_instance_hwnd(id) else {
+            return;
+        };
+        match set_window_fullscreen(hwnd, next_state) {
+            Ok(()) => {
+                if next_state {
+                    self.fullscreen_instances.insert(id);
+                    self.notify(StatusLevel::Success, "Switched instance to fullscreen");
+                } else {
+                    self.fullscreen_instances.remove(&id);
+                    self.notify(StatusLevel::Info, "Restored instance from fullscreen");
+                }
+            }
+            Err(err) => self.notify(
+                StatusLevel::Error,
+                format!("Failed to toggle fullscreen: {err}"),
+            ),
+        }
+    }
+
+    /// Snaps a running instance window to `region` on `monitor_idx` (or the nearest monitor).
+    #[allow(dead_code)]
+    pub fn snap_instance_window(
+        &mut self,
+        id: Uuid,
+        region: SnapRegion,
+        monitor_idx: Option<usize>,
+    ) {
+        let Some(hwnd) = self.find_instance_hwnd(id) else {
+            return;
+        };
+        match snap_window_to_region(hwnd, region, monitor_idx) {
+            Ok(rect) => {
+                if self.config.remember_window_bounds {
+                    if let Some(inst) = self.config.instances.iter_mut().find(|i| i.id == id) {
+                        let bounds = inst
+                            .window_bounds
+                            .get_or_insert_with(SavedWindowBounds::default);
+                        bounds.x = Some(rect.x);
+                        bounds.y = Some(rect.y);
+                        bounds.width = rect.width.max(1) as u32;
+                        bounds.height = rect.height.max(1) as u32;
+                        bounds.maximized = region == SnapRegion::MaximizeWorkArea;
+                    }
+                    self.persist_window_bounds_quiet();
+                }
+                self.notify(
+                    StatusLevel::Success,
+                    format!("Snapped instance window ({}×{})", rect.width, rect.height),
+                );
+            }
+            Err(err) => self.notify(StatusLevel::Error, format!("Failed to snap window: {err}")),
+        }
+    }
+
+    /// Advances `live_rotation_step` modulo 4 and applies `set_user_rotation` on the first online ADB device.
+    #[allow(dead_code)]
+    pub fn rotate_instance_live(&mut self, _id: Uuid) {
+        let next_step = next_rotation_step(self.live_rotation_step);
+        let Some((client, serial)) = self.online_adb_client("rotate display") else {
+            return;
+        };
+        match client.set_user_rotation(&serial, next_step) {
+            Ok(()) => {
+                self.live_rotation_step = next_step;
+                self.notify(
+                    StatusLevel::Success,
+                    format!("Rotated display to {}° on {serial}", u16::from(next_step) * 90),
+                );
+            }
+            Err(err) => self.notify(StatusLevel::Error, format!("Rotate failed: {err}")),
+        }
+    }
+
+    /// Applies a live ADB display resolution and DPI override on the first online device.
+    #[allow(dead_code)]
+    pub fn apply_live_display(&mut self, w: u32, h: u32, dpi: u32) {
+        let Some((client, serial)) = self.online_adb_client("apply live display settings") else {
+            return;
+        };
+        if let Err(err) = client.set_resolution(&serial, w, h) {
+            self.notify(StatusLevel::Error, format!("Set resolution failed: {err}"));
+            return;
+        }
+        if let Err(err) = client.set_density(&serial, dpi) {
+            self.notify(StatusLevel::Error, format!("Set density failed: {err}"));
+            return;
+        }
+        self.notify(
+            StatusLevel::Success,
+            format!("Applied live display {w}×{h} @ {dpi} DPI on {serial}"),
+        );
+    }
+
+    /// Resets any live ADB display resolution and density overrides on the first online device.
+    #[allow(dead_code)]
+    pub fn reset_live_display(&mut self) {
+        let Some((client, serial)) = self.online_adb_client("reset live display settings") else {
+            return;
+        };
+        match client.reset_resolution_and_density(&serial) {
+            Ok(()) => self.notify(
+                StatusLevel::Success,
+                format!("Reset live display resolution & density on {serial}"),
+            ),
+            Err(err) => self.notify(StatusLevel::Error, format!("Reset display failed: {err}")),
         }
     }
 
@@ -2212,4 +2541,34 @@ mod tests {
         }];
         assert!(!populated.is_empty());
     }
+
+    #[test]
+    fn clamp_ui_scale_enforces_bounds_and_handles_non_finite() {
+        assert!((clamp_ui_scale(0.50) - 0.80).abs() < f32::EPSILON);
+        assert!((clamp_ui_scale(1.15) - 1.15).abs() < f32::EPSILON);
+        assert!((clamp_ui_scale(2.00) - 1.50).abs() < f32::EPSILON);
+        assert!((clamp_ui_scale(f32::NAN) - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn next_rotation_step_cycles_modulo_four() {
+        assert_eq!(next_rotation_step(0), 1);
+        assert_eq!(next_rotation_step(1), 2);
+        assert_eq!(next_rotation_step(2), 3);
+        assert_eq!(next_rotation_step(3), 0);
+    }
+}
+
+/// Clamps a requested UI scale factor to the supported `0.80..=1.50` range.
+pub fn clamp_ui_scale(scale: f32) -> f32 {
+    if scale.is_finite() {
+        scale.clamp(0.80, 1.50)
+    } else {
+        1.0
+    }
+}
+
+/// Advances a live Android rotation step (`0..=3`) by 90 degrees modulo 4.
+pub fn next_rotation_step(step: u8) -> u8 {
+    (step + 1) % 4
 }

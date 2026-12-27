@@ -5,7 +5,9 @@ use androplay_core::{
     GlEsVersion, GpuAdapterInfo, GpuBackend, GpuPowerMode, InstanceConfig, Orientation,
     TextureCompressionMode,
 };
-use androplay_vmm::{build_launch_plan, clone_avd_data, sanitize_avd_name, GfxFrameStats, LaunchPlan};
+use androplay_vmm::{
+    build_launch_plan, clone_avd_data, sanitize_avd_name, GfxFrameStats, LaunchPlan, SnapRegion,
+};
 use egui::{
     Align, Color32, FontFamily, FontId, Frame, Layout, Margin, RichText, Rounding, Sense, Stroke,
     Ui, Vec2,
@@ -697,6 +699,147 @@ fn render_inspector_overview(
             state.launch_package_via_adb();
         }
     });
+
+    render_inspector_window_section(state, ui, inst, running, adb_online);
+}
+
+fn render_inspector_window_section(
+    state: &mut AppState,
+    ui: &mut Ui,
+    inst: &InstanceConfig,
+    running: bool,
+    adb_online: bool,
+) {
+    let pal = palette(&state.theme);
+    let disabled_hint = "Start this instance first to control its window.";
+    let running_pid = state
+        .instance_manager
+        .active_instances()
+        .into_iter()
+        .find(|r| r.instance_id == inst.id)
+        .map(|r| r.pid);
+    let saved_bounds = inst.window_bounds.as_ref();
+    let current_scale = saved_bounds.map(|b| b.scale_percent).unwrap_or(100);
+    let is_maximized = saved_bounds.is_some_and(|b| b.maximized);
+    let monitors: Vec<(usize, String)> = state
+        .monitors
+        .iter()
+        .map(|m| (m.index, m.name.clone()))
+        .collect();
+
+    subtle_divider(ui, &state.theme);
+    ui.label(RichText::new("Window").size(13.0).color(pal.text).strong());
+    ui.add_space(6.0);
+
+    ui.add_enabled_ui(running, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Scale").size(12.0).color(pal.muted));
+            for (label, pct) in [("50%", 50u16), ("75%", 75), ("100%", 100)] {
+                let active = !is_maximized && current_scale == pct;
+                if segmented_pill(ui, &state.theme, active, label).clicked() {
+                    state.scale_instance_window(inst.id, pct);
+                }
+            }
+            if segmented_pill(ui, &state.theme, is_maximized, "Fit").clicked() {
+                state.snap_instance_window(inst.id, SnapRegion::MaximizeWorkArea, None);
+            }
+        });
+
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("W").size(12.0).color(pal.muted));
+            ui.add(
+                egui::TextEdit::singleline(&mut state.window_resize_w)
+                    .desired_width(48.0)
+                    .font(FontId::new(12.0, FontFamily::Monospace)),
+            );
+            ui.label(RichText::new("× H").size(12.0).color(pal.muted));
+            ui.add(
+                egui::TextEdit::singleline(&mut state.window_resize_h)
+                    .desired_width(48.0)
+                    .font(FontId::new(12.0, FontFamily::Monospace)),
+            );
+            if ui.button("Resize").clicked() {
+                match (
+                    state.window_resize_w.trim().parse::<u32>(),
+                    state.window_resize_h.trim().parse::<u32>(),
+                ) {
+                    (Ok(w), Ok(h)) if w > 0 && h > 0 => {
+                        state.resize_instance_window(inst.id, w, h, state.window_aspect_locked);
+                    }
+                    _ => {
+                        state.notify(
+                            StatusLevel::Warning,
+                            "Enter valid numeric width and height.",
+                        );
+                    }
+                }
+            }
+            ui.checkbox(&mut state.window_aspect_locked, "Lock aspect");
+        });
+
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            let pinned = state.always_on_top_instances.contains(&inst.id);
+            if segmented_pill(ui, &state.theme, pinned, "Pin on top").clicked() {
+                state.toggle_instance_always_on_top(inst.id);
+            }
+
+            let borderless = state.borderless_instances.contains(&inst.id);
+            if segmented_pill(ui, &state.theme, borderless, "Borderless").clicked() {
+                if let Some(pid) = running_pid {
+                    state.toggle_instance_borderless(inst.id, pid);
+                }
+            }
+
+            let fullscreen = state.fullscreen_instances.contains(&inst.id);
+            if segmented_pill(ui, &state.theme, fullscreen, "Fullscreen").clicked() {
+                state.toggle_instance_fullscreen(inst.id);
+            }
+
+            let rotate_hint = if !running {
+                disabled_hint
+            } else {
+                "Instance must be running with ADB connected."
+            };
+            if ui
+                .add_enabled(running && adb_online, egui::Button::new("Rotate 90°"))
+                .on_disabled_hover_text(rotate_hint)
+                .clicked()
+            {
+                state.rotate_instance_live(inst.id);
+            }
+        });
+
+        ui.add_space(6.0);
+        ui.menu_button("Snap window", |ui| {
+            for (label, region) in [
+                ("Center", SnapRegion::Center),
+                ("Left Half", SnapRegion::LeftHalf),
+                ("Right Half", SnapRegion::RightHalf),
+                ("Top Left", SnapRegion::TopLeft),
+                ("Top Right", SnapRegion::TopRight),
+                ("Bottom Left", SnapRegion::BottomLeft),
+                ("Bottom Right", SnapRegion::BottomRight),
+            ] {
+                if ui.button(label).clicked() {
+                    state.snap_instance_window(inst.id, region, None);
+                    ui.close_menu();
+                }
+            }
+            if !monitors.is_empty() {
+                ui.separator();
+                for (mon_idx, mon_name) in &monitors {
+                    if ui.button(format!("Send to {mon_name}")).clicked() {
+                        state.snap_instance_window(inst.id, SnapRegion::Center, Some(*mon_idx));
+                        ui.close_menu();
+                    }
+                }
+            }
+        });
+    })
+    .response
+    .on_disabled_hover_text(disabled_hint);
 }
 
 fn render_snapshots_tab(state: &mut AppState, ui: &mut Ui) {
@@ -1200,7 +1343,7 @@ fn render_settings_performance(state: &mut AppState, ui: &mut Ui, draft: &mut In
         });
 }
 
-fn render_settings_display(state: &AppState, ui: &mut Ui, draft: &mut InstanceConfig) {
+fn render_settings_display(state: &mut AppState, ui: &mut Ui, draft: &mut InstanceConfig) {
     let pal = palette(&state.theme);
 
     ui.label(
@@ -1299,6 +1442,38 @@ fn render_settings_display(state: &AppState, ui: &mut Ui, draft: &mut InstanceCo
 
     ui.add_space(12.0);
     ui.checkbox(&mut draft.vsync, "VSync");
+
+    ui.add_space(6.0);
+    let aspect_locked = &mut draft
+        .window_bounds
+        .get_or_insert_with(Default::default)
+        .aspect_locked;
+    ui.checkbox(aspect_locked, "Lock window aspect ratio");
+
+    ui.add_space(12.0);
+    let adb_online = state.is_adb_online();
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            RichText::new("Live guest display")
+                .size(13.0)
+                .color(pal.text),
+        );
+        ui.add_space(8.0);
+        if ui
+            .add_enabled(adb_online, egui::Button::new("Apply now (wm size / dpi)"))
+            .on_disabled_hover_text("Start an instance or connect ADB first.")
+            .clicked()
+        {
+            state.apply_live_display(draft.width, draft.height, draft.dpi);
+        }
+        if ui
+            .add_enabled(adb_online, egui::Button::new("Reset to native"))
+            .on_disabled_hover_text("Start an instance or connect ADB first.")
+            .clicked()
+        {
+            state.reset_live_display();
+        }
+    });
 }
 
 fn render_settings_graphics(

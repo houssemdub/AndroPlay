@@ -114,6 +114,23 @@ impl AdbClient {
         self.shell(serial, &format!("wm density {dpi}"))
     }
 
+    /// Locks auto-rotation off and sets the guest display rotation (`0..=3`, i.e. 0°/90°/180°/270°).
+    pub fn set_user_rotation(&self, serial: &str, rotation: u8) -> Result<()> {
+        if rotation > 3 {
+            bail!("invalid Android user_rotation {rotation}: must be 0..=3");
+        }
+        self.shell(serial, "settings put system accelerometer_rotation 0")?;
+        self.shell(serial, &format!("settings put system user_rotation {rotation}"))?;
+        Ok(())
+    }
+
+    /// Resets the guest display resolution and pixel density to hardware defaults.
+    pub fn reset_resolution_and_density(&self, serial: &str) -> Result<()> {
+        self.shell(serial, "wm size reset")?;
+        self.shell(serial, "wm density reset")?;
+        Ok(())
+    }
+
     /// Launches an Android application package using its default launcher activity.
     pub fn launch_package(&self, serial: &str, package_name: &str) -> Result<String> {
         self.shell(
@@ -688,5 +705,15 @@ Number Missed Vsync: 10
         assert_eq!(fs::read(&dest).unwrap(), b"second");
 
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn set_user_rotation_rejects_out_of_range_values() {
+        let client = AdbClient::new("nonexistent-adb.exe");
+        let err = client.set_user_rotation("emulator-5554", 4).unwrap_err();
+        assert!(err.to_string().contains("must be 0..=3"));
+
+        let err2 = client.set_user_rotation("emulator-5554", 255).unwrap_err();
+        assert!(err2.to_string().contains("must be 0..=3"));
     }
 }

@@ -15,13 +15,18 @@ pub struct AndroPlayApp {
 impl AndroPlayApp {
     /// Initializes [`AndroPlayApp`] and its underlying [`AppState`].
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        Self {
-            state: AppState::new(cc),
-        }
+        let state = AppState::new(cc);
+        cc.egui_ctx.set_zoom_factor(state.config.clamped_ui_scale());
+        Self { state }
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let (esc, f11) = ctx.input(|i| {
+            (
+                i.key_pressed(egui::Key::Escape),
+                i.key_pressed(egui::Key::F11),
+            )
+        });
         if esc {
             if self.state.show_instance_settings {
                 self.state.show_instance_settings = false;
@@ -31,12 +36,18 @@ impl AndroPlayApp {
                 self.state.confirm_delete_id = None;
             }
         }
+        if f11 {
+            self.state.manager_fullscreen = !self.state.manager_fullscreen;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(
+                self.state.manager_fullscreen,
+            ));
+        }
 
         if ctx.wants_keyboard_input() {
             return;
         }
 
-        let (save, toggle_sidebar, tab_idx) = ctx.input(|i| {
+        let (save, toggle_sidebar, tab_idx, zoom_delta) = ctx.input(|i| {
             let ctrl = i.modifiers.command || i.modifiers.ctrl;
             let save = ctrl && i.key_pressed(egui::Key::S);
             let toggle_sidebar = ctrl && i.key_pressed(egui::Key::B);
@@ -55,7 +66,20 @@ impl AndroPlayApp {
             } else {
                 None
             };
-            (save, toggle_sidebar, tab_idx)
+            let zoom_delta = if ctrl {
+                if i.key_pressed(egui::Key::Equals) || i.key_pressed(egui::Key::Plus) {
+                    Some(Some(0.10_f32))
+                } else if i.key_pressed(egui::Key::Minus) {
+                    Some(Some(-0.10_f32))
+                } else if i.key_pressed(egui::Key::Num0) {
+                    Some(None)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            (save, toggle_sidebar, tab_idx, zoom_delta)
         });
 
         if save {
@@ -69,6 +93,15 @@ impl AndroPlayApp {
                 self.state.active_tab = tab;
                 self.state.show_instance_settings = false;
                 self.state.settings_draft = None;
+            }
+        }
+        if let Some(delta_opt) = zoom_delta {
+            match delta_opt {
+                Some(delta) => {
+                    let next = self.state.config.clamped_ui_scale() + delta;
+                    self.state.set_ui_scale(next, ctx);
+                }
+                None => self.state.set_ui_scale(1.0, ctx),
             }
         }
     }
