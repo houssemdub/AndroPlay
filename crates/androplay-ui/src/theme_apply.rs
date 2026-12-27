@@ -9,7 +9,10 @@ use egui::{
     TextStyle, Vec2, Visuals,
 };
 
-const PROPORTIONAL_FONT_CANDIDATES: &[&str] = &[r"C:\Windows\Fonts\segoeui.ttf"];
+const PROPORTIONAL_FONT_CANDIDATES: &[&str] = &[
+    r"C:\Windows\Fonts\SegUIVar.ttf",
+    r"C:\Windows\Fonts\segoeui.ttf",
+];
 const MONOSPACE_FONT_CANDIDATES: &[&str] = &[
     r"C:\Windows\Fonts\CascadiaMono.ttf",
     r"C:\Windows\Fonts\consola.ttf",
@@ -21,6 +24,7 @@ pub fn card_radius(theme: &ThemeConfig) -> f32 {
 }
 
 /// Returns the widget/button corner radius scaled from [`card_radius`] (`4.0..=8.0` px, `6.0` at default `10.0`).
+#[allow(dead_code)]
 pub fn widget_radius(theme: &ThemeConfig) -> f32 {
     (card_radius(theme) * 0.6).clamp(4.0, 8.0)
 }
@@ -98,6 +102,7 @@ pub fn rgba_to_color32(rgba: [u8; 4]) -> Color32 {
 }
 
 /// Converts an [`egui::Color32`] back into an `[R, G, B, A]` byte array.
+#[allow(dead_code)]
 pub fn color32_to_rgba(color: Color32) -> [u8; 4] {
     color.to_srgba_unmultiplied()
 }
@@ -113,6 +118,50 @@ pub fn contrasting_text(bg: Color32) -> Color32 {
     }
 }
 
+/// Resolved neutral graphite (dark) or clean light color palette tokens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Palette {
+    /// Window background (`#1B1C1F` in dark mode).
+    pub bg: Color32,
+    /// Panels, cards, and menus (`#25272B` in dark mode).
+    pub surface: Color32,
+    /// Hover and selected rows (`#2F3237` in dark mode).
+    pub raised: Color32,
+    /// Input borders and slider rails (`#7D828C`).
+    pub outline: Color32,
+    /// Primary foreground text (`#ECEDEF` in dark mode).
+    pub text: Color32,
+    /// Secondary/muted text (`#A9ADB5` in dark mode).
+    pub muted: Color32,
+    /// Focus ring and selection highlight (`#8AB0FF` in dark mode).
+    pub focus: Color32,
+}
+
+/// Returns the active [`Palette`] for `theme.dark_mode`.
+pub fn palette(theme: &ThemeConfig) -> Palette {
+    if theme.dark_mode {
+        Palette {
+            bg: Color32::from_rgb(0x1B, 0x1C, 0x1F),
+            surface: Color32::from_rgb(0x25, 0x27, 0x2B),
+            raised: Color32::from_rgb(0x2F, 0x32, 0x37),
+            outline: Color32::from_rgb(0x7D, 0x82, 0x8C),
+            text: Color32::from_rgb(0xEC, 0xED, 0xEF),
+            muted: Color32::from_rgb(0xA9, 0xAD, 0xB5),
+            focus: Color32::from_rgb(0x8A, 0xB0, 0xFF),
+        }
+    } else {
+        Palette {
+            bg: Color32::from_rgb(0xF5, 0xF6, 0xF8),
+            surface: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+            raised: Color32::from_rgb(0xEA, 0xEC, 0xF0),
+            outline: Color32::from_rgb(0x7D, 0x82, 0x8C),
+            text: Color32::from_rgb(0x17, 0x18, 0x1B),
+            muted: Color32::from_rgb(0x5C, 0x60, 0x6A),
+            focus: Color32::from_rgb(0x2B, 0x6C, 0xE6),
+        }
+    }
+}
+
 /// Builds an [`egui::Visuals`] configuration from a [`ThemeConfig`].
 pub fn build_visuals(theme: &ThemeConfig) -> Visuals {
     let mut visuals = if theme.dark_mode {
@@ -121,69 +170,61 @@ pub fn build_visuals(theme: &ThemeConfig) -> Visuals {
         Visuals::light()
     };
 
-    let bg_primary = rgba_to_color32(theme.bg_primary);
-    let bg_secondary = rgba_to_color32(theme.bg_secondary);
-    let bg_surface = rgba_to_color32(theme.bg_surface);
-    let accent = rgba_to_color32(theme.accent);
-    let accent_hover = rgba_to_color32(theme.accent_hover);
-    let text_primary = rgba_to_color32(theme.text_primary);
-    let text_muted = rgba_to_color32(theme.text_muted);
-
-    let rounding = Rounding::same(card_radius(theme));
-    let inner_rounding = Rounding::same(widget_radius(theme));
-
-    let border_subtle = Color32::from_rgba_unmultiplied(
-        text_muted.r(),
-        text_muted.g(),
-        text_muted.b(),
-        if theme.dark_mode { 52 } else { 70 },
-    );
+    let pal = palette(theme);
+    let widget_rounding = Rounding::same(4.0);
+    let rail_fill = if theme.dark_mode {
+        Color32::from_rgb(0x4A, 0x4E, 0x57)
+    } else {
+        Color32::from_rgb(0xC8, 0xCD, 0xD6)
+    };
+    let subtle_border = pal.outline.gamma_multiply(0.35);
 
     visuals.dark_mode = theme.dark_mode;
-    visuals.override_text_color = Some(text_primary);
-    visuals.panel_fill = bg_secondary;
-    visuals.window_fill = bg_primary;
-    visuals.faint_bg_color = bg_surface;
-    visuals.extreme_bg_color = bg_primary;
-    visuals.code_bg_color = bg_surface;
-    visuals.hyperlink_color = accent;
+    visuals.override_text_color = Some(pal.text);
+    visuals.panel_fill = pal.surface;
+    visuals.window_fill = pal.bg;
+    visuals.faint_bg_color = pal.raised;
+    visuals.extreme_bg_color = pal.bg;
+    visuals.code_bg_color = pal.surface;
+    visuals.hyperlink_color = pal.focus;
+    visuals.slider_trailing_fill = true;
 
-    visuals.window_rounding = rounding;
-    visuals.menu_rounding = inner_rounding;
-    visuals.window_stroke = Stroke::new(1.0_f32, border_subtle);
+    visuals.window_rounding = Rounding::same(card_radius(theme));
+    visuals.menu_rounding = widget_rounding;
+    visuals.window_stroke = Stroke::new(1.0_f32, subtle_border);
 
-    visuals.selection.bg_fill = accent;
-    visuals.selection.stroke = Stroke::new(1.0_f32, contrasting_text(accent));
+    visuals.selection.bg_fill = pal.focus.gamma_multiply(0.35);
+    visuals.selection.stroke = Stroke::new(1.0_f32, pal.focus);
 
-    visuals.widgets.noninteractive.bg_fill = bg_surface;
-    visuals.widgets.noninteractive.weak_bg_fill = bg_secondary;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, border_subtle);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, text_primary);
-    visuals.widgets.noninteractive.rounding = inner_rounding;
+    visuals.widgets.noninteractive.bg_fill = pal.surface;
+    visuals.widgets.noninteractive.weak_bg_fill = pal.surface;
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, subtle_border);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, pal.text);
+    visuals.widgets.noninteractive.rounding = widget_rounding;
 
-    visuals.widgets.inactive.bg_fill = bg_surface;
-    visuals.widgets.inactive.weak_bg_fill = bg_surface;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, border_subtle);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, text_primary);
-    visuals.widgets.inactive.rounding = inner_rounding;
+    visuals.widgets.inactive.bg_fill = rail_fill;
+    visuals.widgets.inactive.weak_bg_fill = pal.surface;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, pal.outline);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, pal.text);
+    visuals.widgets.inactive.rounding = widget_rounding;
 
-    visuals.widgets.hovered.bg_fill = bg_surface;
-    visuals.widgets.hovered.weak_bg_fill = bg_surface;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, accent_hover);
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, text_primary);
-    visuals.widgets.hovered.rounding = inner_rounding;
+    visuals.widgets.hovered.bg_fill = pal.raised;
+    visuals.widgets.hovered.weak_bg_fill = pal.raised;
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, pal.focus);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, pal.text);
+    visuals.widgets.hovered.rounding = widget_rounding;
 
-    visuals.widgets.active.bg_fill = accent;
-    visuals.widgets.active.weak_bg_fill = accent;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, accent_hover);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, contrasting_text(accent));
-    visuals.widgets.active.rounding = inner_rounding;
+    visuals.widgets.active.bg_fill = pal.focus;
+    visuals.widgets.active.weak_bg_fill = pal.raised;
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, pal.focus);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, pal.text);
+    visuals.widgets.active.rounding = widget_rounding;
 
-    visuals.widgets.open.bg_fill = bg_surface;
-    visuals.widgets.open.weak_bg_fill = bg_surface;
-    visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, accent);
-    visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, text_primary);
-    visuals.widgets.open.rounding = inner_rounding;
+    visuals.widgets.open.bg_fill = pal.raised;
+    visuals.widgets.open.weak_bg_fill = pal.raised;
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, pal.focus);
+    visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, pal.text);
+    visuals.widgets.open.rounding = widget_rounding;
 
     visuals
 }
@@ -243,27 +284,27 @@ mod tests {
 
     #[test]
     fn build_visuals_applies_dark_and_light_palettes() {
-        let dark = ThemeConfig::obsidian_neon();
+        let dark = ThemeConfig::graphite();
         let dark_vis = build_visuals(&dark);
+        let dark_pal = palette(&dark);
         assert!(dark_vis.dark_mode);
-        assert_eq!(dark_vis.window_fill, rgba_to_color32(dark.bg_primary));
-        assert_eq!(dark_vis.panel_fill, rgba_to_color32(dark.bg_secondary));
-        assert_eq!(dark_vis.selection.bg_fill, rgba_to_color32(dark.accent));
-        assert_eq!(dark_vis.window_rounding, Rounding::same(dark.border_radius));
-        assert_eq!(dark_vis.menu_rounding, Rounding::same(6.0));
+        assert!(dark_vis.slider_trailing_fill);
+        assert_eq!(dark_vis.window_fill, Color32::from_rgb(0x1B, 0x1C, 0x1F));
+        assert_eq!(dark_vis.panel_fill, Color32::from_rgb(0x25, 0x27, 0x2B));
+        assert_eq!(dark_vis.selection.bg_fill, dark_pal.focus.gamma_multiply(0.35));
+        assert_eq!(dark_vis.selection.stroke, Stroke::new(1.0_f32, dark_pal.focus));
+        assert_eq!(dark_vis.menu_rounding, Rounding::same(4.0));
         assert_eq!(
-            dark_vis.widgets.noninteractive.fg_stroke.color,
-            rgba_to_color32(dark.text_primary)
+            dark_vis.widgets.inactive.bg_fill,
+            Color32::from_rgb(0x4A, 0x4E, 0x57)
         );
 
         let light = ThemeConfig::clean_light();
         let light_vis = build_visuals(&light);
+        let light_pal = palette(&light);
         assert!(!light_vis.dark_mode);
-        assert_eq!(light_vis.window_fill, rgba_to_color32(light.bg_primary));
-        assert_eq!(
-            light_vis.override_text_color,
-            Some(rgba_to_color32(light.text_primary))
-        );
+        assert_eq!(light_vis.window_fill, light_pal.bg);
+        assert_eq!(light_vis.override_text_color, Some(light_pal.text));
     }
 
     #[test]

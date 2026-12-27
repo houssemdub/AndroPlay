@@ -8,10 +8,10 @@ pub mod theme;
 
 pub use accounts::{AccountStore, GoogleAccount};
 pub use config::{
-    apply_graphics_preset, format_duration_hms, format_last_used, AdvancedGraphicsConfig,
-    AngleBackend, AppConfig, AstcMode, BackendKind, CpuAffinityMode, DeviceProfile, FpsCap,
-    GlEsVersion, GpuBackend, GpuPowerMode, GraphicsPresetKind, InstanceConfig, Orientation,
-    TextureCompressionMode,
+    apply_graphics_preset, delete_saved_accounts_file, format_duration_hms, format_last_used,
+    AdvancedGraphicsConfig, AngleBackend, AppConfig, AstcMode, BackendKind, CpuAffinityMode,
+    DeviceProfile, FpsCap, GlEsVersion, GpuBackend, GpuPowerMode, GraphicsPresetKind,
+    InstanceConfig, Orientation, TextureCompressionMode,
 };
 pub use fleet::{
     FleetDefaults, FleetDisplay, FleetHeader, FleetInstanceDef, FleetProvision, FleetSpec,
@@ -20,4 +20,4 @@ pub use hardware::{
     apply_process_tuning, estimate_admission, probe_host_hardware, set_background_efficiency,
     AdmissionEstimate, GpuAdapterInfo, HostHardwareInfo, JobObjectGuard,
 };
-pub use theme::ThemeConfig;
+pub use theme::{AppearanceMode, ThemeConfig};

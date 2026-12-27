@@ -1,6 +1,6 @@
 //! Centralized application state, navigation tabs, telemetry polling, and runtime actions.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -8,9 +8,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use androplay_core::{
-    estimate_admission, format_duration_hms, probe_host_hardware, AccountStore, AdmissionEstimate,
-    AppConfig, BackendKind, CpuAffinityMode, FleetSpec, FpsCap, GoogleAccount, GpuBackend,
-    HostHardwareInfo, InstanceConfig, Orientation, ThemeConfig,
+    delete_saved_accounts_file, estimate_admission, format_duration_hms, probe_host_hardware,
+    AdmissionEstimate, AppConfig, AppearanceMode, BackendKind, CpuAffinityMode, FleetSpec,
+    FpsCap, GpuBackend, HostHardwareInfo, InstanceConfig, Orientation, ThemeConfig,
 };
 use androplay_input::{
     archero2_default_profile, blank_portrait_preset, poll_all_xinput, GameInputProfile,
@@ -21,11 +21,11 @@ use androplay_store::{
     verify_sha256, DownloadProgress, RepoConfig, RepoKind, RepoSource, StoreEntry,
 };
 use androplay_vmm::{
-    arrange_windows_grid, clone_avd_data, create_avd_if_missing, delete_avd_snapshot,
-    discover_runtimes, find_main_window_by_pid, install_qemu_via_winget, list_avd_snapshots,
-    load_avd_snapshot, run_doctor, sanitize_avd_name, save_avd_snapshot,
-    set_windows_gpu_preference, toggle_borderless_window, AdbClient, AdbDevice, DoctorReport,
-    GfxFrameStats, InstanceManager, RuntimeDiscovery, SnapshotInfo,
+    create_avd_if_missing, delete_avd_snapshot, discover_runtimes,
+    find_main_window_by_pid, install_qemu_via_winget, instance_thumbnail_path, list_avd_snapshots,
+    load_avd_snapshot, run_doctor, save_avd_snapshot, set_windows_gpu_preference,
+    toggle_borderless_window, AdbClient, AdbDevice, DoctorReport, GfxFrameStats, InstanceManager,
+    RuntimeDiscovery, SnapshotInfo,
 };
 use chrono::Utc;
 use egui::{Color32, TextureHandle};
@@ -39,14 +39,14 @@ use crate::ui_kit::{load_logo_texture, NavIcon};
 /// Maximum number of samples retained in telemetry sparkline histories.
 pub const TELEMETRY_HISTORY_LEN: usize = 60;
 
-/// Semantic success green color.
-pub const GREEN: Color32 = Color32::from_rgb(46, 213, 115);
-/// Semantic warning amber color.
-pub const AMBER: Color32 = Color32::from_rgb(245, 166, 35);
-/// Semantic error red color.
-pub const RED: Color32 = Color32::from_rgb(235, 87, 87);
-/// Semantic informational / memory accent blue color.
-pub const BLUE: Color32 = Color32::from_rgb(94, 178, 255);
+/// Semantic success green color (`#5BC98C`).
+pub const GREEN: Color32 = Color32::from_rgb(0x5B, 0xC9, 0x8C);
+/// Semantic warning amber color (`#E2A93B`).
+pub const AMBER: Color32 = Color32::from_rgb(0xE2, 0xA9, 0x3B);
+/// Semantic error red color (`#F0807A`).
+pub const RED: Color32 = Color32::from_rgb(0xF0, 0x80, 0x7A);
+/// Semantic informational / focus blue color (`#8AB0FF`).
+pub const BLUE: Color32 = Color32::from_rgb(0x8A, 0xB0, 0xFF);
 
 /// Severity level for status banner notifications.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,48 +64,32 @@ pub enum StatusLevel {
 /// Top-level navigation rail destinations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavTab {
-    /// Android virtual machine instances and live ADB deck.
+    /// Android virtual machine instances and per-instance inspector/settings.
     Instances,
-    /// Compute, GPU, display, and device spoofing settings.
-    Tuning,
-    /// Dedicated DXGI GPU hardware, Vulkan/ANGLE pipeline, image fidelity, and frame telemetry.
-    Graphics,
-    /// Visual touch-to-keyboard/mouse keymapper and macro editor.
-    Keymapper,
-    /// DPAPI-encrypted Google accounts and Golden AVD auto-login.
-    Accounts,
-    /// Game & app repository browser and APK/XAPK installer.
-    Store,
-    /// Palette, typography, and layout customization studio.
-    Themes,
-    /// Runtime binary discovery and activity terminal log.
-    RuntimesAndLogs,
+    /// Visual touch-to-keyboard/mouse controls and gamepad profiles.
+    Controls,
+    /// Game & app browser and APK/XAPK installer.
+    Apps,
+    /// Appearance, runtime diagnostics, and activity logs.
+    Settings,
 }
 
 impl NavTab {
     /// Ordered list of all navigation tabs for rendering the rail and handling shortcuts.
-    pub const ALL: [NavTab; 8] = [
+    pub const ALL: [NavTab; 4] = [
         NavTab::Instances,
-        NavTab::Tuning,
-        NavTab::Graphics,
-        NavTab::Keymapper,
-        NavTab::Accounts,
-        NavTab::Store,
-        NavTab::Themes,
-        NavTab::RuntimesAndLogs,
+        NavTab::Controls,
+        NavTab::Apps,
+        NavTab::Settings,
     ];
 
     /// Human-readable display label for the navigation item.
     pub const fn label(self) -> &'static str {
         match self {
             Self::Instances => "Instances",
-            Self::Tuning => "Tuning",
-            Self::Graphics => "Graphics",
-            Self::Keymapper => "Keymapper",
-            Self::Accounts => "Accounts",
-            Self::Store => "Store",
-            Self::Themes => "Themes",
-            Self::RuntimesAndLogs => "Runtimes & Logs",
+            Self::Controls => "Controls",
+            Self::Apps => "Apps",
+            Self::Settings => "Settings",
         }
     }
 
@@ -113,29 +97,34 @@ impl NavTab {
     pub const fn icon(self) -> NavIcon {
         match self {
             Self::Instances => NavIcon::Monitor,
-            Self::Tuning => NavIcon::Sliders,
-            Self::Graphics => NavIcon::Gpu,
-            Self::Keymapper => NavIcon::Gamepad,
-            Self::Accounts => NavIcon::User,
-            Self::Store => NavIcon::Store,
-            Self::Themes => NavIcon::Palette,
-            Self::RuntimesAndLogs => NavIcon::Terminal,
+            Self::Controls => NavIcon::Gamepad,
+            Self::Apps => NavIcon::Store,
+            Self::Settings => NavIcon::Sliders,
         }
     }
 
-    /// Numeric keyboard shortcut hint (`"1"`..`"8"`).
+    /// Numeric keyboard shortcut hint (`"1"`..`"4"`).
     pub const fn shortcut_hint(self) -> &'static str {
         match self {
             Self::Instances => "1",
-            Self::Tuning => "2",
-            Self::Graphics => "3",
-            Self::Keymapper => "4",
-            Self::Accounts => "5",
-            Self::Store => "6",
-            Self::Themes => "7",
-            Self::RuntimesAndLogs => "8",
+            Self::Controls => "2",
+            Self::Apps => "3",
+            Self::Settings => "4",
         }
     }
+}
+
+/// Sub-tab inside the unified per-instance settings view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstanceSettingsTab {
+    /// CPU cores, memory, and performance presets.
+    Performance,
+    /// Resolution, orientation, DPI, and refresh cap.
+    Display,
+    /// Renderer backend and GPU options.
+    Graphics,
+    /// Honest test device profile (screen size, DPI, locale).
+    Device,
 }
 
 /// Active sub-tab in the Instances right-hand inspector pane.
@@ -207,24 +196,10 @@ pub struct AppState {
     pub saved_config: AppConfig,
     /// Path to `config.toml` on disk.
     pub config_path: PathBuf,
-    /// Live editable DPAPI-encrypted Google account store.
-    pub account_store: AccountStore,
-    /// Last persisted snapshot of [`AccountStore`] for dirty-state detection.
-    pub saved_account_store: AccountStore,
-    /// Path to `accounts.toml` on disk.
-    pub accounts_path: PathBuf,
-    /// Draft label for adding a new Google account.
-    pub new_account_label: String,
-    /// Draft email for adding a new Google account.
-    pub new_account_email: String,
-    /// Draft password for adding a new Google account (cleared immediately on submit).
-    pub new_account_password: String,
-    /// Optional Golden AVD name selected for a new Google account.
-    pub new_account_golden_avd: Option<String>,
-    /// Account ID awaiting inline delete confirmation.
-    pub confirm_delete_account_id: Option<Uuid>,
     /// Live editable UI theme configuration.
     pub theme: ThemeConfig,
+    /// Selected appearance mode (`System`, `Light`, `Dark`).
+    pub appearance_mode: AppearanceMode,
     /// Last persisted snapshot of [`ThemeConfig`] for dirty-state detection.
     pub saved_theme: ThemeConfig,
     /// Most recently applied theme snapshot synced to `egui::Context`.
@@ -259,6 +234,18 @@ pub struct AppState {
     pub instance_search: String,
     /// Instance ID awaiting inline delete confirmation.
     pub confirm_delete_id: Option<Uuid>,
+    /// Most recently deleted `(index, InstanceConfig)` for one-click Undo.
+    pub recently_deleted: Option<(usize, InstanceConfig)>,
+    /// Whether the New Instance creation menu is open.
+    pub show_new_instance_menu: bool,
+    /// Whether the unified per-instance settings sub-view is open.
+    pub show_instance_settings: bool,
+    /// Active tab inside the per-instance settings sub-view.
+    pub instance_settings_tab: InstanceSettingsTab,
+    /// Draft copy of the selected instance used by `[Discard] [Save]`.
+    pub settings_draft: Option<InstanceConfig>,
+    /// Cached per-instance last-screen thumbnail textures.
+    pub thumbnails: HashMap<Uuid, TextureHandle>,
     /// Active inspector tab on the Instances page.
     pub inspector_tab: InspectorTab,
     /// Active category filter in the Runtimes & Logs log viewer.
@@ -295,14 +282,10 @@ pub struct AppState {
     pub used_ram_gb: f32,
     /// Total installed physical RAM in gigabytes.
     pub total_ram_gb: f32,
-    /// Whether the AVD `config.ini` / launch command preview is expanded.
-    pub show_config_preview: bool,
     /// Active background Windows hook-to-ADB keymapper engine.
     pub keymapper_engine: Option<KeymapperEngine>,
     /// Channel receiving completion status for background `winget` QEMU install.
     pub qemu_install_rx: Option<Receiver<Result<String, String>>>,
-    /// Channel receiving completion status for background ADB Google Auto Sign-In.
-    pub adb_signin_rx: Option<Receiver<Result<String, String>>>,
     /// Latest parsed frame-timing telemetry from `adb shell dumpsys gfxinfo`.
     pub gfx_stats: Option<GfxFrameStats>,
     /// Target Android package name for `dumpsys gfxinfo` frame-time sampling.
@@ -350,6 +333,7 @@ impl AppState {
     /// applies the active theme, probes host hardware, and discovers available runtimes.
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         install_native_fonts(&cc.egui_ctx);
+        let _ = delete_saved_accounts_file();
 
         let config_path = AppConfig::default_config_path();
         let mut logs = Vec::new();
@@ -365,19 +349,8 @@ impl AppState {
             }
         };
 
-        let accounts_path = AccountStore::default_accounts_path();
-        let account_store = match AccountStore::load_or_default(&accounts_path) {
-            Ok(store) => {
-                logs.push(format!("Loaded accounts from {}", accounts_path.display()));
-                store
-            }
-            Err(err) => {
-                logs.push(format!("Failed to load accounts ({err}); using empty store"));
-                AccountStore::default()
-            }
-        };
-
-        let theme = ThemeConfig::by_name(&config.active_theme_name).unwrap_or_default();
+        let appearance_mode = AppearanceMode::default();
+        let theme = ThemeConfig::graphite();
         apply_theme(&cc.egui_ctx, &theme);
         let logo_texture = load_logo_texture(&cc.egui_ctx);
 
@@ -449,7 +422,6 @@ impl AppState {
         }
 
         let saved_config = config.clone();
-        let saved_account_store = account_store.clone();
         let saved_theme = theme.clone();
 
         let profiles_dir = ProfileLibrary::default_profiles_dir();
@@ -482,15 +454,8 @@ impl AppState {
             config,
             saved_config,
             config_path,
-            account_store,
-            saved_account_store,
-            accounts_path,
-            new_account_label: String::new(),
-            new_account_email: String::new(),
-            new_account_password: String::new(),
-            new_account_golden_avd: None,
-            confirm_delete_account_id: None,
             theme: theme.clone(),
+            appearance_mode,
             saved_theme,
             applied_theme_snapshot: Some(theme),
             host_info,
@@ -508,6 +473,12 @@ impl AppState {
             sidebar_collapsed: false,
             instance_search: String::new(),
             confirm_delete_id: None,
+            recently_deleted: None,
+            show_new_instance_menu: false,
+            show_instance_settings: false,
+            instance_settings_tab: InstanceSettingsTab::Performance,
+            settings_draft: None,
+            thumbnails: HashMap::new(),
             inspector_tab: InspectorTab::AdbBridge,
             log_filter: LogFilter::All,
             log_search: String::new(),
@@ -526,10 +497,8 @@ impl AppState {
             current_cpu_pct: 0.0,
             used_ram_gb,
             total_ram_gb,
-            show_config_preview: false,
             keymapper_engine: None,
             qemu_install_rx: None,
-            adb_signin_rx: None,
             gfx_stats: None,
             gfx_stats_package: "com.xq.archeroii".to_string(),
             gfx_stats_rx: None,
@@ -553,13 +522,6 @@ impl AppState {
         }
     }
 
-    /// Returns `true` when `config`, `theme`, or `account_store` has unsaved modifications.
-    pub fn is_dirty(&self) -> bool {
-        self.config != self.saved_config
-            || self.theme != self.saved_theme
-            || self.account_store != self.saved_account_store
-    }
-
     /// Appends a message to the activity log and sets the bottom status banner.
     pub fn notify(&mut self, level: StatusLevel, msg: impl Into<String>) {
         let text = msg.into();
@@ -576,14 +538,9 @@ impl AppState {
         }
     }
 
-    /// Persists `config` (including active theme name) and `account_store` to disk and updates saved snapshots.
+    /// Persists `config` (including active theme name) to disk and updates saved snapshots.
     pub fn save_config(&mut self) {
         self.config.active_theme_name = self.theme.name.clone();
-        if let Err(err) = self.account_store.save(&self.accounts_path) {
-            self.notify(StatusLevel::Error, format!("Error saving accounts: {err}"));
-            return;
-        }
-        self.saved_account_store = self.account_store.clone();
 
         match self.config.save(&self.config_path) {
             Ok(()) => {
@@ -611,261 +568,60 @@ impl AppState {
         self.config.instances.get(self.selected_instance)
     }
 
-    /// Looks up a stored Google account by its UUID.
-    pub fn find_account(&self, id: Uuid) -> Option<&GoogleAccount> {
-        self.account_store.find_by_id(id)
-    }
-
-    /// Validates input, encrypts any optional password via Windows DPAPI, saves `account_store`,
-    /// and clears the draft password buffer immediately.
-    pub fn add_google_account(&mut self) {
-        let email = self.new_account_email.trim().to_string();
-        if email.is_empty() {
-            self.notify(
-                StatusLevel::Warning,
-                "Enter a Google account email address.",
-            );
+    /// Loads the cached last-screen PNG thumbnail for `id` from disk into `self.thumbnails`
+    /// if it is not already cached and the file exists.
+    pub fn load_or_refresh_thumbnail(&mut self, id: Uuid, ctx: &egui::Context) {
+        if self.thumbnails.contains_key(&id) {
             return;
         }
-
-        let label = {
-            let trimmed = self.new_account_label.trim();
-            if trimmed.is_empty() {
-                email.clone()
-            } else {
-                trimmed.to_string()
-            }
-        };
-
-        let golden_avd = self
-            .new_account_golden_avd
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string);
-
-        let result = {
-            let secret = if self.new_account_password.is_empty() {
-                None
-            } else {
-                Some(self.new_account_password.as_str())
-            };
-            self.account_store
-                .add_account(label, email.clone(), secret, golden_avd)
-                .map(|_| ())
-        };
-        self.new_account_password.clear();
-
-        match result {
-            Ok(()) => {
-                self.new_account_label.clear();
-                self.new_account_email.clear();
-                self.new_account_golden_avd = None;
-                if let Err(err) = self.account_store.save(&self.accounts_path) {
-                    self.notify(StatusLevel::Error, format!("Failed to save accounts: {err}"));
-                    return;
-                }
-                self.saved_account_store = self.account_store.clone();
-                self.notify(StatusLevel::Success, format!("Added Google account '{email}'"));
-            }
-            Err(err) => self.notify(StatusLevel::Error, format!("Failed to add account: {err}")),
-        }
-    }
-
-    /// Creates a new `InstanceConfig` bound to `account_id`, cloning its Golden AVD if configured,
-    /// switches to `NavTab::Instances`, and notifies the user.
-    pub fn create_instance_for_account(&mut self, account_id: Uuid) {
-        let Some(account) = self.account_store.find_by_id(account_id).cloned() else {
-            self.notify(StatusLevel::Warning, "Selected Google account no longer exists.");
+        let path = instance_thumbnail_path(id);
+        let Ok(bytes) = std::fs::read(&path) else {
             return;
         };
-
-        let idx_num = self.config.instances.len() + 1;
-        let inst_name = format!("{} {idx_num}", account.label);
-        let mut inst = InstanceConfig::create_preset_gaming_portrait(inst_name.clone());
-        inst.backend = BackendKind::AndroidSdk;
-        inst.gpu = GpuBackend::VulkanHost;
-        inst.account_id = Some(account_id);
-
-        if let Some(src_avd) = account
-            .golden_avd_name
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            let dst_avd = sanitize_avd_name(&format!("{src_avd}_{idx_num}"));
-            match clone_avd_data(src_avd, &dst_avd) {
-                Ok(dst_dir) => {
-                    inst.avd_or_image_path = Some(dst_avd);
-                    self.add_instance(inst);
-                    if let Err(err) = self.config.save(&self.config_path) {
-                        self.log(format!("Failed to save config after cloning: {err}"));
-                    } else {
-                        self.saved_config = self.config.clone();
-                    }
-                    self.active_tab = NavTab::Instances;
-                    self.notify(
-                        StatusLevel::Success,
-                        format!(
-                            "Created instance '{inst_name}' from Golden AVD '{src_avd}' ({})",
-                            dst_dir.display()
-                        ),
-                    );
-                }
-                Err(err) => {
-                    self.notify(
-                        StatusLevel::Error,
-                        format!("Failed to clone Golden AVD '{src_avd}': {err}"),
-                    );
-                }
-            }
-        } else {
-            self.add_instance(inst);
-            if let Err(err) = self.config.save(&self.config_path) {
-                self.log(format!("Failed to save config: {err}"));
-            } else {
-                self.saved_config = self.config.clone();
-            }
-            self.active_tab = NavTab::Instances;
-            self.notify(
-                StatusLevel::Success,
-                format!("Created instance '{inst_name}' for {}", account.email),
-            );
-        }
-    }
-
-    /// Starts an asynchronous ADB + `uiautomator` Google Sign-In flow on the first online ADB device.
-    pub fn start_auto_google_signin(&mut self, account_id: Uuid) {
-        if self.adb_signin_rx.is_some() {
-            self.notify(StatusLevel::Info, "Google Auto Sign-In is already running...");
-            return;
-        }
-
-        let Some(account) = self.account_store.find_by_id(account_id).cloned() else {
-            self.notify(StatusLevel::Warning, "Google account not found.");
+        let Ok(img) = image::load_from_memory(&bytes) else {
             return;
         };
-
-        let Some((client, serial)) = self.online_adb_client("run Auto Google Sign-In") else {
-            return;
-        };
-
-        let password = match AccountStore::decrypt_secret(&account) {
-            Ok(pw) => pw,
-            Err(err) => {
-                self.notify(
-                    StatusLevel::Error,
-                    format!("Failed to decrypt DPAPI password: {err}"),
-                );
-                return;
-            }
-        };
-
-        if let Some(acc) = self
-            .account_store
-            .accounts
-            .iter_mut()
-            .find(|a| a.id == account_id)
-        {
-            acc.last_used_at = Some(Utc::now());
-        }
-        let _ = self.account_store.save(&self.accounts_path);
-        self.saved_account_store = self.account_store.clone();
-
-        let (tx, rx) = mpsc::channel();
-        self.adb_signin_rx = Some(rx);
-        self.notify(
-            StatusLevel::Info,
-            format!("Running Auto Sign-In on {serial} for {}...", account.email),
+        let rgba = img.to_rgba8();
+        let color_image = egui::ColorImage::from_rgba_unmultiplied(
+            [rgba.width() as usize, rgba.height() as usize],
+            rgba.as_raw(),
         );
-
-        let email = account.email;
-        std::thread::Builder::new()
-            .name("androplay-auto-signin".to_string())
-            .spawn(move || {
-                let res = client
-                    .auto_google_signin(&serial, &email, password.as_deref())
-                    .map_err(|e| e.to_string());
-                let _ = tx.send(res);
-            })
-            .ok();
+        let tex = ctx.load_texture(
+            format!("instance_thumb_{id}"),
+            color_image,
+            egui::TextureOptions::LINEAR,
+        );
+        self.thumbnails.insert(id, tex);
     }
 
-    /// Opens the Android "Add Google account" screen on the first online ADB device and updates `last_used_at`.
-    pub fn open_google_signin_on_adb(&mut self, account_id: Uuid) {
-        let Some(email) = self
-            .account_store
-            .find_by_id(account_id)
-            .map(|a| a.email.clone())
-        else {
-            self.notify(StatusLevel::Warning, "Google account not found.");
+    /// Captures a live screenshot of a running instance via ADB into its thumbnail PNG path
+    /// and invalidates the in-memory texture cache so it refreshes on next paint.
+    pub fn capture_running_thumbnail(&mut self, id: Uuid) {
+        let is_running = self
+            .instance_manager
+            .active_instances()
+            .iter()
+            .any(|r| r.instance_id == id);
+        if !is_running {
             return;
-        };
-
-        let Some((client, serial)) = self.online_adb_client("open Google Sign-In") else {
-            return;
-        };
-
-        match client.open_google_add_account(&serial) {
-            Ok(_) => {
-                if let Some(acc) = self
-                    .account_store
-                    .accounts
-                    .iter_mut()
-                    .find(|a| a.id == account_id)
-                {
-                    acc.last_used_at = Some(Utc::now());
-                }
-                if let Err(err) = self.account_store.save(&self.accounts_path) {
-                    self.log(format!("Failed to persist account last_used_at: {err}"));
-                } else {
-                    self.saved_account_store = self.account_store.clone();
-                }
-                self.notify(
-                    StatusLevel::Success,
-                    format!("Opened Google Sign-In on {serial} for {email}"),
-                );
-            }
-            Err(err) => self.notify(
-                StatusLevel::Error,
-                format!("Failed to open Google Sign-In: {err}"),
-            ),
         }
-    }
-
-    /// Types the stored Google account email into the focused input field on the first online ADB device.
-    pub fn type_account_email_on_adb(&mut self, account_id: Uuid) {
-        let Some(email) = self
-            .account_store
-            .find_by_id(account_id)
-            .map(|a| a.email.clone())
+        let Some(adb_path) = self.runtimes.adb_path.clone() else {
+            return;
+        };
+        let Some(serial) = self
+            .adb_devices
+            .iter()
+            .find(|d| d.state == "device")
+            .map(|d| d.serial.clone())
         else {
-            self.notify(StatusLevel::Warning, "Google account not found.");
             return;
         };
 
-        let Some((client, serial)) = self.online_adb_client("type account email") else {
-            return;
-        };
-
-        match client.input_text(&serial, &email) {
-            Ok(_) => self.notify(
-                StatusLevel::Success,
-                format!("Typed {email} on {serial}"),
-            ),
-            Err(err) => self.notify(
-                StatusLevel::Error,
-                format!("Failed to type email via ADB: {err}"),
-            ),
+        let client = AdbClient::new(adb_path);
+        let dest = instance_thumbnail_path(id);
+        if client.capture_screenshot_png(&serial, &dest).is_ok() {
+            self.thumbnails.remove(&id);
         }
-    }
-
-    /// Decrypts the DPAPI-protected password for `account_id` without logging the plaintext secret.
-    pub fn decrypt_account_password(&self, account_id: Uuid) -> anyhow::Result<Option<String>> {
-        let Some(account) = self.account_store.find_by_id(account_id) else {
-            anyhow::bail!("Google account not found");
-        };
-        AccountStore::decrypt_secret(account)
     }
 
     /// Appends a new [`InstanceConfig`] and selects it.
@@ -1048,99 +804,6 @@ impl AppState {
                 );
             }
             Err(err) => self.notify(StatusLevel::Error, format!("Stop failed: {err}")),
-        }
-    }
-
-    /// Launches all currently stopped instances in `config.instances`.
-    pub fn launch_all_instances(&mut self) {
-        let stopped: Vec<InstanceConfig> = self
-            .config
-            .instances
-            .iter()
-            .filter(|inst| !self.instance_manager.is_running(inst.id))
-            .cloned()
-            .collect();
-
-        if stopped.is_empty() {
-            self.notify(StatusLevel::Info, "All configured instances are already running.");
-            return;
-        }
-
-        for inst in stopped {
-            self.launch_instance_with_bootstrap(&inst);
-        }
-    }
-
-    /// Stops all running instances, accumulates runtime, persists config, and notifies the user.
-    pub fn stop_all_instances(&mut self) {
-        let results = self.instance_manager.stop_all();
-        if results.is_empty() {
-            self.notify(StatusLevel::Info, "No running instances to stop.");
-            return;
-        }
-
-        let mut stopped_count = 0usize;
-        let mut error_count = 0usize;
-        for (id, res) in results {
-            self.borderless_instances.remove(&id);
-            self.efficiency_instances.remove(&id);
-            match res {
-                Ok(elapsed) => {
-                    stopped_count += 1;
-                    if let Some(cfg_inst) = self.config.instances.iter_mut().find(|i| i.id == id) {
-                        cfg_inst.total_runtime_secs =
-                            cfg_inst.total_runtime_secs.saturating_add(elapsed);
-                    }
-                }
-                Err(err) => {
-                    error_count += 1;
-                    self.log(format!("Failed to stop instance {id}: {err}"));
-                }
-            }
-        }
-
-        if let Err(err) = self.config.save(&self.config_path) {
-            self.log(format!("Failed to persist total_runtime_secs: {err}"));
-        } else {
-            self.saved_config = self.config.clone();
-        }
-
-        if error_count == 0 {
-            self.notify(
-                StatusLevel::Info,
-                format!("Stopped {stopped_count} running instance(s)"),
-            );
-        } else {
-            self.notify(
-                StatusLevel::Warning,
-                format!("Stopped {stopped_count} instance(s), {error_count} failed"),
-            );
-        }
-    }
-
-    /// Arranges all running emulator windows into an even multi-instance desktop grid.
-    pub fn arrange_running_grid(&mut self) {
-        let pids: Vec<u32> = self
-            .instance_manager
-            .active_instances()
-            .into_iter()
-            .map(|r| r.pid)
-            .collect();
-
-        if pids.is_empty() {
-            self.notify(StatusLevel::Info, "No running instances to arrange.");
-            return;
-        }
-
-        match arrange_windows_grid(&pids) {
-            Ok(arranged) => self.notify(
-                StatusLevel::Success,
-                format!("Arranged {arranged} running window(s) into grid"),
-            ),
-            Err(err) => self.notify(
-                StatusLevel::Error,
-                format!("Failed to arrange grid: {err}"),
-            ),
         }
     }
 
@@ -1541,28 +1204,6 @@ impl AppState {
         Some((client, target.serial.clone()))
     }
 
-    /// Applies resolution and DPI overrides via `adb shell wm` on the first online ADB device.
-    pub fn apply_adb_display_preset(&mut self, w: u32, h: u32, dpi: u32) {
-        let Some((client, serial)) = self.online_adb_client("apply ADB display preset") else {
-            return;
-        };
-        if let Err(err) = client.set_resolution(&serial, w, h) {
-            self.notify(
-                StatusLevel::Error,
-                format!("Failed to set resolution: {err}"),
-            );
-            return;
-        }
-        if let Err(err) = client.set_density(&serial, dpi) {
-            self.notify(StatusLevel::Error, format!("Failed to set density: {err}"));
-            return;
-        }
-        self.notify(
-            StatusLevel::Success,
-            format!("Applied {w}x{h} @ {dpi} DPI on {serial}"),
-        );
-    }
-
     /// Opens a file picker for an `.apk` and installs it on the first online ADB device.
     pub fn install_apk_via_dialog(&mut self) {
         let Some(path) = rfd::FileDialog::new()
@@ -1819,7 +1460,7 @@ impl AppState {
             }
         }
 
-        if self.active_tab == NavTab::Keymapper {
+        if self.active_tab == NavTab::Controls {
             self.gamepad_snapshots = poll_all_xinput(self.keymapper.profile.stick_deadzone);
             let any_connected = self.gamepad_snapshots.iter().any(|s| s.connected);
             let interval_ms = if any_connected { 16 } else { 100 };
@@ -1870,29 +1511,6 @@ impl AppState {
                     self.notify(
                         StatusLevel::Error,
                         "QEMU install worker disconnected unexpectedly.",
-                    );
-                }
-            }
-        }
-
-        if let Some(rx) = self.adb_signin_rx.as_ref() {
-            match rx.try_recv() {
-                Ok(Ok(msg)) => {
-                    self.adb_signin_rx = None;
-                    self.notify(StatusLevel::Success, msg);
-                }
-                Ok(Err(err)) => {
-                    self.adb_signin_rx = None;
-                    self.notify(StatusLevel::Error, format!("Auto Sign-In failed: {err}"));
-                }
-                Err(mpsc::TryRecvError::Empty) => {
-                    ctx.request_repaint_after(Duration::from_millis(250));
-                }
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    self.adb_signin_rx = None;
-                    self.notify(
-                        StatusLevel::Error,
-                        "Auto Sign-In worker disconnected unexpectedly.",
                     );
                 }
             }
@@ -2234,14 +1852,6 @@ pub fn preset_bliss_qemu(name: impl Into<String>) -> InstanceConfig {
     inst
 }
 
-/// Creates a Windows Subsystem for Android ADB bridge preset (`1080x1920`, `ANGLE D3D11`).
-pub fn preset_wsa_bridge(name: impl Into<String>) -> InstanceConfig {
-    let mut inst = InstanceConfig::create_preset_gaming_portrait(name);
-    inst.backend = BackendKind::WsaAdb;
-    inst.gpu = GpuBackend::AngleD3d11;
-    inst
-}
-
 fn spawn_telemetry_worker(
     ctx: egui::Context,
     initial_adb_path: Option<PathBuf>,
@@ -2369,7 +1979,7 @@ mod tests {
 
     #[test]
     fn nav_tab_metadata_is_consistent() {
-        assert_eq!(NavTab::ALL.len(), 8);
+        assert_eq!(NavTab::ALL.len(), 4);
         for (idx, tab) in NavTab::ALL.iter().enumerate() {
             assert_eq!(tab.shortcut_hint(), (idx + 1).to_string());
             assert!(!tab.label().is_empty());
@@ -2417,10 +2027,6 @@ mod tests {
         assert_eq!(qemu.backend, BackendKind::QemuWhpx);
         assert_eq!(qemu.gpu, GpuBackend::VirtioGpu);
         assert_eq!(qemu.fps_cap, FpsCap::Fps120);
-
-        let wsa = preset_wsa_bridge("Wsa");
-        assert_eq!(wsa.backend, BackendKind::WsaAdb);
-        assert_eq!(wsa.gpu, GpuBackend::AngleD3d11);
     }
 
     #[test]

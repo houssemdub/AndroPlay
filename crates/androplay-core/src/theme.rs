@@ -3,6 +3,18 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+/// Preferred UI appearance mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum AppearanceMode {
+    /// Follow the operating system light/dark preference.
+    #[default]
+    System,
+    /// Always use the light theme.
+    Light,
+    /// Always use the dark theme.
+    Dark,
+}
+
 /// Visual theme and layout configuration for the AndroPlay UI.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ThemeConfig {
@@ -37,6 +49,26 @@ pub struct ThemeConfig {
 }
 
 impl ThemeConfig {
+    /// Neutral graphite dark theme (default).
+    pub fn graphite() -> Self {
+        Self {
+            name: "Graphite".to_string(),
+            dark_mode: true,
+            bg_primary: [0x1B, 0x1C, 0x1F, 255],
+            bg_secondary: [0x25, 0x27, 0x2B, 255],
+            bg_surface: [0x2F, 0x32, 0x37, 255],
+            accent: [0xEC, 0xED, 0xEF, 255],
+            accent_hover: [0xD6, 0xD9, 0xDF, 255],
+            text_primary: [0xEC, 0xED, 0xEF, 255],
+            text_muted: [0xA9, 0xAD, 0xB5, 255],
+            border_radius: 8.0,
+            font_scale: 1.0,
+            sidebar_width: 240.0,
+            compact_mode: false,
+            show_fps_hud: false,
+        }
+    }
+
     /// Dark obsidian background with electric cyan-green neon accents.
     pub fn obsidian_neon() -> Self {
         Self {
@@ -117,9 +149,10 @@ impl ThemeConfig {
         }
     }
 
-    /// Returns all 4 built-in theme presets.
+    /// Returns all built-in theme presets.
     pub fn presets() -> Vec<Self> {
         vec![
+            Self::graphite(),
             Self::obsidian_neon(),
             Self::cyber_crimson(),
             Self::minimal_slate(),
@@ -157,7 +190,7 @@ impl ThemeConfig {
 
 impl Default for ThemeConfig {
     fn default() -> Self {
-        Self::obsidian_neon()
+        Self::graphite()
     }
 }
 
@@ -168,7 +201,10 @@ mod tests {
     #[test]
     fn built_in_presets_exist_and_lookup() {
         let presets = ThemeConfig::presets();
-        assert_eq!(presets.len(), 4);
+        assert_eq!(presets.len(), 5);
+        assert_eq!(ThemeConfig::default(), ThemeConfig::graphite());
+        assert_eq!(AppearanceMode::default(), AppearanceMode::System);
+        assert!(ThemeConfig::by_name("graphite").unwrap().dark_mode);
         assert!(ThemeConfig::by_name("obsidian neon").unwrap().dark_mode);
         assert!(ThemeConfig::by_name("Cyber Crimson").unwrap().dark_mode);
         assert!(ThemeConfig::by_name("Minimal Slate").unwrap().dark_mode);

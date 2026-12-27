@@ -27,10 +27,11 @@ fn main() -> eframe::Result<()> {
 
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("AndroPlay — Android Gaming Emulator")
-            .with_inner_size([1360.0, 860.0])
+            .with_title("AndroPlay")
+            .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([960.0, 640.0])
             .with_icon(icon),
+        centered: true,
         multisampling: 0,
         ..Default::default()
     };

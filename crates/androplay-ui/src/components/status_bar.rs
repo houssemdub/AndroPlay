@@ -39,10 +39,10 @@ pub fn render_status_bar(state: &mut AppState, ctx: &egui::Context) {
 
                 if ui
                     .small_button("Logs")
-                    .on_hover_text("Open Runtimes & Logs")
+                    .on_hover_text("Open Settings & Diagnostics")
                     .clicked()
                 {
-                    state.active_tab = NavTab::RuntimesAndLogs;
+                    state.active_tab = NavTab::Settings;
                 }
 
                 let remaining = ui.available_size();

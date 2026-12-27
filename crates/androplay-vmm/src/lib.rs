@@ -10,8 +10,8 @@ pub mod snapshots;
 pub mod window_embed;
 
 pub use adb::{
-    build_graphics_tweak_commands, parse_adb_devices, parse_gfxinfo_stats, AdbClient, AdbDevice,
-    GfxFrameStats,
+    build_graphics_tweak_commands, instance_thumbnail_path, parse_adb_devices,
+    parse_gfxinfo_stats, AdbClient, AdbDevice, GfxFrameStats,
 };
 pub use backend::{
     build_launch_plan, generate_avd_config_ini, InstanceManager, LaunchPlan, RunningInstance,

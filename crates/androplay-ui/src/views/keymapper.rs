@@ -1,33 +1,38 @@
-//! 3-Column Input, Profile Manager & Gamepad Studio view.
+//! 3-Column Controls, Profile Manager & Gamepad Studio view.
 
 use androplay_input::{is_button_pressed, GamepadButton};
 use egui::{Align, Color32, Layout, Pos2, RichText, Sense, Stroke, Ui, Vec2};
 use uuid::Uuid;
 
 use crate::state::{AppState, StatusLevel, GREEN, RED};
-use crate::theme_apply::rgba_to_color32;
+use crate::theme_apply::{contrasting_text, palette};
 use crate::ui_kit::{
     accent_button, card_frame, page_header, pill_badge, section_header, status_badge,
     subtle_divider,
 };
 
-/// Renders the 3-Column Input, Profile Manager & Gamepad Studio page.
+/// Renders the 3-Column Controls, Profile Manager & Gamepad Studio page.
 pub fn render_keymapper_view(state: &mut AppState, ui: &mut Ui) {
     page_header(
         ui,
         &state.theme,
-        "Input & Gamepad Studio",
-        "Manage per-game profiles, keyboard/touch bindings, XInput controllers, and macros",
+        "Controls",
+        "Map keyboard and controller inputs onto your game screen",
     );
     ui.add_space(8.0);
 
     render_studio_control_bar(state, ui);
     ui.add_space(8.0);
 
+    let selected_instance_id = state.current_instance().map(|inst| inst.id);
+    if let Some(id) = selected_instance_id {
+        state.load_or_refresh_thumbnail(id, ui.ctx());
+    }
+
     let total_w = ui.available_width();
     let gap = 10.0;
-    let left_w = 250.0_f32;
-    let right_w = 330.0_f32;
+    let left_w = 230.0_f32;
+    let right_w = 290.0_f32;
     let center_w = (total_w - left_w - right_w - gap * 2.0).max(240.0);
     let panel_h = ui.available_height().max(320.0);
 
@@ -52,7 +57,12 @@ pub fn render_keymapper_view(state: &mut AppState, ui: &mut Ui) {
                 ui.set_max_width(center_w);
                 card_frame(&state.theme, false).show(ui, |ui| {
                     ui.set_min_height((panel_h - 16.0).max(280.0));
-                    if let Some(msg) = state.keymapper.render_canvas_pane(ui, &state.theme) {
+                    let bg_texture = selected_instance_id.and_then(|id| state.thumbnails.get(&id));
+                    if let Some(msg) =
+                        state
+                            .keymapper
+                            .render_canvas_pane(ui, &state.theme, bg_texture)
+                    {
                         state.notify(StatusLevel::Info, msg);
                     }
                 });
@@ -69,7 +79,8 @@ pub fn render_keymapper_view(state: &mut AppState, ui: &mut Ui) {
                 ui.set_max_width(right_w);
                 card_frame(&state.theme, false).show(ui, |ui| {
                     egui::ScrollArea::vertical()
-                        .id_salt("keymapper_studio_inspector_scroll")
+                        .id_salt("controls_inspector_scroll")
+                        .auto_shrink([false, false])
                         .max_height((panel_h - 16.0).max(260.0))
                         .show(ui, |ui| {
                             state.keymapper.render_inspector_pane(ui, &state.theme);
@@ -93,43 +104,46 @@ fn render_studio_control_bar(state: &mut AppState, ui: &mut Ui) {
         .filter(|s| s.connected)
         .count();
 
-    let primary = rgba_to_color32(state.theme.text_primary);
-    let muted = rgba_to_color32(state.theme.text_muted);
+    let pal = palette(&state.theme);
 
     card_frame(&state.theme, active_count.is_some()).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             if let Some(dispatched) = active_count {
-                if ui.button("Stop Engine").clicked() {
+                if ui.button("Controls: On").clicked() {
                     state.toggle_keymapper();
                 }
                 status_badge(ui, "●", &format!("Dispatched: {dispatched}"), GREEN, false);
             } else {
-                if accent_button(ui, &state.theme, "Enable Live Input Engine").clicked() {
+                if accent_button(ui, &state.theme, "Controls: Off").clicked() {
                     state.toggle_keymapper();
                 }
-                status_badge(ui, "○", "Dispatched: 0", muted, false);
+                status_badge(ui, "○", "Dispatched: 0", pal.muted, false);
             }
 
-            let gp_color = if connected_gamepads > 0 { GREEN } else { muted };
+            let gp_color = if connected_gamepads > 0 {
+                GREEN
+            } else {
+                pal.muted
+            };
             let gp_glyph = if connected_gamepads > 0 { "●" } else { "○" };
             status_badge(
                 ui,
                 gp_glyph,
-                &format!("XInput: {connected_gamepads}/4"),
+                &format!("Gamepad: {connected_gamepads}/4"),
                 gp_color,
                 false,
             );
 
             ui.label(
                 RichText::new(format!(
-                    "{} ({}) · {} Hz · {} nodes · {} macros",
+                    "{} ({}) — {} Hz, {} nodes, {} macros",
                     state.keymapper.profile.name,
                     state.keymapper.profile.package_name,
                     state.keymapper.profile.polling_hz,
                     state.keymapper.profile.nodes.len(),
                     state.keymapper.profile.macros.len(),
                 ))
-                .color(primary),
+                .color(pal.text),
             );
         });
     });
@@ -144,13 +158,12 @@ fn render_left_studio_column(state: &mut AppState, ui: &mut Ui, panel_h: f32) {
 
 fn render_profile_library_card(state: &mut AppState, ui: &mut Ui, scroll_h: f32) {
     let theme = state.theme.clone();
-    let primary = rgba_to_color32(theme.text_primary);
-    let muted = rgba_to_color32(theme.text_muted);
-    let accent = rgba_to_color32(theme.accent);
+    let pal = palette(&theme);
+    let accent = crate::theme_apply::rgba_to_color32(theme.accent);
     let active_id = state.keymapper.profile.id;
 
     card_frame(&theme, false).show(ui, |ui| {
-        section_header(ui, &theme, "LIBRARY", "Profile Library");
+        section_header(ui, &theme, "", "Profiles");
         ui.add_space(4.0);
 
         ui.add(
@@ -233,20 +246,20 @@ fn render_profile_library_card(state: &mut AppState, ui: &mut Ui, scroll_h: f32)
             .max_height(scroll_h)
             .show(ui, |ui| {
                 if profiles.is_empty() {
-                    ui.label(RichText::new("No matching profiles.").color(muted));
+                    ui.label(RichText::new("No matching profiles.").color(pal.muted));
                 }
                 for (id, name, pkg, is_active) in profiles {
                     let title_color = if is_active {
-                        crate::theme_apply::contrasting_text(accent)
+                        contrasting_text(accent)
                     } else {
-                        primary
+                        pal.text
                     };
                     let resp = ui.selectable_label(
                         is_active,
                         RichText::new(name).color(title_color).strong(),
                     );
                     if !pkg.is_empty() {
-                        ui.label(RichText::new(pkg).small().color(muted));
+                        ui.label(RichText::new(pkg).small().color(pal.muted));
                     }
                     if resp.clicked() {
                         clicked_id = Some(id);
@@ -263,13 +276,11 @@ fn render_profile_library_card(state: &mut AppState, ui: &mut Ui, scroll_h: f32)
 
 fn render_xinput_gamepads_card(state: &AppState, ui: &mut Ui) {
     let theme = &state.theme;
-    let primary = rgba_to_color32(theme.text_primary);
-    let muted = rgba_to_color32(theme.text_muted);
-    let accent = rgba_to_color32(theme.accent);
-    let bg_primary = rgba_to_color32(theme.bg_primary);
+    let pal = palette(theme);
+    let accent = crate::theme_apply::rgba_to_color32(theme.accent);
 
     card_frame(theme, false).show(ui, |ui| {
-        section_header(ui, theme, "XINPUT", "XInput Gamepads");
+        section_header(ui, theme, "", "Gamepads");
         ui.add_space(4.0);
 
         ui.horizontal_wrapped(|ui| {
@@ -279,7 +290,7 @@ fn render_xinput_gamepads_card(state: &AppState, ui: &mut Ui) {
                     .iter()
                     .find(|s| s.slot == slot)
                     .is_some_and(|s| s.connected);
-                let color = if connected { GREEN } else { muted };
+                let color = if connected { GREEN } else { pal.muted };
                 let glyph = if connected { "●" } else { "○" };
                 status_badge(ui, glyph, &format!("P{}", slot + 1), color, false);
             }
@@ -296,7 +307,7 @@ fn render_xinput_gamepads_card(state: &AppState, ui: &mut Ui) {
             ui.label(
                 RichText::new("Connect an Xbox/XInput controller for live stick & button preview.")
                     .small()
-                    .color(muted),
+                    .color(pal.muted),
             );
             return;
         };
@@ -304,7 +315,7 @@ fn render_xinput_gamepads_card(state: &AppState, ui: &mut Ui) {
         ui.add_space(6.0);
         ui.label(
             RichText::new(format!(
-                "Slot P{} · L({:.2}, {:.2}) · R({:.2}, {:.2})",
+                "Slot P{}  L({:.2}, {:.2})  R({:.2}, {:.2})",
                 snap.slot + 1,
                 snap.left_x,
                 snap.left_y,
@@ -312,14 +323,32 @@ fn render_xinput_gamepads_card(state: &AppState, ui: &mut Ui) {
                 snap.right_y
             ))
             .small()
-            .color(primary),
+            .color(pal.text),
         );
         ui.add_space(4.0);
 
         ui.horizontal(|ui| {
-            draw_stick_crosshair(ui, "LS", snap.left_x, snap.left_y, bg_primary, accent, primary, muted);
+            draw_stick_crosshair(
+                ui,
+                "LS",
+                snap.left_x,
+                snap.left_y,
+                pal.bg,
+                accent,
+                pal.text,
+                pal.muted,
+            );
             ui.add_space(10.0);
-            draw_stick_crosshair(ui, "RS", snap.right_x, snap.right_y, bg_primary, accent, primary, muted);
+            draw_stick_crosshair(
+                ui,
+                "RS",
+                snap.right_x,
+                snap.right_y,
+                pal.bg,
+                accent,
+                pal.text,
+                pal.muted,
+            );
         });
 
         ui.add_space(6.0);
@@ -330,7 +359,7 @@ fn render_xinput_gamepads_card(state: &AppState, ui: &mut Ui) {
             .collect();
 
         if pressed.is_empty() {
-            ui.label(RichText::new("No buttons pressed").small().color(muted));
+            ui.label(RichText::new("No buttons pressed").small().color(pal.muted));
         } else {
             ui.horizontal_wrapped(|ui| {
                 for label in pressed {

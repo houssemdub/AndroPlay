@@ -10,7 +10,8 @@ use egui::{
 };
 use uuid::Uuid;
 
-use crate::theme_apply::rgba_to_color32;
+use crate::state::AMBER;
+use crate::theme_apply::{palette, rgba_to_color32};
 use crate::ui_kit::{pill_badge, segmented_pill};
 
 const HANDLE_HIT_RADIUS_PX: f32 = 22.0;
@@ -75,15 +76,21 @@ impl KeymapperView {
     /// Renders the keymapper toolbar, interactive phone viewport canvas, and node/macro inspector.
     /// Returns an optional status message for the activity log.
     #[allow(dead_code)]
-    pub fn ui(&mut self, ui: &mut Ui, theme: &ThemeConfig) -> Option<String> {
+    pub fn render(
+        &mut self,
+        ui: &mut Ui,
+        theme: &ThemeConfig,
+        bg_texture: Option<&egui::TextureHandle>,
+    ) -> Option<String> {
         let mut status_log: Option<String> = None;
 
         ui.columns(2, |columns| {
-            status_log = self.render_canvas_pane(&mut columns[0], theme);
+            status_log = self.render_canvas_pane(&mut columns[0], theme, bg_texture);
 
             let inspector_ui = &mut columns[1];
             egui::ScrollArea::vertical()
-                .id_salt("keymapper_inspector_scroll")
+                .id_salt("controls_inspector_scroll")
+                .auto_shrink([false, false])
                 .show(inspector_ui, |ui| {
                     self.render_inspector_pane(ui, theme);
                 });
@@ -92,25 +99,38 @@ impl KeymapperView {
         status_log
     }
 
-    /// Renders the node toolbar, interactive tactical viewport canvas, and coordinate readout.
+    /// Renders the node toolbar, overlap warnings, interactive viewport canvas, and coordinate readout.
     /// Returns an optional status message for the activity log.
-    pub fn render_canvas_pane(&mut self, ui: &mut Ui, theme: &ThemeConfig) -> Option<String> {
+    pub fn render_canvas_pane(
+        &mut self,
+        ui: &mut Ui,
+        theme: &ThemeConfig,
+        bg_texture: Option<&egui::TextureHandle>,
+    ) -> Option<String> {
         let status_log = self.render_toolbar(ui);
         ui.separator();
-        self.render_canvas(ui, theme);
+
+        let warnings =
+            detect_joystick_overlaps(&self.profile.nodes, self.profile.orientation_portrait);
+        for warning in &warnings {
+            ui.label(RichText::new(warning).size(12.0).color(AMBER));
+        }
+
+        self.render_canvas(ui, theme, bg_texture);
         status_log
     }
 
     /// Renders the Input & Gamepad Tuning, Profile Metadata, Selected Keybind Node, and Macro
     /// Sequences panels.
     pub fn render_inspector_pane(&mut self, ui: &mut Ui, theme: &ThemeConfig) {
+        ui.spacing_mut().slider_width = 108.0;
         self.render_input_and_gamepad_tuning(ui, theme);
         ui.add_space(8.0);
-        self.render_profile_metadata(ui);
+        self.render_profile_metadata(ui, theme);
         ui.add_space(8.0);
-        self.render_node_inspector(ui);
+        self.render_node_inspector(ui, theme);
         ui.add_space(8.0);
-        self.render_macro_editor(ui);
+        self.render_macro_editor(ui, theme);
     }
 
     fn render_toolbar(&mut self, ui: &mut Ui) -> Option<String> {
@@ -235,7 +255,12 @@ impl KeymapperView {
         status_log
     }
 
-    fn render_canvas(&mut self, ui: &mut Ui, theme: &ThemeConfig) {
+    fn render_canvas(
+        &mut self,
+        ui: &mut Ui,
+        theme: &ThemeConfig,
+        bg_texture: Option<&egui::TextureHandle>,
+    ) {
         const READOUT_HEIGHT: f32 = 24.0;
         const READOUT_GAP: f32 = 6.0;
 
@@ -254,17 +279,32 @@ impl KeymapperView {
         self.handle_canvas_pointer(&response, viewport);
 
         let painter = ui.painter_at(viewport);
-        let bg_primary = rgba_to_color32(theme.bg_primary);
-        let bg_surface = rgba_to_color32(theme.bg_surface);
+        let pal = palette(theme);
+        let bg_primary = pal.bg;
+        let bg_surface = pal.surface;
         let accent = rgba_to_color32(theme.accent);
-        let text_primary = rgba_to_color32(theme.text_primary);
-        let text_muted = rgba_to_color32(theme.text_muted);
+        let text_primary = pal.text;
+        let text_muted = if bg_texture.is_some() {
+            pal.text
+        } else {
+            pal.muted
+        };
 
         // Phone bezel & screen surface
         painter.rect_filled(viewport, 14.0, bg_primary);
+        if let Some(tex) = bg_texture {
+            let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+            painter.image(tex.id(), viewport, uv, Color32::WHITE);
+            // Subtle dark scrim so keymap nodes pop clearly over the real game screen
+            painter.rect_filled(
+                viewport,
+                14.0,
+                Color32::from_rgba_unmultiplied(0, 0, 0, 90),
+            );
+        } else {
+            draw_tactical_grid(&painter, viewport, accent, pal.muted);
+        }
         painter.rect_stroke(viewport, 14.0, Stroke::new(2.0_f32, accent));
-
-        draw_tactical_grid(&painter, viewport, accent, text_muted);
 
         let min_dim = viewport.width().min(viewport.height());
         for (idx, node) in self.profile.nodes.iter().enumerate() {
@@ -525,17 +565,17 @@ impl KeymapperView {
     }
 
     fn render_input_and_gamepad_tuning(&mut self, ui: &mut Ui, theme: &ThemeConfig) {
-        let muted = rgba_to_color32(theme.text_muted);
+        let pal = palette(theme);
         let accent = rgba_to_color32(theme.accent);
 
-        egui::CollapsingHeader::new("Input & Gamepad Tuning")
+        egui::CollapsingHeader::new(RichText::new("Input & Gamepad Tuning").color(pal.text).strong())
             .default_open(true)
             .show(ui, |ui| {
                 egui::Grid::new("input_gamepad_tuning_grid")
                     .num_columns(2)
                     .spacing([8.0, 6.0])
                     .show(ui, |ui| {
-                        ui.label("Polling Rate:");
+                        ui.label(RichText::new("Polling Rate").color(pal.muted));
                         ui.horizontal(|ui| {
                             if segmented_pill(ui, theme, self.profile.polling_hz == 60, "60 Hz")
                                 .clicked()
@@ -550,29 +590,29 @@ impl KeymapperView {
                         });
                         ui.end_row();
 
-                        ui.label("Stick Deadzone:");
+                        ui.label(RichText::new("Stick Deadzone").color(pal.muted));
                         ui.add(
                             egui::Slider::new(&mut self.profile.stick_deadzone, 0.0..=0.45)
                                 .fixed_decimals(2),
                         );
                         ui.end_row();
 
-                        ui.label("Aim Sensitivity:");
+                        ui.label(RichText::new("Aim Sensitivity").color(pal.muted));
                         ui.add(
                             egui::Slider::new(&mut self.profile.aim_sensitivity, 0.1..=5.0)
                                 .fixed_decimals(2),
                         );
                         ui.end_row();
 
-                        ui.label("Invert Y:");
+                        ui.label(RichText::new("Invert Y").color(pal.muted));
                         ui.checkbox(&mut self.profile.invert_y, "Invert vertical aim");
                         ui.end_row();
 
-                        ui.label("Gamepad:");
+                        ui.label(RichText::new("Gamepad").color(pal.muted));
                         ui.checkbox(&mut self.profile.gamepad_enabled, "Enable XInput");
                         ui.end_row();
 
-                        ui.label("Left Stick:");
+                        ui.label(RichText::new("Left Stick").color(pal.muted));
                         ui.checkbox(&mut self.profile.left_stick_to_wasd, "Map to WASD");
                         ui.end_row();
                     });
@@ -580,24 +620,24 @@ impl KeymapperView {
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new("Gamepad Bindings")
-                        .color(rgba_to_color32(theme.text_primary))
+                        .color(pal.text)
                         .strong(),
                 );
                 if self.profile.gamepad_bindings.is_empty() {
-                    ui.label(RichText::new("No gamepad button bindings yet.").color(muted));
+                    ui.label(RichText::new("No gamepad button bindings yet.").color(pal.muted));
                 } else {
                     let mut remove_idx = None;
                     for (idx, bind) in self.profile.gamepad_bindings.iter().enumerate() {
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             pill_badge(ui, bind.button.label(), accent, false);
-                            ui.label(RichText::new("->").color(muted));
+                            ui.label(RichText::new("->").color(pal.muted));
                             ui.label(
                                 RichText::new(&bind.target_key)
-                                    .color(rgba_to_color32(theme.text_primary))
+                                    .color(pal.text)
                                     .strong(),
                             );
                             if !bind.label.is_empty() {
-                                ui.label(RichText::new(format!("({})", bind.label)).color(muted));
+                                ui.label(RichText::new(format!("({})", bind.label)).color(pal.muted));
                             }
                             if ui.small_button("x").clicked() {
                                 remove_idx = Some(idx);
@@ -612,7 +652,7 @@ impl KeymapperView {
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     egui::ComboBox::from_id_salt("gp_bind_btn_combo")
-                        .width(84.0)
+                        .width(72.0)
                         .selected_text(self.new_gamepad_button.label())
                         .show_ui(ui, |ui| {
                             for btn in GamepadButton::ALL {
@@ -625,12 +665,12 @@ impl KeymapperView {
                         });
                     ui.add(
                         egui::TextEdit::singleline(&mut self.new_gamepad_target_key)
-                            .desired_width(60.0)
+                            .desired_width(54.0)
                             .hint_text("Key"),
                     );
                     ui.add(
                         egui::TextEdit::singleline(&mut self.new_gamepad_label)
-                            .desired_width(72.0)
+                            .desired_width(64.0)
                             .hint_text("Label"),
                     );
                     if ui.small_button("+ Bind").clicked() {
@@ -647,23 +687,30 @@ impl KeymapperView {
             });
     }
 
-    fn render_profile_metadata(&mut self, ui: &mut Ui) {
-        egui::CollapsingHeader::new("Profile Metadata")
+    fn render_profile_metadata(&mut self, ui: &mut Ui, theme: &ThemeConfig) {
+        let pal = palette(theme);
+        egui::CollapsingHeader::new(RichText::new("Profile Metadata").color(pal.text).strong())
             .default_open(true)
             .show(ui, |ui| {
                 egui::Grid::new("keymapper_profile_grid")
                     .num_columns(2)
                     .spacing([8.0, 6.0])
                     .show(ui, |ui| {
-                        ui.label("Name:");
-                        ui.text_edit_singleline(&mut self.profile.name);
+                        ui.label(RichText::new("Name").color(pal.muted));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.profile.name)
+                                .desired_width(140.0),
+                        );
                         ui.end_row();
 
-                        ui.label("Package:");
-                        ui.text_edit_singleline(&mut self.profile.package_name);
+                        ui.label(RichText::new("Package").color(pal.muted));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.profile.package_name)
+                                .desired_width(140.0),
+                        );
                         ui.end_row();
 
-                        ui.label("Orientation:");
+                        ui.label(RichText::new("Orientation").color(pal.muted));
                         ui.horizontal_wrapped(|ui| {
                             ui.selectable_value(
                                 &mut self.profile.orientation_portrait,
@@ -681,16 +728,20 @@ impl KeymapperView {
             });
     }
 
-    fn render_node_inspector(&mut self, ui: &mut Ui) {
-        egui::CollapsingHeader::new("Selected Keybind Node")
+    fn render_node_inspector(&mut self, ui: &mut Ui, theme: &ThemeConfig) {
+        let pal = palette(theme);
+        egui::CollapsingHeader::new(RichText::new("Selected Keybind Node").color(pal.text).strong())
             .default_open(true)
             .show(ui, |ui| {
                 let Some(idx) = self.selected_node else {
-                    ui.label("Click a node on the canvas to inspect or drag it.");
+                    ui.label(
+                        RichText::new("Click a node on the canvas to inspect or drag it.")
+                            .color(pal.muted),
+                    );
                     return;
                 };
                 let Some(node) = self.profile.nodes.get_mut(idx) else {
-                    ui.label("No node selected.");
+                    ui.label(RichText::new("No node selected.").color(pal.muted));
                     return;
                 };
 
@@ -706,11 +757,11 @@ impl KeymapperView {
                             center,
                             radius,
                         } => {
-                            ui.label("Type:");
-                            ui.strong("Movement Joystick");
+                            ui.label(RichText::new("Type").color(pal.muted));
+                            ui.label(RichText::new("Movement Joystick").color(pal.text).strong());
                             ui.end_row();
-                            ui.label("Preset:");
-                            ui.horizontal(|ui| {
+                            ui.label(RichText::new("Preset").color(pal.muted));
+                            ui.horizontal_wrapped(|ui| {
                                 if ui.small_button("WASD").clicked() {
                                     *up = "W".to_string();
                                     *down = "S".to_string();
@@ -731,30 +782,30 @@ impl KeymapperView {
                                 }
                             });
                             ui.end_row();
-                            ui.label("Keys (U/D/L/R):");
-                            ui.horizontal(|ui| {
-                                ui.add(egui::TextEdit::singleline(up).desired_width(32.0));
-                                ui.add(egui::TextEdit::singleline(down).desired_width(32.0));
-                                ui.add(egui::TextEdit::singleline(left).desired_width(32.0));
-                                ui.add(egui::TextEdit::singleline(right).desired_width(32.0));
+                            ui.label(RichText::new("Keys (U/D/L/R)").color(pal.muted));
+                            ui.horizontal_wrapped(|ui| {
+                                ui.add(egui::TextEdit::singleline(up).desired_width(26.0));
+                                ui.add(egui::TextEdit::singleline(down).desired_width(26.0));
+                                ui.add(egui::TextEdit::singleline(left).desired_width(26.0));
+                                ui.add(egui::TextEdit::singleline(right).desired_width(26.0));
                             });
                             ui.end_row();
-                            edit_norm_pos_row(ui, "Center:", center);
-                            ui.label("Radius:");
+                            edit_norm_pos_row(ui, "Center", center, pal.muted);
+                            ui.label(RichText::new("Radius").color(pal.muted));
                             ui.add(egui::Slider::new(radius, 0.04..=0.35));
                             ui.end_row();
                         }
                         KeyBindNode::Tap { key, pos, label } => {
-                            ui.label("Type:");
-                            ui.strong("Tap");
+                            ui.label(RichText::new("Type").color(pal.muted));
+                            ui.label(RichText::new("Tap").color(pal.text).strong());
                             ui.end_row();
-                            ui.label("Key:");
-                            ui.text_edit_singleline(key);
+                            ui.label(RichText::new("Key").color(pal.muted));
+                            ui.add(egui::TextEdit::singleline(key).desired_width(135.0));
                             ui.end_row();
-                            ui.label("Label:");
-                            ui.text_edit_singleline(label);
+                            ui.label(RichText::new("Label").color(pal.muted));
+                            ui.add(egui::TextEdit::singleline(label).desired_width(135.0));
                             ui.end_row();
-                            edit_norm_pos_row(ui, "Position:", pos);
+                            edit_norm_pos_row(ui, "Position", pos, pal.muted);
                         }
                         KeyBindNode::Swipe {
                             key,
@@ -763,18 +814,18 @@ impl KeymapperView {
                             duration_ms,
                             label,
                         } => {
-                            ui.label("Type:");
-                            ui.strong("Swipe");
+                            ui.label(RichText::new("Type").color(pal.muted));
+                            ui.label(RichText::new("Swipe").color(pal.text).strong());
                             ui.end_row();
-                            ui.label("Key:");
-                            ui.text_edit_singleline(key);
+                            ui.label(RichText::new("Key").color(pal.muted));
+                            ui.add(egui::TextEdit::singleline(key).desired_width(135.0));
                             ui.end_row();
-                            ui.label("Label:");
-                            ui.text_edit_singleline(label);
+                            ui.label(RichText::new("Label").color(pal.muted));
+                            ui.add(egui::TextEdit::singleline(label).desired_width(135.0));
                             ui.end_row();
-                            edit_norm_pos_row(ui, "Start:", start);
-                            edit_norm_pos_row(ui, "End:", end);
-                            ui.label("Duration (ms):");
+                            edit_norm_pos_row(ui, "Start", start, pal.muted);
+                            edit_norm_pos_row(ui, "End", end, pal.muted);
+                            ui.label(RichText::new("Duration (ms)").color(pal.muted));
                             ui.add(egui::DragValue::new(duration_ms).range(10..=2000));
                             ui.end_row();
                         }
@@ -784,17 +835,17 @@ impl KeymapperView {
                             max_radius,
                             label,
                         } => {
-                            ui.label("Type:");
-                            ui.strong("SkillShot");
+                            ui.label(RichText::new("Type").color(pal.muted));
+                            ui.label(RichText::new("SkillShot").color(pal.text).strong());
                             ui.end_row();
-                            ui.label("Key:");
-                            ui.text_edit_singleline(key);
+                            ui.label(RichText::new("Key").color(pal.muted));
+                            ui.add(egui::TextEdit::singleline(key).desired_width(135.0));
                             ui.end_row();
-                            ui.label("Label:");
-                            ui.text_edit_singleline(label);
+                            ui.label(RichText::new("Label").color(pal.muted));
+                            ui.add(egui::TextEdit::singleline(label).desired_width(135.0));
                             ui.end_row();
-                            edit_norm_pos_row(ui, "Origin:", origin);
-                            ui.label("Max Radius:");
+                            edit_norm_pos_row(ui, "Origin", origin, pal.muted);
+                            ui.label(RichText::new("Max Radius").color(pal.muted));
                             ui.add(egui::Slider::new(max_radius, 0.04..=0.40));
                             ui.end_row();
                         }
@@ -803,26 +854,27 @@ impl KeymapperView {
                             sensitivity,
                             anchor,
                         } => {
-                            ui.label("Type:");
-                            ui.strong("AimPan");
+                            ui.label(RichText::new("Type").color(pal.muted));
+                            ui.label(RichText::new("AimPan").color(pal.text).strong());
                             ui.end_row();
-                            ui.label("Toggle Key:");
-                            ui.text_edit_singleline(toggle_key);
+                            ui.label(RichText::new("Toggle Key").color(pal.muted));
+                            ui.add(egui::TextEdit::singleline(toggle_key).desired_width(135.0));
                             ui.end_row();
-                            ui.label("Sensitivity:");
+                            ui.label(RichText::new("Sensitivity").color(pal.muted));
                             ui.add(egui::Slider::new(sensitivity, 0.1..=5.0));
                             ui.end_row();
-                            edit_norm_pos_row(ui, "Anchor:", anchor);
+                            edit_norm_pos_row(ui, "Anchor", anchor, pal.muted);
                         }
                     });
             });
     }
 
-    fn render_macro_editor(&mut self, ui: &mut Ui) {
-        egui::CollapsingHeader::new("Macro Sequences")
+    fn render_macro_editor(&mut self, ui: &mut Ui, theme: &ThemeConfig) {
+        let pal = palette(theme);
+        egui::CollapsingHeader::new(RichText::new("Macro Sequences").color(pal.text).strong())
             .default_open(true)
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui.button("+ New Macro").clicked() {
                         self.profile.macros.push(MacroSequence {
                             id: Uuid::new_v4(),
@@ -859,8 +911,13 @@ impl KeymapperView {
                 ui.horizontal_wrapped(|ui| {
                     for (i, m) in self.profile.macros.iter().enumerate() {
                         let selected = self.selected_macro == Some(i);
+                        let label_color = if selected { pal.text } else { pal.muted };
                         if ui
-                            .selectable_label(selected, format!("{} [{}]", m.name, m.trigger_key))
+                            .selectable_label(
+                                selected,
+                                RichText::new(format!("{} ({})", m.name, m.trigger_key))
+                                    .color(label_color),
+                            )
                             .clicked()
                         {
                             self.selected_macro = Some(i);
@@ -869,7 +926,7 @@ impl KeymapperView {
                 });
 
                 let Some(m_idx) = self.selected_macro else {
-                    ui.label("No macro selected.");
+                    ui.label(RichText::new("No macro selected.").color(pal.muted));
                     return;
                 };
                 let Some(macro_seq) = self.profile.macros.get_mut(m_idx) else {
@@ -880,18 +937,23 @@ impl KeymapperView {
                     .num_columns(2)
                     .spacing([8.0, 4.0])
                     .show(ui, |ui| {
-                        ui.label("Name:");
-                        ui.text_edit_singleline(&mut macro_seq.name);
+                        ui.label(RichText::new("Name").color(pal.muted));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut macro_seq.name).desired_width(135.0),
+                        );
                         ui.end_row();
-                        ui.label("Trigger Key:");
-                        ui.text_edit_singleline(&mut macro_seq.trigger_key);
+                        ui.label(RichText::new("Trigger Key").color(pal.muted));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut macro_seq.trigger_key)
+                                .desired_width(135.0),
+                        );
                         ui.end_row();
-                        ui.label("Repeat Count:");
+                        ui.label(RichText::new("Repeat Count").color(pal.muted));
                         ui.add(egui::DragValue::new(&mut macro_seq.repeat_count).range(1..=100));
                         ui.end_row();
                     });
 
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui.small_button("+ Tap").clicked() {
                         macro_seq.steps.push(MacroStep::Tap {
                             pos: NormPos::new(0.5, 0.5),
@@ -909,11 +971,11 @@ impl KeymapperView {
 
                 let mut remove_step: Option<usize> = None;
                 for (s_idx, step) in macro_seq.steps.iter_mut().enumerate() {
-                    ui.horizontal(|ui| {
-                        ui.label(format!("{}.", s_idx + 1));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(format!("{}.", s_idx + 1)).color(pal.muted));
                         match step {
                             MacroStep::Tap { pos } => {
-                                ui.label("Tap");
+                                ui.label(RichText::new("Tap").color(pal.text));
                                 ui.add(egui::DragValue::new(&mut pos.x).speed(0.01).range(0.0..=1.0));
                                 ui.add(egui::DragValue::new(&mut pos.y).speed(0.01).range(0.0..=1.0));
                             }
@@ -922,20 +984,20 @@ impl KeymapperView {
                                 end,
                                 duration_ms,
                             } => {
-                                ui.label("Swipe");
+                                ui.label(RichText::new("Swipe").color(pal.text));
                                 ui.add(egui::DragValue::new(&mut start.x).speed(0.01).range(0.0..=1.0));
                                 ui.add(egui::DragValue::new(&mut start.y).speed(0.01).range(0.0..=1.0));
-                                ui.label("->");
+                                ui.label(RichText::new("->").color(pal.muted));
                                 ui.add(egui::DragValue::new(&mut end.x).speed(0.01).range(0.0..=1.0));
                                 ui.add(egui::DragValue::new(&mut end.y).speed(0.01).range(0.0..=1.0));
                                 ui.add(egui::DragValue::new(duration_ms).suffix("ms"));
                             }
                             MacroStep::KeyPress { key } => {
-                                ui.label("Key");
-                                ui.add(egui::TextEdit::singleline(key).desired_width(80.0));
+                                ui.label(RichText::new("Key").color(pal.text));
+                                ui.add(egui::TextEdit::singleline(key).desired_width(72.0));
                             }
                             MacroStep::Wait { ms } => {
-                                ui.label("Wait");
+                                ui.label(RichText::new("Wait").color(pal.text));
                                 ui.add(egui::DragValue::new(ms).range(1..=10000).suffix("ms"));
                             }
                         }
@@ -951,15 +1013,64 @@ impl KeymapperView {
     }
 }
 
-fn edit_norm_pos_row(ui: &mut Ui, label: &str, pos: &mut NormPos) {
-    ui.label(label);
+fn edit_norm_pos_row(ui: &mut Ui, label: &str, pos: &mut NormPos, label_color: Color32) {
+    ui.label(RichText::new(label).color(label_color));
     ui.horizontal(|ui| {
-        ui.label("X");
+        ui.label(RichText::new("X").color(label_color));
         ui.add(egui::DragValue::new(&mut pos.x).speed(0.005).range(0.0..=1.0));
-        ui.label("Y");
+        ui.label(RichText::new("Y").color(label_color));
         ui.add(egui::DragValue::new(&mut pos.y).speed(0.005).range(0.0..=1.0));
     });
     ui.end_row();
+}
+
+/// Returns warning messages for any `Tap` or `SkillShot` node whose position
+/// sits inside a `WasdJoystick` movement circle.
+pub fn detect_joystick_overlaps(nodes: &[KeyBindNode], portrait: bool) -> Vec<String> {
+    let (aspect_x, aspect_y) = if portrait {
+        (1.0_f32, 16.0_f32 / 9.0_f32)
+    } else {
+        (16.0_f32 / 9.0_f32, 1.0_f32)
+    };
+
+    let joysticks: Vec<(NormPos, f32)> = nodes
+        .iter()
+        .filter_map(|n| match n {
+            KeyBindNode::WasdJoystick { center, radius, .. } => Some((*center, *radius)),
+            _ => None,
+        })
+        .collect();
+
+    if joysticks.is_empty() {
+        return Vec::new();
+    }
+
+    let mut warnings = Vec::new();
+    for node in nodes {
+        let (pos, label, key) = match node {
+            KeyBindNode::Tap { key, pos, label } => (*pos, label.as_str(), key.as_str()),
+            KeyBindNode::SkillShot {
+                key, origin, label, ..
+            } => (*origin, label.as_str(), key.as_str()),
+            _ => continue,
+        };
+        let display_label = if label.trim().is_empty() {
+            key
+        } else {
+            label
+        };
+        let overlaps = joysticks.iter().any(|(center, radius)| {
+            let dx = (pos.x - center.x) * aspect_x;
+            let dy = (pos.y - center.y) * aspect_y;
+            dx.hypot(dy) <= *radius
+        });
+        if overlaps {
+            warnings.push(format!(
+                "Warning: '{display_label}' sits inside the movement stick."
+            ));
+        }
+    }
+    warnings
 }
 
 /// Computes a centered 9:16 (portrait) or 16:9 (landscape) viewport rectangle inside `available`.
@@ -1212,5 +1323,44 @@ mod tests {
             "Norm (0.50, 0.78) · Px (540, 1498)"
         );
         assert_eq!(norm_to_ref_px(pos, false), (960, 842));
+    }
+
+    #[test]
+    fn joystick_overlap_detects_tap_and_skillshot_inside_stick() {
+        let nodes = vec![
+            KeyBindNode::WasdJoystick {
+                up: "W".to_string(),
+                down: "S".to_string(),
+                left: "A".to_string(),
+                right: "D".to_string(),
+                center: NormPos::new(0.25, 0.75),
+                radius: 0.14,
+            },
+            KeyBindNode::Tap {
+                key: "Space".to_string(),
+                pos: NormPos::new(0.26, 0.76),
+                label: "Dodge".to_string(),
+            },
+            KeyBindNode::SkillShot {
+                key: "Q".to_string(),
+                origin: NormPos::new(0.25, 0.75),
+                max_radius: 0.12,
+                label: String::new(),
+            },
+            KeyBindNode::Tap {
+                key: "E".to_string(),
+                pos: NormPos::new(0.80, 0.80),
+                label: "Ultimate".to_string(),
+            },
+        ];
+
+        let warnings = detect_joystick_overlaps(&nodes, true);
+        assert_eq!(
+            warnings,
+            vec![
+                "Warning: 'Dodge' sits inside the movement stick.".to_string(),
+                "Warning: 'Q' sits inside the movement stick.".to_string(),
+            ]
+        );
     }
 }

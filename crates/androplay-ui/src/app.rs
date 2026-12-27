@@ -4,7 +4,7 @@ use eframe::egui;
 
 use crate::components::{sidebar, status_bar, top_bar};
 use crate::state::{AppState, NavTab};
-use crate::theme_apply::rgba_to_color32;
+use crate::theme_apply::palette;
 use crate::views;
 
 /// Root `eframe::App` wrapper around [`AppState`].
@@ -39,14 +39,6 @@ impl AndroPlayApp {
                     Some(2)
                 } else if i.key_pressed(egui::Key::Num4) {
                     Some(3)
-                } else if i.key_pressed(egui::Key::Num5) {
-                    Some(4)
-                } else if i.key_pressed(egui::Key::Num6) {
-                    Some(5)
-                } else if i.key_pressed(egui::Key::Num7) {
-                    Some(6)
-                } else if i.key_pressed(egui::Key::Num8) {
-                    Some(7)
                 } else {
                     None
                 }
@@ -65,7 +57,7 @@ impl AndroPlayApp {
         if esc {
             self.state.status_banner = None;
             self.state.confirm_delete_id = None;
-            self.state.confirm_delete_account_id = None;
+            self.state.show_new_instance_menu = false;
         }
         if let Some(idx) = tab_idx {
             if let Some(&tab) = NavTab::ALL.get(idx) {
@@ -86,7 +78,7 @@ impl eframe::App for AndroPlayApp {
         sidebar::render_sidebar(&mut self.state, ctx);
         status_bar::render_status_bar(&mut self.state, ctx);
 
-        let bg_primary = rgba_to_color32(self.state.theme.bg_primary);
+        let bg_primary = palette(&self.state.theme).bg;
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::none()
@@ -95,13 +87,9 @@ impl eframe::App for AndroPlayApp {
             )
             .show(ctx, |ui| match self.state.active_tab {
                 NavTab::Instances => views::instances::render_instances_view(&mut self.state, ui),
-                NavTab::Tuning => views::tuning::render_tuning_view(&mut self.state, ui),
-                NavTab::Graphics => views::graphics::render_graphics_view(&mut self.state, ui),
-                NavTab::Keymapper => views::keymapper::render_keymapper_view(&mut self.state, ui),
-                NavTab::Accounts => views::accounts::render_accounts_view(&mut self.state, ui),
-                NavTab::Store => views::store::render_store_view(&mut self.state, ui),
-                NavTab::Themes => views::themes::render_themes_view(&mut self.state, ui),
-                NavTab::RuntimesAndLogs => views::runtimes::render_runtimes_view(&mut self.state, ui),
+                NavTab::Controls => views::keymapper::render_keymapper_view(&mut self.state, ui),
+                NavTab::Apps => views::store::render_store_view(&mut self.state, ui),
+                NavTab::Settings => views::runtimes::render_settings_view(&mut self.state, ui),
             });
     }
 }

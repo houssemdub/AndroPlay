@@ -79,10 +79,14 @@ fn discover_runtimes_with_local_app_data(local_app_data: Option<&Path>) -> Runti
     let mut emulator_candidates = Vec::new();
     let mut sdkmanager_candidates = Vec::new();
     let mut avdmanager_candidates = Vec::new();
+    let mut crosvm_candidates = Vec::new();
 
     if let Some(local) = local_app_data {
-        let androplay_sdk = local.join("AndroPlay").join("sdk");
+        let androplay_dir = local.join("AndroPlay");
+        let androplay_sdk = androplay_dir.join("sdk");
         let android_sdk = local.join("Android").join("Sdk");
+
+        crosvm_candidates.push(androplay_dir.join("crosvm.exe"));
 
         adb_candidates.push(androplay_sdk.join("platform-tools").join("adb.exe"));
         adb_candidates.push(android_sdk.join("platform-tools").join("adb.exe"));
@@ -125,9 +129,6 @@ fn discover_runtimes_with_local_app_data(local_app_data: Option<&Path>) -> Runti
     ));
 
     let qemu_candidates = vec![PathBuf::from(r"C:\Program Files\qemu\qemu-system-x86_64.exe")];
-    let crosvm_candidates = vec![PathBuf::from(
-        r"C:\Program Files\Google\Play Games\current\emulator\crosvm.exe",
-    )];
 
     let adb_path = find_executable("adb.exe", &adb_candidates);
     let android_emulator_path = find_executable("emulator.exe", &emulator_candidates);
@@ -237,6 +238,20 @@ mod tests {
         let rt = discover_runtimes_with_local_app_data(Some(&temp_dir));
         assert_eq!(rt.sdkmanager_path, Some(sdkmanager));
         assert_eq!(rt.avdmanager_path, Some(avdmanager));
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn discover_runtimes_finds_standalone_crosvm_in_androplay_dir() {
+        let temp_dir = env::temp_dir().join(format!("androplay_crosvm_disc_{}", uuid::Uuid::new_v4()));
+        let androplay_dir = temp_dir.join("AndroPlay");
+        fs::create_dir_all(&androplay_dir).unwrap();
+        let crosvm = androplay_dir.join("crosvm.exe");
+        fs::write(&crosvm, b"").unwrap();
+
+        let rt = discover_runtimes_with_local_app_data(Some(&temp_dir));
+        assert_eq!(rt.crosvm_path, Some(crosvm));
 
         let _ = fs::remove_dir_all(&temp_dir);
     }

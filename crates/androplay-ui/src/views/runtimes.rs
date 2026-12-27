@@ -1,14 +1,15 @@
-//! Runtimes & Logs view showing discovered virtualization/ADB binaries and a
-//! filterable, severity-colored terminal activity log console.
+//! Settings view combining Appearance preferences, System Doctor diagnostics,
+//! discovered virtualization/ADB runtimes, and the activity log console.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use androplay_core::{AppearanceMode, HostHardwareInfo, ThemeConfig};
 use androplay_vmm::{CheckStatus, DoctorReport};
 use egui::{Color32, FontFamily, FontId, Layout, RichText, TextEdit, Ui};
 
 use crate::state::{AppState, LogFilter, StatusLevel, AMBER, GREEN, RED};
-use crate::theme_apply::rgba_to_color32;
+use crate::theme_apply::{apply_theme, rgba_to_color32};
 use crate::ui_kit::{
     accent_button, card_frame, page_header, pill_badge, section_header, segmented_pill,
     status_badge, subtle_divider,
@@ -27,15 +28,17 @@ pub enum LogSeverity {
     Normal,
 }
 
-/// Renders the Runtimes & Logs page with the Runtime Health Matrix and
-/// Filterable Terminal Log Console.
-pub fn render_runtimes_view(state: &mut AppState, ui: &mut Ui) {
+/// Renders the Settings page (Appearance, System Doctor diagnostics, Runtimes, and Logs).
+pub fn render_settings_view(state: &mut AppState, ui: &mut Ui) {
     page_header(
         ui,
         &state.theme,
-        "Runtimes & Logs",
-        "Inspect discovered virtualization backends, ADB tools, and runtime logs",
+        "Settings",
+        "Appearance, system diagnostics, runtimes, and logs",
     );
+    ui.add_space(10.0);
+
+    render_appearance_card(state, ui);
     ui.add_space(10.0);
 
     render_system_doctor_card(state, ui);
@@ -47,22 +50,80 @@ pub fn render_runtimes_view(state: &mut AppState, ui: &mut Ui) {
     render_terminal_log_console(state, ui);
 }
 
+fn theme_for_appearance_mode(mode: AppearanceMode) -> ThemeConfig {
+    match mode {
+        AppearanceMode::Light => ThemeConfig::clean_light(),
+        AppearanceMode::System | AppearanceMode::Dark => ThemeConfig::graphite(),
+    }
+}
+
+fn render_appearance_card(state: &mut AppState, ui: &mut Ui) {
+    let theme = state.theme.clone();
+    let muted = rgba_to_color32(theme.text_muted);
+    let mut selected_mode: Option<AppearanceMode> = None;
+
+    card_frame(&theme, false).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            section_header(ui, &theme, "", "Appearance");
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new("Choose light or dark surfaces for the manager")
+                    .size(12.0)
+                    .color(muted),
+            );
+
+            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                for (mode, label) in [
+                    (AppearanceMode::Dark, "Dark"),
+                    (AppearanceMode::Light, "Light"),
+                    (AppearanceMode::System, "System"),
+                ] {
+                    if segmented_pill(ui, &theme, state.appearance_mode == mode, label).clicked() {
+                        selected_mode = Some(mode);
+                    }
+                }
+            });
+        });
+    });
+
+    if let Some(mode) = selected_mode {
+        state.appearance_mode = mode;
+        state.theme = theme_for_appearance_mode(mode);
+        state.saved_theme = state.theme.clone();
+        apply_theme(ui.ctx(), &state.theme);
+        state.applied_theme_snapshot = Some(state.theme.clone());
+        state.save_config();
+    }
+}
+
 fn doctor_health_badge(report: &DoctorReport) -> (&'static str, Color32) {
     if report.failed > 0 {
-        ("ISSUES FOUND", RED)
+        ("Issues found", RED)
     } else if report.warned > 0 {
-        ("WARNINGS", AMBER)
+        ("Warnings", AMBER)
     } else {
-        ("HEALTHY", GREEN)
+        ("Healthy", GREEN)
     }
 }
 
 fn check_status_badge(status: CheckStatus) -> (&'static str, Color32) {
     match status {
-        CheckStatus::Pass => ("[PASS]", GREEN),
-        CheckStatus::Warn => ("[WARN]", AMBER),
-        CheckStatus::Fail => ("[FAIL]", RED),
+        CheckStatus::Pass => ("Pass", GREEN),
+        CheckStatus::Warn => ("Warn", AMBER),
+        CheckStatus::Fail => ("Fail", RED),
     }
+}
+
+/// Returns the Windows GPU preference button label using the detected discrete GPU name.
+pub fn discrete_gpu_button_label(host_info: &HostHardwareInfo) -> String {
+    let gpu_name = host_info
+        .gpu_adapters
+        .iter()
+        .find(|g| g.is_discrete)
+        .map(|g| g.name.as_str())
+        .or_else(|| host_info.gpu_names.first().map(|s| s.as_str()))
+        .unwrap_or("discrete GPU");
+    format!("Always use the {gpu_name}")
 }
 
 fn render_system_doctor_card(state: &mut AppState, ui: &mut Ui) {
@@ -72,16 +133,17 @@ fn render_system_doctor_card(state: &mut AppState, ui: &mut Ui) {
 
     let mut rerun_clicked = false;
     let mut pin_gpu_clicked = false;
+    let gpu_btn_label = discrete_gpu_button_label(&state.host_info);
 
     card_frame(&theme, false).show(ui, |ui| {
         ui.horizontal(|ui| {
-            section_header(ui, &theme, "DOC", "System Doctor (androplay doctor)");
+            section_header(ui, &theme, "", "System Doctor");
             ui.add_space(6.0);
             let (health_label, health_color) = doctor_health_badge(&state.doctor_report);
             pill_badge(ui, health_label, health_color, true);
             ui.label(
                 RichText::new(format!(
-                    "{} passed · {} warn · {} fail",
+                    "{} passed, {} warnings, {} failed",
                     state.doctor_report.passed,
                     state.doctor_report.warned,
                     state.doctor_report.failed
@@ -91,12 +153,12 @@ fn render_system_doctor_card(state: &mut AppState, ui: &mut Ui) {
             );
 
             ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                if accent_button(ui, &theme, "Re-run Doctor").clicked() {
+                if accent_button(ui, &theme, "Re-run checks").clicked() {
                     rerun_clicked = true;
                 }
                 if ui
-                    .button("Pin Discrete GPU")
-                    .on_hover_text("Pin Windows High-Performance GPU preference for emulators")
+                    .button(&gpu_btn_label)
+                    .on_hover_text("Set Windows High-Performance GPU preference for emulators")
                     .clicked()
                 {
                     pin_gpu_clicked = true;
@@ -111,7 +173,7 @@ fn render_system_doctor_card(state: &mut AppState, ui: &mut Ui) {
             ui.horizontal_wrapped(|ui| {
                 pill_badge(ui, badge_text, badge_color, false);
                 ui.label(RichText::new(&check.title).color(primary).strong());
-                ui.label(RichText::new("—").color(muted));
+                ui.label(RichText::new("-").color(muted));
                 ui.label(RichText::new(&check.detail).color(muted));
             });
             if let Some(hint) = &check.fix_hint {
@@ -140,9 +202,9 @@ fn render_runtime_health_matrix(state: &mut AppState, ui: &mut Ui) {
     let theme = state.theme.clone();
     let muted = rgba_to_color32(theme.text_muted);
 
-    let rows: [(&str, bool, Option<PathBuf>, &str); 7] = [
+    let rows: [(&str, bool, Option<PathBuf>, &str); 6] = [
         (
-            "ADB (platform-tools)",
+            "ADB",
             state.runtimes.adb_path.is_some(),
             state.runtimes.adb_path.clone(),
             "Not found on PATH or standard SDK directories",
@@ -154,7 +216,7 @@ fn render_runtime_health_matrix(state: &mut AppState, ui: &mut Ui) {
             "Not found on PATH or standard SDK directories",
         ),
         (
-            "QEMU (WHPX)",
+            "QEMU",
             state.runtimes.qemu_path.is_some(),
             state.runtimes.qemu_path.clone(),
             "Not found (install via winget or place on PATH)",
@@ -163,7 +225,7 @@ fn render_runtime_health_matrix(state: &mut AppState, ui: &mut Ui) {
             "crosvm",
             state.runtimes.crosvm_path.is_some(),
             state.runtimes.crosvm_path.clone(),
-            "Not found (optional Google Play Games runtime)",
+            "Not found (optional crosvm runtime)",
         ),
         (
             "SDK Manager",
@@ -177,16 +239,6 @@ fn render_runtime_health_matrix(state: &mut AppState, ui: &mut Ui) {
             state.runtimes.avdmanager_path.clone(),
             "Not found (cmdline-tools/latest/bin/avdmanager.bat)",
         ),
-        (
-            "WSA",
-            state.runtimes.wsa_installed,
-            None,
-            if state.runtimes.wsa_installed {
-                "Windows Subsystem for Android (Appx installed)"
-            } else {
-                "Not installed"
-            },
-        ),
     ];
 
     let mut copy_path_req: Option<PathBuf> = None;
@@ -197,12 +249,12 @@ fn render_runtime_health_matrix(state: &mut AppState, ui: &mut Ui) {
 
     card_frame(&theme, false).show(ui, |ui| {
         ui.horizontal(|ui| {
-            section_header(ui, &theme, "BIN", "Runtime Health Matrix");
+            section_header(ui, &theme, "", "Runtimes");
             ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                 let install_label = if installing_qemu {
                     "Installing QEMU..."
                 } else {
-                    "Install QEMU (winget)"
+                    "Install QEMU"
                 };
                 if ui
                     .add_enabled(!installing_qemu, egui::Button::new(install_label))
@@ -210,7 +262,7 @@ fn render_runtime_health_matrix(state: &mut AppState, ui: &mut Ui) {
                 {
                     install_qemu_clicked = true;
                 }
-                if accent_button(ui, &theme, "Refresh Runtimes").clicked() {
+                if accent_button(ui, &theme, "Refresh").clicked() {
                     refresh_clicked = true;
                 }
             });
@@ -321,12 +373,12 @@ fn render_terminal_log_console(state: &mut AppState, ui: &mut Ui) {
 
     card_frame(&theme, false).show(ui, |ui| {
         ui.horizontal(|ui| {
-            section_header(ui, &theme, "LOG", "Terminal Log Console");
+            section_header(ui, &theme, "", "Logs");
             ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Clear Log").clicked() {
+                if ui.button("Clear").clicked() {
                     clear_clicked = true;
                 }
-                if ui.button("Copy All").clicked() {
+                if ui.button("Copy all").clicked() {
                     copy_all_clicked = true;
                 }
             });
@@ -524,7 +576,7 @@ mod tests {
             detail: "OK".into(),
             fix_hint: None,
         }]);
-        assert_eq!(doctor_health_badge(&healthy), ("HEALTHY", GREEN));
+        assert_eq!(doctor_health_badge(&healthy), ("Healthy", GREEN));
 
         let warned = DoctorReport::from_checks(vec![DoctorCheck {
             id: "gpu".into(),
@@ -533,7 +585,7 @@ mod tests {
             detail: "Low VRAM".into(),
             fix_hint: None,
         }]);
-        assert_eq!(doctor_health_badge(&warned), ("WARNINGS", AMBER));
+        assert_eq!(doctor_health_badge(&warned), ("Warnings", AMBER));
 
         let failed = DoctorReport::from_checks(vec![DoctorCheck {
             id: "whpx".into(),
@@ -542,10 +594,42 @@ mod tests {
             detail: "Disabled".into(),
             fix_hint: Some("Enable WHPX".into()),
         }]);
-        assert_eq!(doctor_health_badge(&failed), ("ISSUES FOUND", RED));
+        assert_eq!(doctor_health_badge(&failed), ("Issues found", RED));
 
-        assert_eq!(check_status_badge(CheckStatus::Pass), ("[PASS]", GREEN));
-        assert_eq!(check_status_badge(CheckStatus::Warn), ("[WARN]", AMBER));
-        assert_eq!(check_status_badge(CheckStatus::Fail), ("[FAIL]", RED));
+        assert_eq!(check_status_badge(CheckStatus::Pass), ("Pass", GREEN));
+        assert_eq!(check_status_badge(CheckStatus::Warn), ("Warn", AMBER));
+        assert_eq!(check_status_badge(CheckStatus::Fail), ("Fail", RED));
+    }
+
+    #[test]
+    fn discrete_gpu_button_label_uses_detected_gpu() {
+        use androplay_core::GpuAdapterInfo;
+
+        let mut hw = HostHardwareInfo {
+            cpu_brand: "Test CPU".to_string(),
+            physical_cores: 8,
+            logical_cores: 16,
+            total_ram_mb: 16384,
+            available_ram_mb: 8192,
+            gpu_names: Vec::new(),
+            gpu_adapters: Vec::new(),
+            primary_refresh_hz: 60,
+            whpx_supported: true,
+        };
+        assert_eq!(discrete_gpu_button_label(&hw), "Always use the discrete GPU");
+
+        hw.gpu_adapters.push(GpuAdapterInfo {
+            index: 0,
+            name: "NVIDIA GeForce RTX 3080".to_string(),
+            vendor_id: 0x10DE,
+            dedicated_vram_mb: 10240,
+            shared_system_memory_mb: 0,
+            is_software: false,
+            is_discrete: true,
+        });
+        assert_eq!(
+            discrete_gpu_button_label(&hw),
+            "Always use the NVIDIA GeForce RTX 3080"
+        );
     }
 }

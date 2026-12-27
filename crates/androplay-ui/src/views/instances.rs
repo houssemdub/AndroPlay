@@ -1,38 +1,61 @@
-//! Instances master-detail view, quick-deploy blueprints, and ADB/LaunchPlan inspector drawer.
+//! Instances list, side inspector, and unified per-instance settings view.
 
 use androplay_core::{
-    format_duration_hms, format_last_used, BackendKind, CpuAffinityMode, FpsCap, InstanceConfig,
-    Orientation,
+    format_last_used, AngleBackend, AstcMode, BackendKind, CpuAffinityMode, DeviceProfile, FpsCap,
+    GlEsVersion, GpuAdapterInfo, GpuBackend, GpuPowerMode, InstanceConfig, Orientation,
+    TextureCompressionMode,
 };
-use androplay_vmm::{build_launch_plan, clone_avd_data, sanitize_avd_name, LaunchPlan};
+use androplay_vmm::{build_launch_plan, clone_avd_data, sanitize_avd_name, GfxFrameStats, LaunchPlan};
 use egui::{
     Align, Color32, FontFamily, FontId, Frame, Layout, Margin, RichText, Rounding, Sense, Stroke,
     Ui, Vec2,
 };
-use uuid::Uuid;
 
 use crate::state::{
-    preset_bliss_qemu, preset_landscape_16_9, preset_wsa_bridge, AppState, InspectorTab, NavTab,
+    preset_bliss_qemu, preset_landscape_16_9, AppState, InstanceSettingsTab, InspectorTab,
     StatusLevel, AMBER, GREEN, RED,
 };
-use crate::theme_apply::{contrasting_text, rgba_to_color32, widget_radius};
+use crate::theme_apply::palette;
 use crate::ui_kit::{
-    accent_button, card_frame, metric_tile, page_header, paint_card_glow, phone_silhouette_preview,
-    segmented_pill, status_badge, subtle_divider,
+    compact_gpu_label, core_affinity_grid, p_core_mask, primary_button, segmented_pill,
+    subtle_divider,
 };
 
-/// Renders the Android Instances management workspace with a master-detail layout
-/// and a fixed right-hand ADB Bridge / Launch Plan inspector drawer.
-pub fn render_instances_view(state: &mut AppState, ui: &mut Ui) {
-    page_header(
-        ui,
-        &state.theme,
-        "Android Instances",
-        "Manage virtual machines, resource allocation, and live ADB bridging",
-    );
-    ui.add_space(10.0);
+/// Performance preset options shown at the top of the Performance settings tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PerformancePreset {
+    /// Balanced cores and memory for general gaming.
+    Balanced,
+    /// Maximum responsiveness with P-core affinity and high process priority.
+    LowLatency,
+    /// Compact footprint for running multiple instances side by side.
+    ManyInstances,
+    /// User-customized CPU/RAM values.
+    Custom,
+}
 
-    // Ensure selected_instance stays valid and clear stale delete confirmation if selection disappeared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SettingsAction {
+    None,
+    PinWindowsGpu,
+    ApplyLiveAdb,
+    MeasureSmoothness,
+    Discard,
+    Save,
+}
+
+/// Renders either the main Instances master-detail view or the unified Instance Settings view.
+pub fn render_instances_view(state: &mut AppState, ui: &mut Ui) {
+    clamp_selected_instance(state);
+
+    if state.show_instance_settings {
+        render_instance_settings_view(state, ui);
+    } else {
+        render_main_instances_view(state, ui);
+    }
+}
+
+fn clamp_selected_instance(state: &mut AppState) {
     if state.config.instances.is_empty() {
         state.selected_instance = 0;
         state.confirm_delete_id = None;
@@ -40,16 +63,23 @@ pub fn render_instances_view(state: &mut AppState, ui: &mut Ui) {
         state.selected_instance = state.config.instances.len() - 1;
         state.confirm_delete_id = None;
     }
+}
 
-    render_action_toolbar(state, ui);
-    ui.add_space(6.0);
-    render_batch_toolbar(state, ui);
-    ui.add_space(10.0);
+// ── Main Instances View ───────────────────────────────────────────────────────
+
+fn render_main_instances_view(state: &mut AppState, ui: &mut Ui) {
+    render_instances_header(state, ui);
+    ui.add_space(8.0);
+
+    if state.recently_deleted.is_some() {
+        render_undo_delete_bar(state, ui);
+        ui.add_space(8.0);
+    }
 
     let total_w = ui.available_width();
-    let gap = 12.0;
-    let inspector_w = 350.0_f32.min((total_w - 260.0 - gap).max(240.0));
-    let left_w = (total_w - inspector_w - gap).max(240.0);
+    let gap = 16.0;
+    let inspector_w = 340.0_f32.min((total_w - 280.0 - gap).max(240.0));
+    let left_w = (total_w - inspector_w - gap).max(260.0);
     let panel_h = ui.available_height().max(240.0);
 
     ui.horizontal_top(|ui| {
@@ -59,9 +89,9 @@ pub fn render_instances_view(state: &mut AppState, ui: &mut Ui) {
             |ui| {
                 ui.set_min_width(left_w);
                 if state.config.instances.is_empty() {
-                    render_empty_blueprints(state, ui);
+                    render_empty_instances_state(state, ui);
                 } else {
-                    render_master_pane(state, ui);
+                    render_instances_list_pane(state, ui);
                 }
             },
         );
@@ -74,200 +104,1412 @@ pub fn render_instances_view(state: &mut AppState, ui: &mut Ui) {
             |ui| {
                 ui.set_min_width(inspector_w);
                 ui.set_max_width(inspector_w);
-                render_inspector_drawer(state, ui);
+                render_side_inspector(state, ui);
             },
         );
     });
 }
 
-fn render_action_toolbar(state: &mut AppState, ui: &mut Ui) {
-    let wide_enough = ui.available_width() >= 900.0;
+fn render_instances_header(state: &mut AppState, ui: &mut Ui) {
+    let pal = palette(&state.theme);
 
-    if wide_enough {
-        ui.horizontal(|ui| {
-            render_toolbar_left(state, ui);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                render_toolbar_trailing_rtl(state, ui);
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("Instances")
+                .size(20.0)
+                .color(pal.text)
+                .strong(),
+        );
+
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.menu_button("New instance ▾", |ui| {
+                if ui.button("Gaming portrait").clicked() {
+                    let name = format!("Gaming Portrait {}", state.config.instances.len() + 1);
+                    state.add_instance(InstanceConfig::create_preset_gaming_portrait(name));
+                    ui.close_menu();
+                }
+                if ui.button("Landscape 16:9").clicked() {
+                    let name = format!("Landscape 16:9 {}", state.config.instances.len() + 1);
+                    state.add_instance(preset_landscape_16_9(name));
+                    ui.close_menu();
+                }
+                if ui.button("Bliss QEMU").clicked() {
+                    let name = format!("Bliss QEMU {}", state.config.instances.len() + 1);
+                    state.add_instance(preset_bliss_qemu(name));
+                    ui.close_menu();
+                }
+                ui.separator();
+                if ui.button("Import fleet...").clicked() {
+                    state.import_fleet_file();
+                    ui.close_menu();
+                }
+            });
+
+            ui.add_space(8.0);
+            if !state.instance_search.is_empty() && ui.small_button("×").clicked() {
+                state.instance_search.clear();
+            }
+            ui.add(
+                egui::TextEdit::singleline(&mut state.instance_search)
+                    .hint_text("Search")
+                    .desired_width(180.0),
+            );
+        });
+    });
+}
+
+fn render_undo_delete_bar(state: &mut AppState, ui: &mut Ui) {
+    let pal = palette(&state.theme);
+    let Some((orig_idx, deleted_inst)) = state.recently_deleted.clone() else {
+        return;
+    };
+
+    Frame::none()
+        .fill(pal.surface)
+        .stroke(Stroke::new(1.0_f32, pal.outline.gamma_multiply(0.45)))
+        .rounding(Rounding::same(8.0))
+        .inner_margin(Margin::symmetric(12.0, 8.0))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("Deleted '{}'.", deleted_inst.name))
+                        .size(13.0)
+                        .color(pal.text),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button("Dismiss").clicked() {
+                        state.recently_deleted = None;
+                    }
+                    if ui.button("Undo").clicked() {
+                        let insert_at = orig_idx.min(state.config.instances.len());
+                        let name = deleted_inst.name.clone();
+                        state.config.instances.insert(insert_at, deleted_inst);
+                        state.selected_instance = insert_at;
+                        state.recently_deleted = None;
+                        state.save_config();
+                        state.notify(StatusLevel::Success, format!("Restored '{name}'."));
+                    }
+                });
             });
         });
-    } else {
-        ui.horizontal_wrapped(|ui| {
-            render_toolbar_left(state, ui);
-            ui.separator();
-            render_toolbar_trailing_ltr(state, ui);
+}
+
+fn render_empty_instances_state(state: &mut AppState, ui: &mut Ui) {
+    let pal = palette(&state.theme);
+
+    Frame::none()
+        .fill(pal.surface)
+        .stroke(Stroke::new(1.0_f32, pal.outline.gamma_multiply(0.35)))
+        .rounding(Rounding::same(8.0))
+        .inner_margin(Margin::same(20.0))
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new("No instances yet")
+                    .size(15.0)
+                    .color(pal.text)
+                    .strong(),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("Create an Android instance to get started.")
+                    .size(13.0)
+                    .color(pal.muted),
+            );
+            ui.add_space(12.0);
+            ui.horizontal_wrapped(|ui| {
+                if primary_button(ui, &state.theme, "Gaming portrait").clicked() {
+                    state.add_instance(InstanceConfig::create_preset_gaming_portrait(
+                        "Gaming Portrait 1",
+                    ));
+                }
+                if ui.button("Landscape 16:9").clicked() {
+                    state.add_instance(preset_landscape_16_9("Landscape 16:9"));
+                }
+                if ui.button("Bliss QEMU").clicked() {
+                    state.add_instance(preset_bliss_qemu("Bliss QEMU"));
+                }
+                if ui.button("Import fleet...").clicked() {
+                    state.import_fleet_file();
+                }
+            });
         });
+}
+
+fn render_instances_list_pane(state: &mut AppState, ui: &mut Ui) {
+    let pal = palette(&state.theme);
+    let active_list = state.instance_manager.active_instances();
+    let query = state.instance_search.clone();
+
+    let filtered_indices: Vec<usize> = state
+        .config
+        .instances
+        .iter()
+        .enumerate()
+        .filter(|(_, inst)| matches_instance_filter(inst, &query))
+        .map(|(idx, _)| idx)
+        .collect();
+
+    let footer_h = 34.0;
+    let list_h = (ui.available_height() - footer_h).max(120.0);
+
+    ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), list_h),
+        Layout::top_down(Align::Min),
+        |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("instances_main_list_scroll")
+                .show(ui, |ui| {
+                    if filtered_indices.is_empty() {
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "No instances match '{}'.",
+                                    query.trim()
+                                ))
+                                .size(13.0)
+                                .color(pal.muted),
+                            );
+                            if ui.button("Clear search").clicked() {
+                                state.instance_search.clear();
+                            }
+                        });
+                        return;
+                    }
+
+                    for idx in filtered_indices {
+                        let inst = state.config.instances[idx].clone();
+                        state.load_or_refresh_thumbnail(inst.id, ui.ctx());
+                        let active_info = active_list.iter().find(|r| r.instance_id == inst.id);
+                        let running_pid = active_info.map(|r| r.pid);
+                        render_instance_row(state, ui, idx, &inst, running_pid);
+                    }
+                });
+        },
+    );
+
+    subtle_divider(ui, &state.theme);
+    let admission = state.admission_estimate_for_selected();
+    let free_gb = admission.available_ram_mb / 1024;
+    ui.label(
+        RichText::new(format!(
+            "{free_gb} GB RAM free. Room for {} more.",
+            admission.estimated_slots
+        ))
+        .size(12.0)
+        .color(pal.muted),
+    );
+}
+
+fn render_instance_row(
+    state: &mut AppState,
+    ui: &mut Ui,
+    idx: usize,
+    inst: &InstanceConfig,
+    running_pid: Option<u32>,
+) {
+    let pal = palette(&state.theme);
+    let selected = state.selected_instance == idx;
+    let running = running_pid.is_some();
+
+    let fill = if selected { pal.raised } else { Color32::TRANSPARENT };
+    let border = if selected {
+        Stroke::new(1.0_f32, pal.focus.gamma_multiply(0.6))
+    } else {
+        Stroke::NONE
+    };
+
+    let row_resp = Frame::none()
+        .fill(fill)
+        .stroke(border)
+        .rounding(Rounding::ZERO)
+        .inner_margin(Margin::symmetric(10.0, 8.0))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                render_instance_thumbnail(state, ui, inst);
+                ui.add_space(10.0);
+
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new(&inst.name)
+                            .size(15.0)
+                            .color(pal.text)
+                            .strong(),
+                    );
+                    ui.add_space(2.0);
+                    if running {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("●").size(11.0).color(GREEN));
+                            ui.label(
+                                RichText::new(format!(
+                                    "Running · {} cores, {}",
+                                    inst.cpu_cores,
+                                    format_ram_gb(inst.ram_mb)
+                                ))
+                                .size(12.0)
+                                .color(pal.muted),
+                            );
+                        });
+                    } else {
+                        let orient = match inst.orientation {
+                            Orientation::Portrait => "Portrait",
+                            Orientation::Landscape => "Landscape",
+                        };
+                        ui.label(
+                            RichText::new(format!(
+                                "{orient} · {}",
+                                format_fps_short(inst.fps_cap)
+                            ))
+                            .size(12.0)
+                            .color(pal.muted),
+                        );
+                    }
+                });
+
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.menu_button("…", |ui| {
+                        if ui.button("Clone").clicked() {
+                            perform_clone_instance(state, inst);
+                            ui.close_menu();
+                        }
+                        if let Some(pid) = running_pid {
+                            let borderless_label = if state.borderless_instances.contains(&inst.id)
+                            {
+                                "Windowed"
+                            } else {
+                                "Borderless"
+                            };
+                            if ui.button(borderless_label).clicked() {
+                                state.toggle_instance_borderless(inst.id, pid);
+                                ui.close_menu();
+                            }
+
+                            let eff_label = if state.efficiency_instances.contains(&inst.id) {
+                                "Normal priority"
+                            } else {
+                                "Efficiency"
+                            };
+                            if ui.button(eff_label).clicked() {
+                                state.toggle_efficiency_mode(inst.id);
+                                ui.close_menu();
+                            }
+                        }
+                        if ui.button("Settings").clicked() {
+                            open_instance_settings(state, idx, inst);
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if ui
+                            .button(RichText::new("Delete").color(RED))
+                            .clicked()
+                        {
+                            perform_delete_instance(state, idx, inst);
+                            ui.close_menu();
+                        }
+                    });
+
+                    ui.add_space(4.0);
+                    if running {
+                        if ui.button("Stop").clicked() {
+                            state.stop_instance(inst.id, &inst.name);
+                        }
+                    } else if ui.button("Play").clicked() {
+                        state.launch_instance_with_bootstrap(inst);
+                    }
+                });
+            });
+        });
+
+    let interact = row_resp.response.interact(Sense::click());
+    if interact.double_clicked() {
+        select_instance_by_index(state, idx, inst);
+        if !running {
+            state.launch_instance_with_bootstrap(inst);
+        }
+    } else if interact.clicked() {
+        select_instance_by_index(state, idx, inst);
     }
 }
 
-fn render_batch_toolbar(state: &mut AppState, ui: &mut Ui) {
-    let muted = rgba_to_color32(state.theme.text_muted);
-    let total = state.config.instances.len();
-    let running_count = state.instance_manager.active_instances().len();
-    let stopped_count = total.saturating_sub(running_count);
+fn render_instance_thumbnail(state: &AppState, ui: &mut Ui, inst: &InstanceConfig) {
+    let pal = palette(&state.theme);
+    let size = thumbnail_box_size(inst.width, inst.height, 44.0);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+
+    if let Some(tex) = state.thumbnails.get(&inst.id) {
+        egui::Image::new((tex.id(), size))
+            .rounding(Rounding::same(4.0))
+            .paint_at(ui, rect);
+        ui.painter().rect_stroke(
+            rect,
+            Rounding::same(4.0),
+            Stroke::new(1.0_f32, pal.outline.gamma_multiply(0.45)),
+        );
+    } else {
+        let painter = ui.painter();
+        painter.rect_filled(rect, Rounding::same(4.0), pal.surface);
+        painter.rect_stroke(
+            rect,
+            Rounding::same(4.0),
+            Stroke::new(1.0_f32, pal.outline.gamma_multiply(0.6)),
+        );
+        let inner = rect.shrink(3.0);
+        painter.rect_filled(inner, Rounding::same(2.0), pal.bg);
+    }
+}
+
+fn render_side_inspector(state: &mut AppState, ui: &mut Ui) {
+    let pal = palette(&state.theme);
+
+    Frame::none()
+        .fill(pal.surface)
+        .stroke(Stroke::new(1.0_f32, pal.outline.gamma_multiply(0.35)))
+        .rounding(Rounding::same(8.0))
+        .inner_margin(Margin::same(16.0))
+        .show(ui, |ui| {
+            ui.set_min_height(ui.available_height());
+
+            let Some(inst) = state.current_instance().cloned() else {
+                ui.label(
+                    RichText::new("Select an instance to inspect its details.")
+                        .size(13.0)
+                        .color(pal.muted),
+                );
+                return;
+            };
+
+            let running = state.instance_manager.is_running(inst.id);
+
+            ui.label(
+                RichText::new(&inst.name)
+                    .size(16.0)
+                    .color(pal.text)
+                    .strong(),
+            );
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if running {
+                    ui.label(RichText::new("●").size(11.0).color(GREEN));
+                    ui.label(RichText::new("Running").size(12.0).color(GREEN));
+                } else {
+                    ui.label(RichText::new("Stopped").size(12.0).color(pal.muted));
+                }
+            });
+
+            ui.add_space(12.0);
+            let btn_label = if running { "Stop" } else { "Play" };
+            let play_btn = ui.add_sized(
+                [ui.available_width(), 32.0],
+                egui::Button::new(
+                    RichText::new(btn_label)
+                        .color(if state.theme.dark_mode {
+                            Color32::from_rgb(0x17, 0x18, 0x1B)
+                        } else {
+                            Color32::from_rgb(0xEC, 0xED, 0xEF)
+                        })
+                        .strong(),
+                )
+                .fill(if state.theme.dark_mode {
+                    Color32::from_rgb(0xEC, 0xED, 0xEF)
+                } else {
+                    Color32::from_rgb(0x1B, 0x1C, 0x1F)
+                })
+                .stroke(Stroke::NONE)
+                .rounding(Rounding::same(4.0)),
+            );
+            if play_btn.clicked() {
+                if running {
+                    state.stop_instance(inst.id, &inst.name);
+                } else {
+                    state.launch_instance_with_bootstrap(&inst);
+                }
+            }
+
+            ui.add_space(12.0);
+            ui.label(
+                RichText::new(format!(
+                    "{} cores, {}",
+                    inst.cpu_cores,
+                    format_ram_gb(inst.ram_mb)
+                ))
+                .size(13.0)
+                .color(pal.text),
+            );
+            ui.label(
+                RichText::new(format!("{} × {}", inst.width, inst.height))
+                    .size(13.0)
+                    .color(pal.text),
+            );
+            ui.label(
+                RichText::new(format!("Last used: {}", format_last_used(inst.last_used_at)))
+                    .size(12.0)
+                    .color(pal.muted),
+            );
+
+            ui.add_space(12.0);
+            ui.horizontal_wrapped(|ui| {
+                if segmented_pill(
+                    ui,
+                    &state.theme,
+                    state.inspector_tab == InspectorTab::AdbBridge,
+                    "Overview",
+                )
+                .clicked()
+                {
+                    state.inspector_tab = InspectorTab::AdbBridge;
+                }
+                if segmented_pill(
+                    ui,
+                    &state.theme,
+                    state.inspector_tab == InspectorTab::Snapshots,
+                    "Snapshots",
+                )
+                .clicked()
+                {
+                    state.inspector_tab = InspectorTab::Snapshots;
+                }
+                if segmented_pill(
+                    ui,
+                    &state.theme,
+                    state.inspector_tab == InspectorTab::LaunchPlan,
+                    "Launch plan",
+                )
+                .clicked()
+                {
+                    state.inspector_tab = InspectorTab::LaunchPlan;
+                }
+            });
+
+            subtle_divider(ui, &state.theme);
+
+            egui::ScrollArea::vertical()
+                .id_salt("side_inspector_scroll")
+                .show(ui, |ui| match state.inspector_tab {
+                    InspectorTab::AdbBridge => render_inspector_overview(state, ui, &inst, running),
+                    InspectorTab::Snapshots => render_snapshots_tab(state, ui),
+                    InspectorTab::LaunchPlan => render_launch_plan_tab(state, ui, &inst),
+                });
+        });
+}
+
+fn render_inspector_overview(
+    state: &mut AppState,
+    ui: &mut Ui,
+    inst: &InstanceConfig,
+    running: bool,
+) {
+    let pal = palette(&state.theme);
 
     ui.horizontal_wrapped(|ui| {
+        if ui.button("Settings").clicked() {
+            open_instance_settings(state, state.selected_instance, inst);
+        }
+        if ui.button("Install APK...").clicked() {
+            state.install_apk_via_dialog();
+        }
+        if running && ui.button("Capture screen").clicked() {
+            state.capture_running_thumbnail(inst.id);
+        }
+    });
+
+    ui.add_space(12.0);
+    ui.label(
+        RichText::new("Open app by package")
+            .size(12.0)
+            .color(pal.muted),
+    );
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut state.package_to_launch)
+                .hint_text("com.xq.archeroii")
+                .font(FontId::new(12.0, FontFamily::Monospace))
+                .desired_width((ui.available_width() - 62.0).max(100.0)),
+        );
+        if ui.button("Open").clicked() {
+            state.launch_package_via_adb();
+        }
+    });
+}
+
+fn render_snapshots_tab(state: &mut AppState, ui: &mut Ui) {
+    let pal = palette(&state.theme);
+
+    ui.horizontal(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut state.new_snapshot_name)
+                .hint_text("Snapshot name")
+                .desired_width((ui.available_width() - 125.0).max(90.0)),
+        );
+        if ui.button("Save").clicked() {
+            state.save_snapshot();
+        }
+        if ui.button("Refresh").clicked() {
+            state.refresh_snapshots();
+        }
+    });
+
+    subtle_divider(ui, &state.theme);
+
+    if state.snapshots.is_empty() {
         ui.label(
-            RichText::new("BATCH")
-                .font(FontId::new(10.5, FontFamily::Monospace))
-                .color(muted)
+            RichText::new("No snapshots found. Click Refresh or save a snapshot.")
+                .size(12.0)
+                .color(pal.muted),
+        );
+        return;
+    }
+
+    let snapshots = state.snapshots.clone();
+    for snap in &snapshots {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(&snap.name).size(13.0).color(pal.text).strong());
+            if !snap.size_or_tag.is_empty() {
+                ui.label(
+                    RichText::new(&snap.size_or_tag)
+                        .font(FontId::new(11.5, FontFamily::Monospace))
+                        .color(pal.muted),
+                );
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.small_button("Delete").clicked() {
+                    state.delete_snapshot(&snap.name);
+                }
+                if ui.small_button("Load").clicked() {
+                    state.load_snapshot(&snap.name);
+                }
+            });
+        });
+        ui.add_space(4.0);
+    }
+}
+
+fn render_launch_plan_tab(state: &mut AppState, ui: &mut Ui, inst: &InstanceConfig) {
+    let pal = palette(&state.theme);
+
+    match build_launch_plan(inst, &state.runtimes) {
+        Ok(plan) => {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Command").size(13.0).color(pal.text).strong());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button("Copy").clicked() {
+                        ui.ctx().copy_text(format_launch_command(&plan));
+                        state.notify(StatusLevel::Success, "Copied launch command.");
+                    }
+                });
+            });
+            ui.add_space(6.0);
+
+            render_plan_field(
+                ui,
+                "Program",
+                &plan.program.display().to_string(),
+                pal.text,
+                pal.muted,
+            );
+            render_plan_field(ui, "Args", &plan.args.join(" "), pal.text, pal.muted);
+
+            let env_text = if plan.env.is_empty() {
+                "(none)".to_string()
+            } else {
+                plan.env
+                    .iter()
+                    .map(|(k, v)| format!("{k}={v}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            render_plan_field(ui, "Environment", &env_text, pal.text, pal.muted);
+
+            if !plan.notes.is_empty() {
+                let notes_text = plan
+                    .notes
+                    .iter()
+                    .map(|n| format!("• {n}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                render_plan_field(ui, "Notes", &notes_text, pal.muted, pal.muted);
+            }
+        }
+        Err(err) => {
+            ui.colored_label(AMBER, err.to_string());
+            if state.runtimes.qemu_path.is_none() {
+                ui.add_space(8.0);
+                let installing = state.qemu_install_rx.is_some();
+                let label = if installing {
+                    "Installing QEMU..."
+                } else {
+                    "Install QEMU (winget)"
+                };
+                if ui
+                    .add_enabled(!installing, egui::Button::new(label))
+                    .clicked()
+                {
+                    state.start_qemu_install();
+                }
+            }
+        }
+    }
+}
+
+fn render_plan_field(
+    ui: &mut Ui,
+    label: &str,
+    value: &str,
+    value_color: Color32,
+    label_color: Color32,
+) {
+    ui.label(RichText::new(label).size(12.0).color(label_color));
+    ui.add_space(2.0);
+    ui.label(
+        RichText::new(value)
+            .font(FontId::new(11.5, FontFamily::Monospace))
+            .color(value_color),
+    );
+    ui.add_space(8.0);
+}
+
+// ── Unified Instance Settings View ────────────────────────────────────────────
+
+fn render_instance_settings_view(state: &mut AppState, ui: &mut Ui) {
+    if state.settings_draft.is_none() {
+        let Some(current) = state.current_instance().cloned() else {
+            state.show_instance_settings = false;
+            return;
+        };
+        if let CpuAffinityMode::CustomMask(mask) = current.cpu_affinity {
+            state.custom_affinity_hex = format!("{mask:X}");
+        }
+        state.settings_draft = Some(current);
+    }
+
+    let Some(mut draft) = state.settings_draft.take() else {
+        state.show_instance_settings = false;
+        return;
+    };
+
+    let pal = palette(&state.theme);
+    let mut action = SettingsAction::None;
+
+    // Top bar: Back + Instance Name + Tabs
+    ui.horizontal(|ui| {
+        if ui.button("← Back to Instances").clicked() {
+            action = SettingsAction::Discard;
+        }
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new(&draft.name)
+                .size(20.0)
+                .color(pal.text)
                 .strong(),
         );
-        if ui
-            .add_enabled(stopped_count > 0, egui::Button::new("Launch All"))
-            .clicked()
-        {
-            state.launch_all_instances();
+    });
+    ui.add_space(10.0);
+
+    ui.horizontal_wrapped(|ui| {
+        for (tab, label) in [
+            (InstanceSettingsTab::Performance, "Performance"),
+            (InstanceSettingsTab::Display, "Display"),
+            (InstanceSettingsTab::Graphics, "Graphics"),
+            (InstanceSettingsTab::Device, "Device"),
+        ] {
+            if segmented_pill(ui, &state.theme, state.instance_settings_tab == tab, label).clicked() {
+                state.instance_settings_tab = tab;
+            }
         }
-        if ui
-            .add_enabled(running_count > 0, egui::Button::new("Stop All"))
-            .clicked()
-        {
-            state.stop_all_instances();
+    });
+
+    subtle_divider(ui, &state.theme);
+
+    let footer_h = 44.0;
+    let body_h = (ui.available_height() - footer_h).max(140.0);
+
+    ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), body_h),
+        Layout::top_down(Align::Min),
+        |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("instance_settings_scroll")
+                .show(ui, |ui| match state.instance_settings_tab {
+                    InstanceSettingsTab::Performance => {
+                        render_settings_performance(state, ui, &mut draft);
+                    }
+                    InstanceSettingsTab::Display => {
+                        render_settings_display(state, ui, &mut draft);
+                    }
+                    InstanceSettingsTab::Graphics => {
+                        action = render_settings_graphics(state, ui, &mut draft);
+                    }
+                    InstanceSettingsTab::Device => {
+                        render_settings_device(state, ui, &mut draft);
+                    }
+                });
+        },
+    );
+
+    subtle_divider(ui, &state.theme);
+
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("Applies next launch.")
+                .size(12.0)
+                .color(pal.muted),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if primary_button(ui, &state.theme, "Save").clicked() {
+                action = SettingsAction::Save;
+            }
+            if ui.button("Discard").clicked() {
+                action = SettingsAction::Discard;
+            }
+        });
+    });
+
+    match action {
+        SettingsAction::None => {
+            state.settings_draft = Some(draft);
         }
+        SettingsAction::Discard => {
+            state.settings_draft = None;
+            state.show_instance_settings = false;
+        }
+        SettingsAction::Save => {
+            let name = draft.name.clone();
+            if let Some(slot) = state.config.instances.get_mut(state.selected_instance) {
+                *slot = draft;
+            }
+            state.settings_draft = None;
+            state.show_instance_settings = false;
+            state.save_config();
+            state.notify(StatusLevel::Success, format!("Saved settings for '{name}'."));
+        }
+        SettingsAction::PinWindowsGpu => {
+            state.settings_draft = Some(draft);
+            state.pin_discrete_gpu_in_windows();
+        }
+        SettingsAction::ApplyLiveAdb => {
+            if let Some(slot) = state.config.instances.get_mut(state.selected_instance) {
+                *slot = draft.clone();
+            }
+            state.settings_draft = Some(draft);
+            state.apply_graphics_tweaks_to_active_adb();
+        }
+        SettingsAction::MeasureSmoothness => {
+            state.settings_draft = Some(draft);
+            state.refresh_gfx_stats();
+        }
+    }
+}
+
+fn render_settings_performance(state: &mut AppState, ui: &mut Ui, draft: &mut InstanceConfig) {
+    let pal = palette(&state.theme);
+    let logical_cores = state.host_info.logical_cores.max(1);
+    let physical_cores = state.host_info.physical_cores;
+    let max_cores = (logical_cores as u32).max(1);
+    let max_ram_gb = (state.host_info.total_ram_mb / 1024).clamp(4, 64) as u32;
+
+    ui.label(RichText::new("Preset").size(13.0).color(pal.text).strong());
+    ui.add_space(4.0);
+    let current_preset = detect_performance_preset(draft, max_cores, max_ram_gb);
+    ui.horizontal_wrapped(|ui| {
+        for (preset, label) in [
+            (PerformancePreset::Balanced, "Balanced"),
+            (PerformancePreset::LowLatency, "Low latency"),
+            (PerformancePreset::ManyInstances, "Many instances"),
+            (PerformancePreset::Custom, "Custom"),
+        ] {
+            if segmented_pill(ui, &state.theme, current_preset == preset, label).clicked() {
+                apply_performance_preset(draft, preset, max_cores, max_ram_gb);
+            }
+        }
+    });
+
+    ui.add_space(16.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("CPU cores").size(13.0).color(pal.text));
+        ui.add_space(12.0);
+        ui.add(egui::Slider::new(&mut draft.cpu_cores, 1..=max_cores).show_value(false));
+        ui.label(
+            RichText::new(format!("{} of {} threads", draft.cpu_cores, logical_cores))
+                .size(13.0)
+                .color(pal.muted),
+        );
+    });
+
+    ui.add_space(10.0);
+    let mut ram_gb = (draft.ram_mb / 1024).clamp(1, max_ram_gb);
+    let avail_gb = state.host_info.available_ram_mb / 1024;
+    let leaves_gb = avail_gb.saturating_sub(ram_gb as u64);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Memory").size(13.0).color(pal.text));
+        ui.add_space(24.0);
         if ui
-            .add_enabled(running_count > 0, egui::Button::new("Arrange Grid"))
-            .clicked()
+            .add(egui::Slider::new(&mut ram_gb, 1..=max_ram_gb).show_value(false))
+            .changed()
         {
-            state.arrange_running_grid();
+            draft.ram_mb = ram_gb * 1024;
         }
         ui.label(
-            RichText::new(format!("{running_count}/{total} running"))
-                .font(FontId::new(11.0, FontFamily::Monospace))
-                .color(muted),
+            RichText::new(format!("{ram_gb} GB · leaves {leaves_gb} GB free"))
+                .size(13.0)
+                .color(pal.muted),
+        );
+    });
+
+    ui.add_space(16.0);
+    egui::CollapsingHeader::new("Advanced")
+        .id_salt("perf_advanced_header")
+        .show(ui, |ui| {
+            ui.add_space(4.0);
+            ui.label(RichText::new("Core pinning").size(13.0).color(pal.text));
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                let is_auto = matches!(draft.cpu_affinity, CpuAffinityMode::Auto);
+                let is_perf = matches!(draft.cpu_affinity, CpuAffinityMode::PerformanceCoresOnly);
+                let is_custom = matches!(draft.cpu_affinity, CpuAffinityMode::CustomMask(_));
+
+                if segmented_pill(ui, &state.theme, is_auto, "Auto").clicked() {
+                    draft.cpu_affinity = CpuAffinityMode::Auto;
+                }
+                if segmented_pill(ui, &state.theme, is_perf, "Performance cores").clicked() {
+                    draft.cpu_affinity = CpuAffinityMode::PerformanceCoresOnly;
+                }
+                if segmented_pill(ui, &state.theme, is_custom, "Custom").clicked() {
+                    let parsed = parse_affinity_hex(&state.custom_affinity_hex)
+                        .unwrap_or_else(|| p_core_mask(physical_cores, logical_cores));
+                    state.custom_affinity_hex = format!("{parsed:X}");
+                    draft.cpu_affinity = CpuAffinityMode::CustomMask(parsed);
+                }
+            });
+
+            if let CpuAffinityMode::CustomMask(ref mut mask) = draft.cpu_affinity {
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label("Hex mask: 0x");
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut state.custom_affinity_hex)
+                                .desired_width(110.0)
+                                .font(FontId::new(12.0, FontFamily::Monospace)),
+                        )
+                        .changed()
+                    {
+                        if let Some(parsed) = parse_affinity_hex(&state.custom_affinity_hex) {
+                            *mask = parsed;
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+                let before = *mask;
+                core_affinity_grid(ui, &state.theme, logical_cores, mask);
+                if *mask != before {
+                    state.custom_affinity_hex = format!("{:X}", *mask);
+                }
+            }
+
+            ui.add_space(8.0);
+            ui.checkbox(&mut draft.high_priority, "High priority");
+
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Disk GB").size(13.0).color(pal.text));
+                ui.add(egui::Slider::new(&mut draft.disk_gb, 16..=256).suffix(" GB"));
+            });
+        });
+}
+
+fn render_settings_display(state: &AppState, ui: &mut Ui, draft: &mut InstanceConfig) {
+    let pal = palette(&state.theme);
+
+    ui.label(
+        RichText::new("Resolution presets")
+            .size(13.0)
+            .color(pal.text)
+            .strong(),
+    );
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        for (label, w, h, orient) in [
+            ("1080×1920", 1080, 1920, Orientation::Portrait),
+            ("1440×2560", 1440, 2560, Orientation::Portrait),
+            ("1920×1080", 1920, 1080, Orientation::Landscape),
+            ("2560×1440", 2560, 1440, Orientation::Landscape),
+            ("720×1280", 720, 1280, Orientation::Portrait),
+        ] {
+            let active = draft.width == w && draft.height == h;
+            if segmented_pill(ui, &state.theme, active, label).clicked() {
+                draft.width = w;
+                draft.height = h;
+                draft.orientation = orient;
+            }
+        }
+    });
+
+    ui.add_space(12.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Width");
+        ui.add(egui::DragValue::new(&mut draft.width).range(480..=3840));
+        ui.add_space(8.0);
+        ui.label("Height");
+        ui.add(egui::DragValue::new(&mut draft.height).range(480..=3840));
+        ui.add_space(8.0);
+        ui.label("DPI");
+        ui.add(egui::DragValue::new(&mut draft.dpi).range(120..=640));
+    });
+
+    ui.add_space(12.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Orientation").size(13.0).color(pal.text));
+        ui.add_space(8.0);
+        if segmented_pill(
+            ui,
+            &state.theme,
+            draft.orientation == Orientation::Portrait,
+            "Portrait",
+        )
+        .clicked()
+        {
+            draft.orientation = Orientation::Portrait;
+        }
+        if segmented_pill(
+            ui,
+            &state.theme,
+            draft.orientation == Orientation::Landscape,
+            "Landscape",
+        )
+        .clicked()
+        {
+            draft.orientation = Orientation::Landscape;
+        }
+    });
+
+    ui.add_space(12.0);
+    ui.label(RichText::new("FPS cap").size(13.0).color(pal.text));
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        for (cap, label) in [
+            (FpsCap::Fps30, "30"),
+            (FpsCap::Fps60, "60"),
+            (FpsCap::Fps120, "120"),
+            (FpsCap::Fps165, "165"),
+            (FpsCap::Fps240, "240"),
+            (FpsCap::Unlimited, "Unlimited"),
+        ] {
+            if segmented_pill(ui, &state.theme, draft.fps_cap == cap, label).clicked() {
+                draft.fps_cap = cap;
+            }
+        }
+    });
+
+    let host_hz = state.host_info.primary_refresh_hz;
+    if let Some(target_fps) = fps_cap_numeric(draft.fps_cap) {
+        if host_hz > 0 && target_fps > host_hz {
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(format!(
+                    "Your screen is {host_hz} Hz, so {target_fps} FPS won't be visible."
+                ))
+                .size(12.0)
+                .color(AMBER),
+            );
+        }
+    }
+
+    ui.add_space(12.0);
+    ui.checkbox(&mut draft.vsync, "VSync");
+}
+
+fn render_settings_graphics(
+    state: &mut AppState,
+    ui: &mut Ui,
+    draft: &mut InstanceConfig,
+) -> SettingsAction {
+    let pal = palette(&state.theme);
+    let mut action = SettingsAction::None;
+
+    ui.label(
+        RichText::new("GPU adapter")
+            .size(13.0)
+            .color(pal.text)
+            .strong(),
+    );
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        if segmented_pill(
+            ui,
+            &state.theme,
+            draft.graphics.gpu_adapter_index.is_none(),
+            "Auto",
+        )
+        .clicked()
+        {
+            draft.graphics.gpu_adapter_index = None;
+        }
+        for adapter in &state.host_info.gpu_adapters {
+            let selected = draft.graphics.gpu_adapter_index == Some(adapter.index);
+            let label = adapter_button_label(adapter);
+            if segmented_pill(ui, &state.theme, selected, &label).clicked() {
+                draft.graphics.gpu_adapter_index = Some(adapter.index);
+            }
+        }
+    });
+
+    ui.add_space(12.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("GPU backend").size(13.0).color(pal.text));
+        ui.add_space(8.0);
+        egui::ComboBox::from_id_salt("settings_gpu_backend_combo")
+            .selected_text(draft.gpu.to_string())
+            .show_ui(ui, |ui| {
+                for b in [
+                    GpuBackend::VulkanHost,
+                    GpuBackend::AngleD3d11,
+                    GpuBackend::OpenGlHost,
+                    GpuBackend::VirtioGpu,
+                    GpuBackend::Auto,
+                ] {
+                    ui.selectable_value(&mut draft.gpu, b, b.to_string());
+                }
+            });
+    });
+
+    ui.add_space(12.0);
+    ui.label(
+        RichText::new("Windows GPU power mode")
+            .size(13.0)
+            .color(pal.text),
+    );
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        for mode in [
+            GpuPowerMode::HighPerformance,
+            GpuPowerMode::Balanced,
+            GpuPowerMode::PowerSaver,
+        ] {
+            if segmented_pill(
+                ui,
+                &state.theme,
+                draft.graphics.gpu_power_mode == mode,
+                &mode.to_string(),
+            )
+            .clicked()
+            {
+                draft.graphics.gpu_power_mode = mode;
+            }
+        }
+    });
+
+    let preferred_gpu = state
+        .host_info
+        .gpu_adapters
+        .iter()
+        .find(|a| !a.is_software && a.dedicated_vram_mb > 0)
+        .map(|a| compact_gpu_label(&a.name))
+        .unwrap_or_else(|| "discrete GPU".to_string());
+    ui.add_space(8.0);
+    if ui.button(format!("Always use the {preferred_gpu}")).clicked() {
+        action = SettingsAction::PinWindowsGpu;
+    }
+
+    ui.add_space(16.0);
+    egui::CollapsingHeader::new("Advanced")
+        .id_salt("gfx_advanced_header")
+        .show(ui, |ui| {
+            egui::Grid::new("gfx_advanced_grid")
+                .num_columns(2)
+                .spacing([12.0, 8.0])
+                .show(ui, |ui| {
+                    ui.label("ANGLE");
+                    egui::ComboBox::from_id_salt("settings_angle_combo")
+                        .selected_text(draft.graphics.angle_backend.to_string())
+                        .show_ui(ui, |ui| {
+                            for a in [
+                                AngleBackend::Auto,
+                                AngleBackend::D3d11,
+                                AngleBackend::D3d9,
+                                AngleBackend::Vulkan,
+                                AngleBackend::SwiftShader,
+                            ] {
+                                ui.selectable_value(
+                                    &mut draft.graphics.angle_backend,
+                                    a,
+                                    a.to_string(),
+                                );
+                            }
+                        });
+                    ui.end_row();
+
+                    ui.label("OpenGL ES");
+                    egui::ComboBox::from_id_salt("settings_gles_combo")
+                        .selected_text(draft.graphics.gl_es_version.to_string())
+                        .show_ui(ui, |ui| {
+                            for v in [
+                                GlEsVersion::Auto,
+                                GlEsVersion::Es30,
+                                GlEsVersion::Es31,
+                                GlEsVersion::Es32,
+                            ] {
+                                ui.selectable_value(
+                                    &mut draft.graphics.gl_es_version,
+                                    v,
+                                    v.to_string(),
+                                );
+                            }
+                        });
+                    ui.end_row();
+
+                    ui.label("ASTC");
+                    egui::ComboBox::from_id_salt("settings_astc_combo")
+                        .selected_text(draft.graphics.astc_decoding.to_string())
+                        .show_ui(ui, |ui| {
+                            for m in [AstcMode::GpuHardware, AstcMode::Cpu, AstcMode::Off] {
+                                ui.selectable_value(
+                                    &mut draft.graphics.astc_decoding,
+                                    m,
+                                    m.to_string(),
+                                );
+                            }
+                        });
+                    ui.end_row();
+
+                    ui.label("Texture compression");
+                    egui::ComboBox::from_id_salt("settings_tex_combo")
+                        .selected_text(draft.graphics.texture_compression.to_string())
+                        .show_ui(ui, |ui| {
+                            for t in [
+                                TextureCompressionMode::Auto,
+                                TextureCompressionMode::Astc,
+                                TextureCompressionMode::Bptc,
+                                TextureCompressionMode::Etc2,
+                            ] {
+                                ui.selectable_value(
+                                    &mut draft.graphics.texture_compression,
+                                    t,
+                                    t.to_string(),
+                                );
+                            }
+                        });
+                    ui.end_row();
+
+                    ui.label("Render scale");
+                    ui.add(
+                        egui::Slider::new(&mut draft.graphics.render_scale, 0.50..=2.00)
+                            .step_by(0.05)
+                            .suffix("x"),
+                    );
+                    ui.end_row();
+
+                    ui.label("MSAA");
+                    ui.horizontal_wrapped(|ui| {
+                        for (samples, label) in [(0_u8, "Off"), (2, "2x"), (4, "4x"), (8, "8x")] {
+                            if segmented_pill(
+                                ui,
+                                &state.theme,
+                                draft.graphics.msaa_samples == samples,
+                                label,
+                            )
+                            .clicked()
+                            {
+                                draft.graphics.msaa_samples = samples;
+                            }
+                        }
+                    });
+                    ui.end_row();
+
+                    ui.label("Anisotropic filtering");
+                    ui.horizontal_wrapped(|ui| {
+                        for level in [1_u8, 2, 4, 8, 16] {
+                            let label = format!("{level}x");
+                            if segmented_pill(
+                                ui,
+                                &state.theme,
+                                draft.graphics.anisotropic_filtering == level,
+                                &label,
+                            )
+                            .clicked()
+                            {
+                                draft.graphics.anisotropic_filtering = level;
+                            }
+                        }
+                    });
+                    ui.end_row();
+
+                    ui.label("GPU cache MB");
+                    ui.add(
+                        egui::Slider::new(&mut draft.graphics.gpu_cache_size_mb, 64..=2048)
+                            .suffix(" MB"),
+                    );
+                    ui.end_row();
+                });
+
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut draft.graphics.shader_cache, "Shader cache");
+                ui.checkbox(
+                    &mut draft.graphics.low_latency_present,
+                    "Low-latency present",
+                );
+                ui.checkbox(&mut draft.graphics.hw_video_decode, "HW video decode");
+            });
+
+            subtle_divider(ui, &state.theme);
+            ui.horizontal_wrapped(|ui| {
+                let applying = state.gfx_tweaks_rx.is_some();
+                if ui
+                    .add_enabled(
+                        !applying,
+                        egui::Button::new(if applying {
+                            "Applying..."
+                        } else {
+                            "Apply now"
+                        }),
+                    )
+                    .clicked()
+                {
+                    action = SettingsAction::ApplyLiveAdb;
+                }
+
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.gfx_stats_package)
+                        .hint_text("com.xq.archeroii")
+                        .font(FontId::new(12.0, FontFamily::Monospace))
+                        .desired_width(170.0),
+                );
+                let sampling = state.gfx_stats_rx.is_some();
+                if ui
+                    .add_enabled(
+                        !sampling,
+                        egui::Button::new(if sampling {
+                            "Measuring..."
+                        } else {
+                            "Measure smoothness"
+                        }),
+                    )
+                    .clicked()
+                {
+                    action = SettingsAction::MeasureSmoothness;
+                }
+            });
+
+            if let Some(stats) = &state.gfx_stats {
+                ui.add_space(6.0);
+                render_gfx_stats_summary(ui, stats, pal.text, pal.muted);
+            }
+        });
+
+    action
+}
+
+fn render_settings_device(state: &AppState, ui: &mut Ui, draft: &mut InstanceConfig) {
+    let pal = palette(&state.theme);
+
+    ui.label(
+        RichText::new("Test profile")
+            .size(13.0)
+            .color(pal.text)
+            .strong(),
+    );
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        for (preset_name, preset) in DeviceProfile::presets() {
+            let active = draft.device_profile.model == preset.model
+                && draft.device_profile.manufacturer == preset.manufacturer;
+            if segmented_pill(ui, &state.theme, active, preset_name).clicked() {
+                draft.device_profile = preset;
+                apply_device_screen_defaults(draft, preset_name);
+            }
+        }
+    });
+
+    ui.add_space(12.0);
+    egui::Grid::new("settings_device_grid")
+        .num_columns(2)
+        .spacing([16.0, 8.0])
+        .show(ui, |ui| {
+            ui.label(RichText::new("Screen size").color(pal.muted));
+            ui.label(
+                RichText::new(format!("{} × {}", draft.width, draft.height)).color(pal.text),
+            );
+            ui.end_row();
+
+            ui.label(RichText::new("DPI").color(pal.muted));
+            ui.label(RichText::new(format!("{} DPI", draft.dpi)).color(pal.text));
+            ui.end_row();
+
+            ui.label(RichText::new("Profile").color(pal.muted));
+            ui.label(
+                RichText::new(format!(
+                    "{} {}",
+                    draft.device_profile.manufacturer, draft.device_profile.model
+                ))
+                .color(pal.text),
+            );
+            ui.end_row();
+
+            ui.label(RichText::new("Locale").color(pal.muted));
+            ui.label(RichText::new("en-US (system default)").color(pal.text));
+            ui.end_row();
+        });
+}
+
+fn render_gfx_stats_summary(
+    ui: &mut Ui,
+    stats: &GfxFrameStats,
+    text_color: Color32,
+    muted_color: Color32,
+) {
+    let jank_col = if stats.janky_percent > 5.0 {
+        AMBER
+    } else {
+        GREEN
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            RichText::new(format!(
+                "{}/{} janky ({:.1}%)",
+                stats.janky_frames, stats.total_frames, stats.janky_percent
+            ))
+            .size(12.0)
+            .color(jank_col),
+        );
+        ui.label(
+            RichText::new(format!(
+                "P50 {:.1} ms · P95 {:.1} ms · P99 {:.1} ms",
+                stats.p50_ms, stats.p95_ms, stats.p99_ms
+            ))
+            .size(12.0)
+            .color(text_color),
+        );
+        ui.label(
+            RichText::new("(ADB dumpsys gfxinfo)")
+                .size(11.5)
+                .color(muted_color),
         );
     });
 }
 
-fn render_toolbar_left(state: &mut AppState, ui: &mut Ui) {
-    ui.add(
-        egui::TextEdit::singleline(&mut state.instance_search)
-            .hint_text("Filter instances...")
-            .desired_width(180.0),
-    );
-    if !state.instance_search.is_empty() && ui.small_button("×").clicked() {
-        state.instance_search.clear();
-    }
+// ── Actions & Pure Helpers ────────────────────────────────────────────────────
 
-    if accent_button(ui, &state.theme, "+ Gaming Portrait").clicked() {
-        let name = format!("Gaming Portrait {}", state.config.instances.len() + 1);
-        state.add_instance(InstanceConfig::create_preset_gaming_portrait(name));
-        state.confirm_delete_id = None;
-    }
-    if ui.button("+ Landscape 16:9").clicked() {
-        let name = format!("Landscape 16:9 {}", state.config.instances.len() + 1);
-        state.add_instance(preset_landscape_16_9(name));
-        state.confirm_delete_id = None;
-    }
-    if ui.button("+ Bliss QEMU").clicked() {
-        let name = format!("Bliss QEMU {}", state.config.instances.len() + 1);
-        state.add_instance(preset_bliss_qemu(name));
-        state.confirm_delete_id = None;
-    }
-    if ui.button("+ WSA Bridge").clicked() {
-        let name = format!("WSA Bridge {}", state.config.instances.len() + 1);
-        state.add_instance(preset_wsa_bridge(name));
-        state.confirm_delete_id = None;
-    }
-    if ui
-        .button("Import Fleet...")
-        .on_hover_text("Import instances from a declarative fleet.toml file")
-        .clicked()
-    {
-        state.import_fleet_file();
-    }
-    if ui
-        .button("Doctor")
-        .on_hover_text("Open System Doctor diagnostics in Runtimes & Logs")
-        .clicked()
-    {
-        state.active_tab = NavTab::RuntimesAndLogs;
+fn open_instance_settings(state: &mut AppState, idx: usize, inst: &InstanceConfig) {
+    select_instance_by_index(state, idx, inst);
+    state.settings_draft = Some(inst.clone());
+    state.show_instance_settings = true;
+}
+
+fn select_instance_by_index(state: &mut AppState, idx: usize, inst: &InstanceConfig) {
+    state.selected_instance = idx;
+    state.confirm_delete_id = None;
+    if let CpuAffinityMode::CustomMask(mask) = inst.cpu_affinity {
+        state.custom_affinity_hex = format!("{mask:X}");
     }
 }
 
-fn render_toolbar_trailing_rtl(state: &mut AppState, ui: &mut Ui) {
-    let selected = state.current_instance().cloned();
-    let has_sel = selected.is_some();
-    let confirming = selected
-        .as_ref()
-        .is_some_and(|inst| state.confirm_delete_id == Some(inst.id));
-
-    if confirming {
-        if ui.button("Cancel").clicked() {
-            state.confirm_delete_id = None;
-        }
-        if confirm_delete_button(ui, &state.theme).clicked() {
-            if let Some(inst) = selected.as_ref() {
-                perform_delete_instance(state, inst.id, &inst.name);
-            }
-        }
-    } else if ui
-        .add_enabled(has_sel, egui::Button::new("Delete"))
-        .clicked()
-    {
-        state.confirm_delete_id = selected.as_ref().map(|inst| inst.id);
+fn perform_delete_instance(state: &mut AppState, idx: usize, inst: &InstanceConfig) {
+    if state.instance_manager.is_running(inst.id) {
+        let _ = state.instance_manager.stop_instance(inst.id);
     }
-
-    if ui
-        .add_enabled(has_sel, egui::Button::new("Clone"))
-        .clicked()
-    {
-        if let Some(inst) = selected {
-            perform_clone_instance(state, &inst);
-        }
-    }
-}
-
-fn render_toolbar_trailing_ltr(state: &mut AppState, ui: &mut Ui) {
-    let selected = state.current_instance().cloned();
-    let has_sel = selected.is_some();
-    let confirming = selected
-        .as_ref()
-        .is_some_and(|inst| state.confirm_delete_id == Some(inst.id));
-
-    if ui
-        .add_enabled(has_sel, egui::Button::new("Clone"))
-        .clicked()
-    {
-        if let Some(inst) = selected.clone() {
-            perform_clone_instance(state, &inst);
-        }
-    }
-
-    if confirming {
-        if confirm_delete_button(ui, &state.theme).clicked() {
-            if let Some(inst) = selected.as_ref() {
-                perform_delete_instance(state, inst.id, &inst.name);
-            }
-        }
-        if ui.button("Cancel").clicked() {
-            state.confirm_delete_id = None;
-        }
-    } else if ui
-        .add_enabled(has_sel, egui::Button::new("Delete"))
-        .clicked()
-    {
-        state.confirm_delete_id = selected.as_ref().map(|inst| inst.id);
-    }
-}
-
-fn confirm_delete_button(ui: &mut Ui, theme: &androplay_core::ThemeConfig) -> egui::Response {
-    let btn = egui::Button::new(
-        RichText::new("Confirm Delete?")
-            .color(contrasting_text(RED))
-            .strong(),
-    )
-    .fill(RED)
-    .stroke(Stroke::new(1.0_f32, AMBER))
-    .rounding(Rounding::same(widget_radius(theme)));
-    ui.add(btn)
-}
-
-fn perform_delete_instance(state: &mut AppState, id: Uuid, name: &str) {
-    if state.instance_manager.is_running(id) {
-        let _ = state.instance_manager.stop_instance(id);
-    }
-    if let Some(pos) = state.config.instances.iter().position(|i| i.id == id) {
-        state.config.instances.remove(pos);
+    if let Some(pos) = state.config.instances.iter().position(|i| i.id == inst.id) {
+        let removed = state.config.instances.remove(pos);
+        state.recently_deleted = Some((idx, removed));
         if state.selected_instance >= state.config.instances.len()
             && !state.config.instances.is_empty()
         {
@@ -275,7 +1517,7 @@ fn perform_delete_instance(state: &mut AppState, id: Uuid, name: &str) {
         }
     }
     state.confirm_delete_id = None;
-    state.notify(StatusLevel::Info, format!("Deleted instance '{name}'"));
+    state.save_config();
 }
 
 fn perform_clone_instance(state: &mut AppState, inst: &InstanceConfig) {
@@ -316,711 +1558,137 @@ fn perform_clone_instance(state: &mut AppState, inst: &InstanceConfig) {
     state.confirm_delete_id = None;
 }
 
-fn render_empty_blueprints(state: &mut AppState, ui: &mut Ui) {
-    let accent = rgba_to_color32(state.theme.accent);
-    let muted = rgba_to_color32(state.theme.text_muted);
-    let primary = rgba_to_color32(state.theme.text_primary);
-
-    ui.label(
-        RichText::new("No Android instances configured yet. Click any blueprint to deploy:")
-            .color(muted),
-    );
-    ui.add_space(8.0);
-
-    let blueprints = [
-        (
-            "PORTRAIT",
-            "Gaming Portrait (9:16)",
-            "1080×1920 · 420 DPI · 165 FPS · Vulkan · ROG Phone 8",
-            InstanceConfig::create_preset_gaming_portrait("Gaming Portrait 1"),
-        ),
-        (
-            "16:9",
-            "Landscape 16:9 Gaming",
-            "1920×1080 · 320 DPI · 165 FPS · Vulkan · 8C / 8 GB",
-            preset_landscape_16_9("Landscape 16:9"),
-        ),
-        (
-            "QEMU",
-            "Bliss OS QEMU/WHPX",
-            "1920×1080 · VirtIO-GPU · 120 FPS · WHPX Accelerated",
-            preset_bliss_qemu("Bliss QEMU"),
-        ),
-        (
-            "WSA",
-            "Windows Subsystem for Android",
-            "1080×1920 · ANGLE D3D11 · ADB Bridge Mode",
-            preset_wsa_bridge("WSA Bridge"),
-        ),
-    ];
-
-    egui::ScrollArea::vertical()
-        .id_salt("empty_blueprints_scroll")
-        .show(ui, |ui| {
-            ui.columns(2, |cols| {
-                for (idx, (tag, title, spec, preset)) in blueprints.into_iter().enumerate() {
-                    let col_ui = &mut cols[idx % 2];
-                    let card_resp = card_frame(&state.theme, false).show(col_ui, |ui| {
-                        ui.horizontal(|ui| {
-                            status_badge(ui, "", tag, accent, false);
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if accent_button(ui, &state.theme, "Deploy").clicked() {
-                                    state.add_instance(preset.clone());
-                                }
-                            });
-                        });
-                        ui.add_space(6.0);
-                        ui.label(RichText::new(title).size(14.5).color(primary).strong());
-                        ui.add_space(3.0);
-                        ui.label(
-                            RichText::new(spec)
-                                .font(FontId::new(11.0, FontFamily::Monospace))
-                                .color(muted),
-                        );
-                    });
-
-                    if card_resp.response.interact(Sense::click()).clicked() {
-                        state.add_instance(preset);
-                    }
-                    col_ui.add_space(8.0);
-                }
-            });
-        });
-}
-
-fn render_master_pane(state: &mut AppState, ui: &mut Ui) {
-    let active_list = state.instance_manager.active_instances();
-
-    if let Some(inst) = state.current_instance().cloned() {
-        let active_info = active_list.iter().find(|r| r.instance_id == inst.id);
-        let running_pid = active_info.map(|r| r.pid);
-        let live_elapsed = active_info.map(|r| r.elapsed_secs()).unwrap_or(0);
-        render_hero_stage(state, ui, &inst, running_pid, live_elapsed);
-        ui.add_space(10.0);
-    }
-
-    render_instance_switcher_list(state, ui, &active_list);
-}
-
-fn render_hero_stage(
-    state: &mut AppState,
-    ui: &mut Ui,
-    inst: &InstanceConfig,
-    running_pid: Option<u32>,
-    live_elapsed: u64,
-) {
-    let running = running_pid.is_some();
-    let accent = rgba_to_color32(state.theme.accent);
-    let muted = rgba_to_color32(state.theme.text_muted);
-    let primary = rgba_to_color32(state.theme.text_primary);
-
-    let resp = card_frame(&state.theme, true).show(ui, |ui| {
-        ui.horizontal_top(|ui| {
-            let _ = phone_silhouette_preview(
-                ui,
-                &state.theme,
-                inst.orientation == Orientation::Portrait,
-                true,
-                running,
-            );
-            ui.add_space(10.0);
-
-            ui.vertical(|ui| {
-                // Title + Status + Backend badge
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(&inst.name).size(17.5).color(primary).strong());
-                    if running {
-                        status_badge(ui, "●", "RUNNING", GREEN, true);
-                    } else {
-                        status_badge(ui, "○", "STOPPED", muted, false);
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        status_badge(ui, "", backend_badge_label(inst.backend), accent, false);
-                    });
-                });
-
-                ui.add_space(8.0);
-
-                // 3-column Metric Strip
-                let total_playtime = inst.total_runtime_secs.saturating_add(live_elapsed);
-                let display_val = format!(
-                    "{}×{} · {} DPI · {}",
-                    inst.width,
-                    inst.height,
-                    inst.dpi,
-                    format_fps_short(inst.fps_cap)
-                );
-                let compute_val = format!("{}C · {} MB · {}", inst.cpu_cores, inst.ram_mb, inst.gpu);
-                let uptime_val = format!("Uptime: {}", format_duration_hms(live_elapsed));
-
-                ui.horizontal_wrapped(|ui| {
-                    metric_tile(ui, &state.theme, "DISPLAY", &display_val, None);
-                    metric_tile(ui, &state.theme, "COMPUTE", &compute_val, None);
-                    metric_tile(
-                        ui,
-                        &state.theme,
-                        "SESSION",
-                        &uptime_val,
-                        if running { Some(GREEN) } else { None },
-                    );
-                });
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(format!(
-                        "Total Playtime: {}  ·  Last Used: {}",
-                        format_duration_hms(total_playtime),
-                        format_last_used(inst.last_used_at)
-                    ))
-                    .font(FontId::new(11.0, FontFamily::Monospace))
-                    .color(muted),
-                );
-
-                ui.add_space(6.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            "Spoof: {} {}",
-                            inst.device_profile.manufacturer, inst.device_profile.model
-                        ))
-                        .font(FontId::new(11.5, FontFamily::Monospace))
-                        .color(muted),
-                    );
-                    if let Some(account) = inst.account_id.and_then(|id| state.find_account(id)) {
-                        status_badge(
-                            ui,
-                            "",
-                            &format!("Account: {}", account.email),
-                            accent,
-                            false,
-                        );
-                    }
-                });
-
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if let Some(pid) = running_pid {
-                        let stop_btn = egui::Button::new(
-                            RichText::new("■ Stop").color(contrasting_text(RED)).strong(),
-                        )
-                        .fill(RED)
-                        .stroke(Stroke::new(1.0_f32, RED))
-                        .rounding(Rounding::same(widget_radius(&state.theme)));
-                        if ui.add(stop_btn).clicked() {
-                            state.stop_instance(inst.id, &inst.name);
-                        }
-
-                        let borderless_label = if state.borderless_instances.contains(&inst.id) {
-                            "Windowed"
-                        } else {
-                            "Borderless"
-                        };
-                        if ui.button(borderless_label).clicked() {
-                            state.toggle_instance_borderless(inst.id, pid);
-                        }
-
-                        let efficiency_active = state.efficiency_instances.contains(&inst.id);
-                        let efficiency_label = if efficiency_active {
-                            "Normal Prio"
-                        } else {
-                            "Efficiency"
-                        };
-                        let eff_btn = if efficiency_active {
-                            egui::Button::new(
-                                RichText::new(efficiency_label).color(AMBER).strong(),
-                            )
-                            .rounding(Rounding::same(widget_radius(&state.theme)))
-                        } else {
-                            egui::Button::new(efficiency_label)
-                                .rounding(Rounding::same(widget_radius(&state.theme)))
-                        };
-                        if ui
-                            .add(eff_btn)
-                            .on_hover_text("Toggle Windows Background Efficiency / EcoQoS mode")
-                            .clicked()
-                        {
-                            state.toggle_efficiency_mode(inst.id);
-                        }
-                    } else if accent_button(ui, &state.theme, "▶ Launch").clicked() {
-                        state.launch_instance_with_bootstrap(inst);
-                    }
-
-                    if ui.button("⚙ Tune").clicked() {
-                        if let CpuAffinityMode::CustomMask(mask) = inst.cpu_affinity {
-                            state.custom_affinity_hex = format!("{mask:X}");
-                        }
-                        state.active_tab = NavTab::Tuning;
-                    }
-                });
-            });
-        });
-    });
-
-    paint_card_glow(ui, resp.response.rect, &state.theme, true);
-}
-
-fn render_instance_switcher_list(
-    state: &mut AppState,
-    ui: &mut Ui,
-    active_list: &[androplay_vmm::RunningInstance],
-) {
-    let accent = rgba_to_color32(state.theme.accent);
-    let muted = rgba_to_color32(state.theme.text_muted);
-    let primary = rgba_to_color32(state.theme.text_primary);
-    let surface = rgba_to_color32(state.theme.bg_surface);
-
-    let query = state.instance_search.clone();
-    let filtered_indices: Vec<usize> = state
-        .config
-        .instances
-        .iter()
-        .enumerate()
-        .filter(|(_, inst)| matches_instance_filter(inst, &query))
-        .map(|(idx, _)| idx)
-        .collect();
-
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(format!(
-                "INSTANCES ({}/{})",
-                filtered_indices.len(),
-                state.config.instances.len()
-            ))
-            .font(FontId::new(10.5, FontFamily::Monospace))
-            .color(muted)
-            .strong(),
-        );
-    });
-    ui.add_space(4.0);
-
-    egui::ScrollArea::vertical()
-        .id_salt("instance_list_scroll")
-        .show(ui, |ui| {
-            if filtered_indices.is_empty() {
-                card_frame(&state.theme, false).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(format!("No instances match '{}'.", query.trim()))
-                                .color(muted),
-                        );
-                        if ui.button("Clear Filter").clicked() {
-                            state.instance_search.clear();
-                        }
-                    });
-                });
-                return;
-            }
-
-            for idx in filtered_indices {
-                let inst = state.config.instances[idx].clone();
-                let selected = state.selected_instance == idx;
-                let running = active_list.iter().any(|r| r.instance_id == inst.id);
-
-                let border = if selected {
-                    Stroke::new(1.5_f32, accent)
-                } else {
-                    Stroke::new(
-                        1.0_f32,
-                        Color32::from_rgba_unmultiplied(muted.r(), muted.g(), muted.b(), 50),
-                    )
-                };
-
-                let row_resp = Frame::none()
-                    .fill(surface)
-                    .stroke(border)
-                    .rounding(Rounding::same(widget_radius(&state.theme)))
-                    .inner_margin(Margin::symmetric(10.0, 7.0))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            let dot_col = if running { GREEN } else { muted };
-                            let dot = if running { "●" } else { "○" };
-                            ui.label(RichText::new(dot).color(dot_col).strong());
-
-                            let name_resp = ui.add(
-                                egui::Label::new(
-                                    RichText::new(&inst.name).color(primary).strong(),
-                                )
-                                .sense(Sense::click()),
-                            );
-                            if name_resp.clicked() {
-                                select_instance_by_index(state, idx, &inst);
-                            }
-
-                            status_badge(ui, "", backend_badge_label(inst.backend), accent, false);
-
-                            ui.label(
-                                RichText::new(format!(
-                                    "{}×{} · {}",
-                                    inst.width,
-                                    inst.height,
-                                    format_fps_short(inst.fps_cap)
-                                ))
-                                .font(FontId::new(11.0, FontFamily::Monospace))
-                                .color(muted),
-                            );
-
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if running {
-                                    if ui.small_button("■").on_hover_text("Stop").clicked() {
-                                        state.stop_instance(inst.id, &inst.name);
-                                    }
-                                } else if ui.small_button("▶").on_hover_text("Launch").clicked() {
-                                    state.launch_instance_with_bootstrap(&inst);
-                                }
-
-                                if !selected && ui.small_button("Select").clicked() {
-                                    select_instance_by_index(state, idx, &inst);
-                                }
-                            });
-                        });
-                    });
-
-                if row_resp.response.interact(Sense::click()).clicked() {
-                    select_instance_by_index(state, idx, &inst);
-                }
-
-                ui.add_space(5.0);
-            }
-        });
-}
-
-fn select_instance_by_index(state: &mut AppState, idx: usize, inst: &InstanceConfig) {
-    state.selected_instance = idx;
-    state.confirm_delete_id = None;
-    if let CpuAffinityMode::CustomMask(mask) = inst.cpu_affinity {
-        state.custom_affinity_hex = format!("{mask:X}");
-    }
-}
-
-fn render_inspector_drawer(state: &mut AppState, ui: &mut Ui) {
-    card_frame(&state.theme, false).show(ui, |ui| {
-        ui.set_min_height(ui.available_height());
-
-        // Segmented inspector tabs
-        ui.horizontal_wrapped(|ui| {
-            if segmented_pill(
-                ui,
-                &state.theme,
-                state.inspector_tab == InspectorTab::AdbBridge,
-                "ADB Bridge",
-            )
-            .clicked()
-            {
-                state.inspector_tab = InspectorTab::AdbBridge;
-            }
-            if segmented_pill(
-                ui,
-                &state.theme,
-                state.inspector_tab == InspectorTab::LaunchPlan,
-                "Launch Plan",
-            )
-            .clicked()
-            {
-                state.inspector_tab = InspectorTab::LaunchPlan;
-            }
-            if segmented_pill(
-                ui,
-                &state.theme,
-                state.inspector_tab == InspectorTab::Snapshots,
-                "Snapshots",
-            )
-            .clicked()
-            {
-                state.inspector_tab = InspectorTab::Snapshots;
-            }
-        });
-
-        subtle_divider(ui, &state.theme);
-
-        egui::ScrollArea::vertical()
-            .id_salt("inspector_drawer_scroll")
-            .show(ui, |ui| match state.inspector_tab {
-                InspectorTab::AdbBridge => render_adb_bridge_tab(state, ui),
-                InspectorTab::LaunchPlan => render_launch_plan_tab(state, ui),
-                InspectorTab::Snapshots => render_snapshots_tab(state, ui),
-            });
-    });
-}
-
-fn render_adb_bridge_tab(state: &mut AppState, ui: &mut Ui) {
-    let muted = rgba_to_color32(state.theme.text_muted);
-    let primary = rgba_to_color32(state.theme.text_primary);
-
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Connected Devices").color(primary).strong());
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.button("Refresh").clicked() {
-                state.refresh_runtimes_and_devices();
-            }
-        });
-    });
-    ui.add_space(6.0);
-
-    if state.adb_devices.is_empty() {
-        ui.label(
-            RichText::new("No ADB devices connected. Launch an instance or connect ADB.")
-                .color(muted),
-        );
+fn adapter_button_label(adapter: &GpuAdapterInfo) -> String {
+    if !adapter.is_software && adapter.dedicated_vram_mb > 0 {
+        format!("Always use {}", adapter.name)
     } else {
-        let devices = state.adb_devices.clone();
-        for dev in &devices {
-            let online = dev.state == "device";
-            ui.horizontal(|ui| {
-                status_badge(
-                    ui,
-                    if online { "●" } else { "○" },
-                    if online { "ONLINE" } else { &dev.state },
-                    if online { GREEN } else { AMBER },
-                    false,
-                );
-                ui.monospace(&dev.serial);
-                if let Some(model) = &dev.model {
-                    ui.label(RichText::new(model).color(muted));
-                }
-                if online {
-                    let mut synced = state.sync_serials.iter().any(|s| s == &dev.serial);
-                    if ui.checkbox(&mut synced, "Sync").changed() {
-                        if synced {
-                            if !state.sync_serials.iter().any(|s| s == &dev.serial) {
-                                state.sync_serials.push(dev.serial.clone());
-                            }
-                        } else {
-                            state.sync_serials.retain(|s| s != &dev.serial);
-                        }
-                    }
-                }
-            });
-            ui.add_space(3.0);
-        }
-
-        if !state.adb_devices.iter().any(|d| d.state == "device") {
-            ui.add_space(4.0);
-            ui.colored_label(
-                AMBER,
-                "Device is offline — start/boot an instance or wait for Android boot to finish.",
-            );
-        }
-    }
-
-    subtle_divider(ui, &state.theme);
-
-    ui.label(RichText::new("Package Quick-Launch").color(primary).strong());
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        ui.add(
-            egui::TextEdit::singleline(&mut state.package_to_launch)
-                .hint_text("com.xq.archeroii")
-                .desired_width(195.0),
-        );
-        if accent_button(ui, &state.theme, "Launch App").clicked() {
-            state.launch_package_via_adb();
-        }
-    });
-
-    ui.add_space(8.0);
-    ui.horizontal_wrapped(|ui| {
-        if ui.button("Install APK...").clicked() {
-            state.install_apk_via_dialog();
-        }
-        if ui.button("Apply 1080×1920 @ 420 DPI").clicked() {
-            state.apply_adb_display_preset(1080, 1920, 420);
-        }
-        if ui.button("Boost Network (ADB)").clicked() {
-            if let Some((client, serial)) = state.online_adb_client("optimize guest network") {
-                match client.optimize_guest_network(&serial) {
-                    Ok(msg) => state.notify(StatusLevel::Success, msg),
-                    Err(err) => state.notify(
-                        StatusLevel::Error,
-                        format!("Failed to optimize network: {err}"),
-                    ),
-                }
-            }
-        }
-    });
-
-    subtle_divider(ui, &state.theme);
-
-    ui.label(RichText::new("Live Keymapper Hook").color(primary).strong());
-    ui.add_space(4.0);
-    let active_dispatched = state
-        .keymapper_engine
-        .as_ref()
-        .filter(|engine| engine.is_running())
-        .map(|engine| engine.events_dispatched());
-
-    ui.horizontal_wrapped(|ui| {
-        if let Some(dispatched) = active_dispatched {
-            if ui.button("Stop Keymapper").clicked() {
-                state.toggle_keymapper();
-            }
-            status_badge(
-                ui,
-                "●",
-                &format!("Dispatched: {dispatched}"),
-                GREEN,
-                false,
-            );
-        } else if accent_button(ui, &state.theme, "Enable Live Keymapper").clicked() {
-            state.toggle_keymapper();
-        }
-    });
-}
-
-fn render_snapshots_tab(state: &mut AppState, ui: &mut Ui) {
-    let muted = rgba_to_color32(state.theme.text_muted);
-    let primary = rgba_to_color32(state.theme.text_primary);
-
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("AVD Snapshots").color(primary).strong());
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.button("Refresh").clicked() {
-                state.refresh_snapshots();
-            }
-        });
-    });
-    ui.add_space(6.0);
-
-    ui.horizontal(|ui| {
-        ui.add(
-            egui::TextEdit::singleline(&mut state.new_snapshot_name)
-                .hint_text("Snapshot name...")
-                .desired_width(180.0),
-        );
-        if accent_button(ui, &state.theme, "Save Snapshot").clicked() {
-            state.save_snapshot();
-        }
-    });
-
-    subtle_divider(ui, &state.theme);
-
-    if state.snapshots.is_empty() {
-        ui.label(
-            RichText::new("No snapshots loaded. Click Refresh or save a new snapshot.")
-                .color(muted),
-        );
-        return;
-    }
-
-    let snapshots = state.snapshots.clone();
-    for snap in &snapshots {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(&snap.name).color(primary).strong());
-            if !snap.size_or_tag.is_empty() {
-                ui.label(
-                    RichText::new(&snap.size_or_tag)
-                        .font(FontId::new(11.0, FontFamily::Monospace))
-                        .color(muted),
-                );
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.small_button("Delete").clicked() {
-                    state.delete_snapshot(&snap.name);
-                }
-                if ui.small_button("Load").clicked() {
-                    state.load_snapshot(&snap.name);
-                }
-            });
-        });
-        ui.add_space(4.0);
+        adapter.name.clone()
     }
 }
 
-fn render_launch_plan_tab(state: &mut AppState, ui: &mut Ui) {
-    let accent = rgba_to_color32(state.theme.accent);
-    let muted = rgba_to_color32(state.theme.text_muted);
-    let primary = rgba_to_color32(state.theme.text_primary);
-
-    let Some(inst) = state.current_instance().cloned() else {
-        ui.label(RichText::new("Select an instance to inspect its launch plan.").color(muted));
-        return;
-    };
-
-    match build_launch_plan(&inst, &state.runtimes) {
-        Ok(plan) => {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Resolved Command").color(primary).strong());
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("Copy Command").clicked() {
-                        ui.ctx().copy_text(format_launch_command(&plan));
-                        state.notify(
-                            StatusLevel::Success,
-                            "Copied launch command to clipboard",
-                        );
-                    }
-                });
-            });
-            ui.add_space(6.0);
-
-            render_plan_field(ui, "Program", &plan.program.display().to_string(), accent, muted);
-            render_plan_field(ui, "Args", &plan.args.join(" "), primary, muted);
-
-            let env_text = if plan.env.is_empty() {
-                "(none)".to_string()
-            } else {
-                plan.env
-                    .iter()
-                    .map(|(k, v)| format!("{k}={v}"))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            };
-            render_plan_field(ui, "Env", &env_text, primary, muted);
-
-            let notes_text = if plan.notes.is_empty() {
-                "(none)".to_string()
-            } else {
-                plan.notes
-                    .iter()
-                    .map(|n| format!("• {n}"))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            };
-            render_plan_field(ui, "Notes", &notes_text, muted, muted);
+fn apply_device_screen_defaults(draft: &mut InstanceConfig, preset_name: &str) {
+    match preset_name {
+        "Pixel 8 Pro" => {
+            draft.width = 1344;
+            draft.height = 2992;
+            draft.dpi = 480;
+            draft.orientation = Orientation::Portrait;
         }
-        Err(err) => {
-            status_badge(ui, "!", "RUNTIME MISSING", AMBER, false);
-            ui.add_space(6.0);
-            ui.colored_label(AMBER, err.to_string());
-            if state.runtimes.qemu_path.is_none() {
-                ui.add_space(8.0);
-                let installing = state.qemu_install_rx.is_some();
-                let label = if installing {
-                    "Installing QEMU..."
-                } else {
-                    "Install QEMU (winget)"
-                };
-                if ui
-                    .add_enabled(!installing, egui::Button::new(label))
-                    .clicked()
-                {
-                    state.start_qemu_install();
-                }
-            }
+        "ROG Phone 8" => {
+            draft.width = 1080;
+            draft.height = 2400;
+            draft.dpi = 420;
+            draft.orientation = Orientation::Portrait;
         }
+        "Galaxy S24 Ultra" => {
+            draft.width = 1440;
+            draft.height = 3120;
+            draft.dpi = 560;
+            draft.orientation = Orientation::Portrait;
+        }
+        _ => {}
     }
 }
 
-fn render_plan_field(
-    ui: &mut Ui,
-    label: &str,
-    value: &str,
-    value_color: Color32,
-    label_color: Color32,
+/// Applies a [`PerformancePreset`] to `draft` bounded by host `max_cores` and `max_ram_gb`.
+pub fn apply_performance_preset(
+    draft: &mut InstanceConfig,
+    preset: PerformancePreset,
+    max_cores: u32,
+    max_ram_gb: u32,
 ) {
-    ui.label(
-        RichText::new(label.to_uppercase())
-            .font(FontId::new(10.0, FontFamily::Monospace))
-            .color(label_color)
-            .strong(),
-    );
-    ui.add_space(2.0);
-    ui.label(
-        RichText::new(value)
-            .font(FontId::new(11.5, FontFamily::Monospace))
-            .color(value_color),
-    );
-    ui.add_space(6.0);
+    match preset {
+        PerformancePreset::Balanced => {
+            draft.cpu_cores = 6.clamp(1, max_cores);
+            draft.ram_mb = 8.clamp(1, max_ram_gb) * 1024;
+            draft.high_priority = false;
+            draft.cpu_affinity = CpuAffinityMode::Auto;
+        }
+        PerformancePreset::LowLatency => {
+            draft.cpu_cores = 8.clamp(1, max_cores);
+            draft.ram_mb = 8.clamp(1, max_ram_gb) * 1024;
+            draft.high_priority = true;
+            draft.cpu_affinity = CpuAffinityMode::PerformanceCoresOnly;
+        }
+        PerformancePreset::ManyInstances => {
+            draft.cpu_cores = 2.clamp(1, max_cores);
+            draft.ram_mb = 4.clamp(1, max_ram_gb) * 1024;
+            draft.high_priority = false;
+            draft.cpu_affinity = CpuAffinityMode::Auto;
+        }
+        PerformancePreset::Custom => {}
+    }
 }
 
-/// Returns a concise backend label suitable for hero and switcher badges.
+/// Detects which [`PerformancePreset`] matches `draft`, returning `Custom` otherwise.
+pub fn detect_performance_preset(
+    draft: &InstanceConfig,
+    max_cores: u32,
+    max_ram_gb: u32,
+) -> PerformancePreset {
+    let ram_gb = draft.ram_mb / 1024;
+    if draft.cpu_cores == 6.clamp(1, max_cores)
+        && ram_gb == 8.clamp(1, max_ram_gb)
+        && !draft.high_priority
+        && matches!(draft.cpu_affinity, CpuAffinityMode::Auto)
+    {
+        PerformancePreset::Balanced
+    } else if draft.cpu_cores == 8.clamp(1, max_cores)
+        && ram_gb == 8.clamp(1, max_ram_gb)
+        && draft.high_priority
+        && matches!(draft.cpu_affinity, CpuAffinityMode::PerformanceCoresOnly)
+    {
+        PerformancePreset::LowLatency
+    } else if draft.cpu_cores == 2.clamp(1, max_cores)
+        && ram_gb == 4.clamp(1, max_ram_gb)
+        && !draft.high_priority
+        && matches!(draft.cpu_affinity, CpuAffinityMode::Auto)
+    {
+        PerformancePreset::ManyInstances
+    } else {
+        PerformancePreset::Custom
+    }
+}
+
+/// Computes a proportional thumbnail size fitting within `max_dim` while preserving aspect ratio.
+pub fn thumbnail_box_size(width: u32, height: u32, max_dim: f32) -> Vec2 {
+    let w = width.max(1) as f32;
+    let h = height.max(1) as f32;
+    let scale = (max_dim / w.max(h)).min(max_dim / h.max(1.0));
+    Vec2::new((w * scale).max(16.0), (h * scale).max(16.0))
+}
+
+/// Formats megabytes as whole gigabytes (e.g., `"8 GB"`).
+pub fn format_ram_gb(ram_mb: u32) -> String {
+    let gb = (ram_mb / 1024).max(1);
+    format!("{gb} GB")
+}
+
+fn fps_cap_numeric(cap: FpsCap) -> Option<u32> {
+    match cap {
+        FpsCap::Fps30 => Some(30),
+        FpsCap::Fps60 => Some(60),
+        FpsCap::Fps120 => Some(120),
+        FpsCap::Fps165 => Some(165),
+        FpsCap::Fps240 => Some(240),
+        FpsCap::Unlimited => None,
+    }
+}
+
+/// Parses a hexadecimal CPU affinity mask (with optional `0x` prefix), rejecting `0`.
+pub fn parse_affinity_hex(input: &str) -> Option<u64> {
+    let trimmed = input.trim();
+    let hex = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+        .unwrap_or(trimmed);
+    if hex.is_empty() {
+        return None;
+    }
+    u64::from_str_radix(hex, 16).ok().filter(|&mask| mask != 0)
+}
+
+/// Returns a concise backend label suitable for launch plan and inspector display.
 pub fn backend_badge_label(backend: BackendKind) -> &'static str {
     match backend {
         BackendKind::AndroidSdk => "Android SDK",
@@ -1121,5 +1789,52 @@ mod tests {
         assert_eq!(backend_badge_label(BackendKind::QemuWhpx), "QEMU (WHPX)");
         assert_eq!(backend_badge_label(BackendKind::WsaAdb), "WSA (ADB)");
         assert_eq!(backend_badge_label(BackendKind::CrosvmCustom), "crosvm");
+    }
+
+    #[test]
+    fn performance_preset_round_trips_and_falls_back_to_custom() {
+        let mut inst = InstanceConfig::create_preset_gaming_portrait("Test");
+        apply_performance_preset(&mut inst, PerformancePreset::Balanced, 20, 32);
+        assert_eq!(
+            detect_performance_preset(&inst, 20, 32),
+            PerformancePreset::Balanced
+        );
+
+        apply_performance_preset(&mut inst, PerformancePreset::LowLatency, 20, 32);
+        assert_eq!(
+            detect_performance_preset(&inst, 20, 32),
+            PerformancePreset::LowLatency
+        );
+
+        apply_performance_preset(&mut inst, PerformancePreset::ManyInstances, 20, 32);
+        assert_eq!(
+            detect_performance_preset(&inst, 20, 32),
+            PerformancePreset::ManyInstances
+        );
+
+        inst.cpu_cores = 5;
+        assert_eq!(
+            detect_performance_preset(&inst, 20, 32),
+            PerformancePreset::Custom
+        );
+    }
+
+    #[test]
+    fn thumbnail_box_size_preserves_aspect_ratio() {
+        let portrait = thumbnail_box_size(1080, 1920, 44.0);
+        assert!(portrait.y > portrait.x);
+        assert!((portrait.y - 44.0).abs() < 0.01);
+
+        let landscape = thumbnail_box_size(1920, 1080, 44.0);
+        assert!(landscape.x > landscape.y);
+        assert!((landscape.x - 44.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn parse_affinity_hex_handles_prefixes_and_rejects_zero() {
+        assert_eq!(parse_affinity_hex("FF"), Some(0xFF));
+        assert_eq!(parse_affinity_hex("0x0f0f"), Some(0x0F0F));
+        assert_eq!(parse_affinity_hex("0"), None);
+        assert_eq!(parse_affinity_hex(""), None);
     }
 }

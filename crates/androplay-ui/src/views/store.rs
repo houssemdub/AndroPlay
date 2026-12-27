@@ -1,5 +1,5 @@
-//! Game & App Store view for browsing repositories, downloading APKs/XAPKs,
-//! and installing them over ADB at full PC download speed.
+//! Apps view for installing local APKs/XAPKs, browsing open-source app catalogs,
+//! and installing packages over ADB.
 
 use std::sync::atomic::Ordering;
 
@@ -21,10 +21,10 @@ enum StoreCardAction {
         title: String,
         sha256: Option<String>,
     },
-    Launch(String),
+    Open(String),
 }
 
-/// Renders the Game & App Store workspace.
+/// Renders the Apps workspace.
 pub fn render_store_view(state: &mut AppState, ui: &mut Ui) {
     if state.store_entries.is_empty() && state.store_fetch_rx.is_none() && !state.store_auto_fetched
     {
@@ -35,14 +35,14 @@ pub fn render_store_view(state: &mut AppState, ui: &mut Ui) {
     page_header(
         ui,
         &state.theme,
-        "Game & App Store",
-        "Browse repositories and install APKs/XAPKs at full PC download speed",
+        "Apps",
+        "Install local APKs or browse open-source app catalogs",
     );
     ui.add_space(10.0);
 
-    render_top_bar(state, ui);
+    render_local_and_url_install_bar(state, ui);
     ui.add_space(8.0);
-    render_direct_url_bar(state, ui);
+    render_top_bar(state, ui);
 
     if state.store_install_rx.is_some() {
         ui.add_space(8.0);
@@ -66,17 +66,17 @@ fn render_top_bar(state: &mut AppState, ui: &mut Ui) {
             ui.add(
                 egui::TextEdit::singleline(&mut state.store_search)
                     .hint_text("Filter by title, package ID, summary, or category...")
-                    .desired_width((ui.available_width() - 160.0).max(160.0)),
+                    .desired_width((ui.available_width() - 140.0).max(160.0)),
             );
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let label = if is_fetching {
                     "Refreshing..."
                 } else {
-                    "Refresh Repos"
+                    "Refresh"
                 };
                 if ui
-                    .add_enabled_ui(!is_fetching, |ui| accent_button(ui, &theme, label))
+                    .add_enabled_ui(!is_fetching, |ui| ui.button(label))
                     .inner
                     .clicked()
                 {
@@ -114,41 +114,49 @@ fn render_top_bar(state: &mut AppState, ui: &mut Ui) {
     }
 }
 
-fn render_direct_url_bar(state: &mut AppState, ui: &mut Ui) {
+fn render_local_and_url_install_bar(state: &mut AppState, ui: &mut Ui) {
     let theme = state.theme.clone();
     let is_installing = state.store_install_rx.is_some();
-    let mut trigger_install = false;
+    let mut trigger_local = false;
+    let mut trigger_url_install = false;
 
     card_frame(&theme, false).show(ui, |ui| {
         ui.horizontal(|ui| {
-            let primary = rgba_to_color32(theme.text_primary);
-            ui.label(
-                RichText::new("Direct URL:")
-                    .font(FontId::new(12.0, FontFamily::Monospace))
-                    .color(primary)
-                    .strong(),
-            );
+            if ui
+                .add_enabled_ui(!is_installing, |ui| {
+                    accent_button(ui, &theme, "Install local APK / XAPK...")
+                })
+                .inner
+                .clicked()
+            {
+                trigger_local = true;
+            }
+
+            ui.add_space(8.0);
+            ui.label("Direct URL:");
             ui.add(
                 egui::TextEdit::singleline(&mut state.store_direct_url)
                     .hint_text("https://example.com/app.apk or game.xapk")
-                    .desired_width((ui.available_width() - 170.0).max(180.0)),
+                    .desired_width((ui.available_width() - 140.0).max(160.0)),
             );
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let can_install_url =
+                    !is_installing && !state.store_direct_url.trim().is_empty();
                 if ui
-                    .add_enabled_ui(!is_installing, |ui| {
-                        accent_button(ui, &theme, "Download & Install")
-                    })
-                    .inner
+                    .add_enabled(can_install_url, egui::Button::new("Install URL"))
                     .clicked()
                 {
-                    trigger_install = true;
+                    trigger_url_install = true;
                 }
             });
         });
     });
 
-    if trigger_install {
+    if trigger_local {
+        state.install_apk_via_dialog();
+    }
+    if trigger_url_install {
         let url = state.store_direct_url.trim().to_string();
         state.install_store_url(url, "Direct Package".to_string(), None);
     }
@@ -160,7 +168,7 @@ fn render_download_progress_card(state: &mut AppState, ui: &mut Ui) {
 
     card_frame(&theme, true).show(ui, |ui| {
         ui.horizontal(|ui| {
-            section_header(ui, &theme, "DL", "Downloading & Installing");
+            section_header(ui, &theme, "", "Downloading & Installing");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .button(RichText::new("Cancel").color(RED).strong())
@@ -233,7 +241,7 @@ fn render_catalog_list(state: &mut AppState, ui: &mut Ui) {
     let mut pending_action: Option<StoreCardAction> = None;
 
     ui.horizontal(|ui| {
-        section_header(ui, &theme, "APPS", "Catalog");
+        section_header(ui, &theme, "", "Catalog");
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let count_text = if total_matches > MAX_VISIBLE_ENTRIES {
                 format!("Showing {visible_count} of {total_matches} apps (refine search)")
@@ -259,7 +267,7 @@ fn render_catalog_list(state: &mut AppState, ui: &mut Ui) {
                     ui.vertical_centered(|ui| {
                         ui.add_space(12.0);
                         ui.label(
-                            RichText::new("No cached apps found. Click 'Refresh Repos' above to fetch catalogs.")
+                            RichText::new("No cached apps found. Click 'Refresh' above to fetch catalogs.")
                                 .color(muted),
                         );
                         ui.add_space(12.0);
@@ -269,6 +277,7 @@ fn render_catalog_list(state: &mut AppState, ui: &mut Ui) {
             }
 
             for entry in matches.iter().take(MAX_VISIBLE_ENTRIES) {
+                let show_open = is_app_known_or_installed(state, entry);
                 card_frame(&theme, false).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
@@ -302,15 +311,6 @@ fn render_catalog_list(state: &mut AppState, ui: &mut Ui) {
 
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui
-                                .button("Launch")
-                                .on_hover_text("Launch installed app via ADB")
-                                .clicked()
-                            {
-                                pending_action =
-                                    Some(StoreCardAction::Launch(entry.package_name.clone()));
-                            }
-
-                            if ui
                                 .add_enabled_ui(!is_installing, |ui| {
                                     accent_button(ui, &theme, "Install")
                                 })
@@ -322,6 +322,16 @@ fn render_catalog_list(state: &mut AppState, ui: &mut Ui) {
                                     title: entry.title.clone(),
                                     sha256: entry.sha256.clone(),
                                 });
+                            }
+
+                            if show_open
+                                && ui
+                                    .button("Open")
+                                    .on_hover_text("Open installed app via ADB")
+                                    .clicked()
+                            {
+                                pending_action =
+                                    Some(StoreCardAction::Open(entry.package_name.clone()));
                             }
                         });
                     });
@@ -339,11 +349,29 @@ fn render_catalog_list(state: &mut AppState, ui: &mut Ui) {
         Some(StoreCardAction::Install { url, title, sha256 }) => {
             state.install_store_url(url, title, sha256);
         }
-        Some(StoreCardAction::Launch(pkg)) => {
+        Some(StoreCardAction::Open(pkg)) => {
             state.launch_store_package(&pkg);
         }
         None => {}
     }
+}
+
+/// Returns `true` if `entry` has a matching input profile or was installed in the current session.
+fn is_app_known_or_installed(state: &AppState, entry: &StoreEntry) -> bool {
+    if state
+        .profile_library
+        .find_by_package(&entry.package_name)
+        .is_some()
+    {
+        return true;
+    }
+    let install_marker = format!("Installed '{}'", entry.title);
+    state.activity_log.iter().any(|line| {
+        line.contains(&install_marker)
+            || (!entry.package_name.is_empty()
+                && line.contains("Installed ")
+                && line.contains(&entry.package_name))
+    })
 }
 
 fn render_repositories_manager(state: &mut AppState, ui: &mut Ui) {

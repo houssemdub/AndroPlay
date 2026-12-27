@@ -1,5 +1,6 @@
 //! ADB (Android Debug Bridge) client wrapper for device management and guest commands.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -266,6 +267,41 @@ impl AdbClient {
         Ok(parse_gfxinfo_stats(&output))
     }
 
+    /// Captures a PNG screenshot from `serial` via `adb -s <serial> exec-out screencap -p`
+    /// and writes the bytes atomically to `dest_path`, creating parent directories as needed.
+    pub fn capture_screenshot_png(&self, serial: &str, dest_path: &Path) -> Result<()> {
+        let args = ["-s", serial, "exec-out", "screencap", "-p"];
+        let mut command = Command::new(&self.adb_path);
+        command.args(args);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        let output = command.output().with_context(|| {
+            format!(
+                "failed to execute {} with args {:?}",
+                self.adb_path.display(),
+                args
+            )
+        })?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            bail!(
+                "adb screencap failed on {serial} (exit {:?}): {}",
+                output.status.code(),
+                stderr
+            );
+        }
+        if output.stdout.is_empty() {
+            bail!("adb screencap returned empty PNG payload for {serial}");
+        }
+
+        write_bytes_atomically(dest_path, &output.stdout)
+    }
+
     /// Executes an arbitrary shell command on the target device (`adb -s <serial> shell <cmd>`).
     pub fn shell(&self, serial: &str, cmd: &str) -> Result<String> {
         self.run_adb(&["-s", serial, "shell", cmd])
@@ -387,9 +423,43 @@ pub fn parse_adb_devices(output: &str) -> Vec<AdbDevice> {
     devices
 }
 
+/// Returns the thumbnail PNG path for `instance_id`
+/// (`%LOCALAPPDATA%\AndroPlay\thumbnails\<id>.png`).
+pub fn instance_thumbnail_path(instance_id: uuid::Uuid) -> PathBuf {
+    androplay_core::AppConfig::default_data_dir()
+        .join("thumbnails")
+        .join(format!("{instance_id}.png"))
+}
+
+fn write_bytes_atomically(dest_path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = dest_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)
+        .with_context(|| format!("failed to create directory {}", parent.display()))?;
+
+    let tmp_path = parent.join(format!(".tmp_{}.png", uuid::Uuid::new_v4()));
+    if let Err(err) = fs::write(&tmp_path, bytes) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err).with_context(|| format!("failed to write {}", tmp_path.display()));
+    }
+    if let Err(err) = fs::rename(&tmp_path, dest_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err).with_context(|| {
+            format!(
+                "failed to rename {} to {}",
+                tmp_path.display(),
+                dest_path.display()
+            )
+        });
+    }
+    Ok(())
+}
+
 /// Builds Android `setprop` shell commands for live graphics tuning from [`AdvancedGraphicsConfig`].
 pub fn build_graphics_tweak_commands(cfg: &AdvancedGraphicsConfig) -> Vec<String> {
-    let mut cmds = vec![
+    vec![
         format!(
             "setprop debug.hwui.renderer {}",
             if cfg.vulkan_enabled { "skiavk" } else { "skiagl" }
@@ -406,20 +476,7 @@ pub fn build_graphics_tweak_commands(cfg: &AdvancedGraphicsConfig) -> Vec<String
             "setprop debug.hwui.use_buffer_age {}",
             if cfg.triple_buffering { 1 } else { 0 }
         ),
-    ];
-
-    if let Some(renderer) = cfg
-        .spoof_gpu_renderer
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let escaped = renderer.replace('\'', "'\\''");
-        cmds.push(format!("setprop ro.hardware.egl '{escaped}'"));
-        cmds.push("setprop debug.egl.hw 1".to_string());
-    }
-
-    cmds
+    ]
 }
 
 /// Parses `adb shell dumpsys gfxinfo <package>` output into [`GfxFrameStats`].
@@ -573,22 +630,22 @@ Number Missed Vsync: 10
         cfg.msaa_samples = 4;
         cfg.low_latency_present = true;
         cfg.triple_buffering = true;
-        cfg.spoof_gpu_renderer = Some("Adreno (TM) 750".to_string());
 
         let cmds = build_graphics_tweak_commands(&cfg);
-        assert_eq!(cmds.len(), 6);
-        assert_eq!(cmds[0], "setprop debug.hwui.renderer skiavk");
-        assert_eq!(cmds[1], "setprop debug.egl.force_msaa 1");
-        assert_eq!(cmds[2], "setprop debug.sf.disable_backpressure 1");
-        assert_eq!(cmds[3], "setprop debug.hwui.use_buffer_age 1");
-        assert_eq!(cmds[4], "setprop ro.hardware.egl 'Adreno (TM) 750'");
-        assert_eq!(cmds[5], "setprop debug.egl.hw 1");
+        assert_eq!(
+            cmds,
+            vec![
+                "setprop debug.hwui.renderer skiavk",
+                "setprop debug.egl.force_msaa 1",
+                "setprop debug.sf.disable_backpressure 1",
+                "setprop debug.hwui.use_buffer_age 1",
+            ]
+        );
 
         cfg.vulkan_enabled = false;
         cfg.msaa_samples = 0;
         cfg.low_latency_present = false;
         cfg.triple_buffering = false;
-        cfg.spoof_gpu_renderer = None;
 
         let cmds_off = build_graphics_tweak_commands(&cfg);
         assert_eq!(
@@ -600,5 +657,36 @@ Number Missed Vsync: 10
                 "setprop debug.hwui.use_buffer_age 0",
             ]
         );
+    }
+
+    #[test]
+    fn instance_thumbnail_path_targets_thumbnails_dir() {
+        let id = uuid::Uuid::nil();
+        let path = instance_thumbnail_path(id);
+        assert_eq!(
+            path.file_name().and_then(|n| n.to_str()),
+            Some("00000000-0000-0000-0000-000000000000.png")
+        );
+        assert_eq!(
+            path.parent()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str()),
+            Some("thumbnails")
+        );
+    }
+
+    #[test]
+    fn write_bytes_atomically_creates_dirs_and_replaces_target() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("androplay_thumb_test_{}", uuid::Uuid::new_v4()));
+        let dest = temp_dir.join("nested").join("thumb.png");
+
+        write_bytes_atomically(&dest, b"first").unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"first");
+
+        write_bytes_atomically(&dest, b"second").unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"second");
+
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 }

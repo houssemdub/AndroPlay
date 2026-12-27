@@ -233,8 +233,6 @@ pub struct AdvancedGraphicsConfig {
     pub astc_decoding: AstcMode,
     /// Preferred texture compression mode.
     pub texture_compression: TextureCompressionMode,
-    /// Enable vertical synchronization in the graphics pipeline.
-    pub vsync: bool,
     /// Enable triple buffering for smoother frame pacing when VSync is active.
     pub triple_buffering: bool,
     /// Enable low-latency swapchain presentation (e.g., DXGI waitable swapchain).
@@ -245,10 +243,6 @@ pub struct AdvancedGraphicsConfig {
     pub gpu_cache_size_mb: u32,
     /// Enable hardware-accelerated video decoding.
     pub hw_video_decode: bool,
-    /// Optional override for the reported OpenGL/Vulkan GPU renderer string.
-    pub spoof_gpu_renderer: Option<String>,
-    /// Optional override for the reported GPU vendor string.
-    pub spoof_gpu_vendor: Option<String>,
 }
 
 impl Default for AdvancedGraphicsConfig {
@@ -264,14 +258,11 @@ impl Default for AdvancedGraphicsConfig {
             anisotropic_filtering: 4,
             astc_decoding: AstcMode::GpuHardware,
             texture_compression: TextureCompressionMode::Auto,
-            vsync: false,
             triple_buffering: false,
             low_latency_present: true,
             shader_cache: true,
             gpu_cache_size_mb: 512,
             hw_video_decode: true,
-            spoof_gpu_renderer: None,
-            spoof_gpu_vendor: None,
         }
     }
 }
@@ -539,11 +530,9 @@ impl InstanceConfig {
 
 /// Applies a high-level [`GraphicsPresetKind`] to an [`InstanceConfig`],
 /// coherently updating `gpu`, `fps_cap`, `vsync`, and `graphics` while
-/// preserving user-selected adapter index and GPU spoof overrides.
+/// preserving user-selected adapter index.
 pub fn apply_graphics_preset(instance: &mut InstanceConfig, preset: GraphicsPresetKind) {
     let adapter_index = instance.graphics.gpu_adapter_index;
-    let spoof_renderer = instance.graphics.spoof_gpu_renderer.clone();
-    let spoof_vendor = instance.graphics.spoof_gpu_vendor.clone();
 
     match preset {
         GraphicsPresetKind::EsportsLowLatency => {
@@ -561,14 +550,11 @@ pub fn apply_graphics_preset(instance: &mut InstanceConfig, preset: GraphicsPres
                 anisotropic_filtering: 2,
                 astc_decoding: AstcMode::GpuHardware,
                 texture_compression: TextureCompressionMode::Auto,
-                vsync: false,
                 triple_buffering: false,
                 low_latency_present: true,
                 shader_cache: true,
                 gpu_cache_size_mb: 512,
                 hw_video_decode: true,
-                spoof_gpu_renderer: spoof_renderer,
-                spoof_gpu_vendor: spoof_vendor,
             };
         }
         GraphicsPresetKind::MaxFidelity => {
@@ -586,14 +572,11 @@ pub fn apply_graphics_preset(instance: &mut InstanceConfig, preset: GraphicsPres
                 anisotropic_filtering: 16,
                 astc_decoding: AstcMode::GpuHardware,
                 texture_compression: TextureCompressionMode::Astc,
-                vsync: false,
                 triple_buffering: true,
                 low_latency_present: false,
                 shader_cache: true,
                 gpu_cache_size_mb: 1024,
                 hw_video_decode: true,
-                spoof_gpu_renderer: spoof_renderer,
-                spoof_gpu_vendor: spoof_vendor,
             };
         }
         GraphicsPresetKind::Balanced120Fps => {
@@ -611,14 +594,11 @@ pub fn apply_graphics_preset(instance: &mut InstanceConfig, preset: GraphicsPres
                 anisotropic_filtering: 4,
                 astc_decoding: AstcMode::GpuHardware,
                 texture_compression: TextureCompressionMode::Auto,
-                vsync: false,
                 triple_buffering: false,
                 low_latency_present: true,
                 shader_cache: true,
                 gpu_cache_size_mb: 512,
                 hw_video_decode: true,
-                spoof_gpu_renderer: spoof_renderer,
-                spoof_gpu_vendor: spoof_vendor,
             };
         }
         GraphicsPresetKind::MultiInstanceLite => {
@@ -636,14 +616,11 @@ pub fn apply_graphics_preset(instance: &mut InstanceConfig, preset: GraphicsPres
                 anisotropic_filtering: 1,
                 astc_decoding: AstcMode::Cpu,
                 texture_compression: TextureCompressionMode::Etc2,
-                vsync: true,
                 triple_buffering: false,
                 low_latency_present: false,
                 shader_cache: true,
                 gpu_cache_size_mb: 256,
                 hw_video_decode: false,
-                spoof_gpu_renderer: spoof_renderer,
-                spoof_gpu_vendor: spoof_vendor,
             };
         }
     }
@@ -748,7 +725,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         let data_dir = Self::default_data_dir();
         Self {
-            active_theme_name: "Obsidian Neon".to_string(),
+            active_theme_name: "Graphite".to_string(),
             instances_dir: data_dir.join("instances"),
             profiles_dir: data_dir.join("profiles"),
             data_dir,
@@ -757,6 +734,21 @@ impl Default for AppConfig {
             instances: Vec::new(),
         }
     }
+}
+
+/// Deletes the saved `accounts.toml` file under `%LOCALAPPDATA%\AndroPlay\accounts.toml`
+/// if it exists, returning `Ok(true)` if removed or `Ok(false)` if not present.
+pub fn delete_saved_accounts_file() -> Result<bool> {
+    delete_saved_accounts_file_at(&AppConfig::default_data_dir().join("accounts.toml"))
+}
+
+fn delete_saved_accounts_file_at(path: &Path) -> Result<bool> {
+    if !path.exists() {
+        return Ok(false);
+    }
+    fs::remove_file(path)
+        .with_context(|| format!("failed to delete saved accounts file {}", path.display()))?;
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -815,7 +807,7 @@ mod tests {
 
         // Missing file returns default without error.
         let loaded_missing = AppConfig::load_or_default(&config_path).unwrap();
-        assert_eq!(loaded_missing.active_theme_name, "Obsidian Neon");
+        assert_eq!(loaded_missing.active_theme_name, "Graphite");
         assert!(loaded_missing.instances.is_empty());
 
         let mut cfg = AppConfig::default();
@@ -888,14 +880,11 @@ mod tests {
         assert_eq!(defaults.anisotropic_filtering, 4);
         assert_eq!(defaults.astc_decoding, AstcMode::GpuHardware);
         assert_eq!(defaults.texture_compression, TextureCompressionMode::Auto);
-        assert!(!defaults.vsync);
         assert!(!defaults.triple_buffering);
         assert!(defaults.low_latency_present);
         assert!(defaults.shader_cache);
         assert_eq!(defaults.gpu_cache_size_mb, 512);
         assert!(defaults.hw_video_decode);
-        assert_eq!(defaults.spoof_gpu_renderer, None);
-        assert_eq!(defaults.spoof_gpu_vendor, None);
 
         let custom = AdvancedGraphicsConfig {
             gpu_adapter_index: Some(1),
@@ -908,19 +897,47 @@ mod tests {
             anisotropic_filtering: 8,
             astc_decoding: AstcMode::Cpu,
             texture_compression: TextureCompressionMode::Bptc,
-            vsync: true,
             triple_buffering: true,
             low_latency_present: false,
             shader_cache: false,
             gpu_cache_size_mb: 1024,
             hw_video_decode: false,
-            spoof_gpu_renderer: Some("Adreno (TM) 750".to_string()),
-            spoof_gpu_vendor: Some("Qualcomm".to_string()),
         };
 
         let toml_str = toml::to_string_pretty(&custom).unwrap();
         let decoded: AdvancedGraphicsConfig = toml::from_str(&toml_str).unwrap();
         assert_eq!(custom, decoded);
+    }
+
+    #[test]
+    fn legacy_advanced_graphics_toml_with_removed_fields_deserializes_cleanly() {
+        let legacy_toml = r#"
+gpu_adapter_index = 0
+vsync = true
+spoof_gpu_renderer = "Adreno (TM) 750"
+spoof_gpu_vendor = "Qualcomm"
+msaa_samples = 2
+"#;
+        let decoded: AdvancedGraphicsConfig = toml::from_str(legacy_toml).unwrap();
+        assert_eq!(decoded.gpu_adapter_index, Some(0));
+        assert_eq!(decoded.msaa_samples, 2);
+        assert!(decoded.vulkan_enabled);
+    }
+
+    #[test]
+    fn delete_saved_accounts_file_at_removes_existing_and_ignores_missing() {
+        let temp_dir = std::env::temp_dir().join(format!("androplay_del_acc_{}", Uuid::new_v4()));
+        fs::create_dir_all(&temp_dir).unwrap();
+        let path = temp_dir.join("accounts.toml");
+
+        assert!(!delete_saved_accounts_file_at(&path).unwrap());
+
+        fs::write(&path, b"accounts = []\n").unwrap();
+        assert!(path.exists());
+        assert!(delete_saved_accounts_file_at(&path).unwrap());
+        assert!(!path.exists());
+
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 
     #[test]
@@ -940,23 +957,19 @@ mod tests {
     fn apply_graphics_preset_configures_instance_coherently() {
         let mut inst = InstanceConfig::create_preset_gaming_portrait("PresetTest");
         inst.graphics.gpu_adapter_index = Some(2);
-        inst.graphics.spoof_gpu_renderer = Some("Mali-G715".to_string());
-        inst.graphics.spoof_gpu_vendor = Some("ARM".to_string());
 
         apply_graphics_preset(&mut inst, GraphicsPresetKind::EsportsLowLatency);
         assert_eq!(inst.gpu, GpuBackend::VulkanHost);
         assert_eq!(inst.fps_cap, FpsCap::Fps240);
         assert!(!inst.vsync);
-        assert!(!inst.graphics.vsync);
         assert!(inst.graphics.low_latency_present);
         assert_eq!(inst.graphics.msaa_samples, 0);
         assert_eq!(inst.graphics.gpu_adapter_index, Some(2));
-        assert_eq!(inst.graphics.spoof_gpu_renderer.as_deref(), Some("Mali-G715"));
-        assert_eq!(inst.graphics.spoof_gpu_vendor.as_deref(), Some("ARM"));
 
         apply_graphics_preset(&mut inst, GraphicsPresetKind::MaxFidelity);
         assert_eq!(inst.gpu, GpuBackend::VulkanHost);
         assert_eq!(inst.fps_cap, FpsCap::Fps120);
+        assert!(!inst.vsync);
         assert!((inst.graphics.render_scale - 1.5).abs() < f32::EPSILON);
         assert_eq!(inst.graphics.msaa_samples, 4);
         assert_eq!(inst.graphics.anisotropic_filtering, 16);
@@ -965,6 +978,7 @@ mod tests {
         apply_graphics_preset(&mut inst, GraphicsPresetKind::Balanced120Fps);
         assert_eq!(inst.gpu, GpuBackend::Auto);
         assert_eq!(inst.fps_cap, FpsCap::Fps120);
+        assert!(!inst.vsync);
         assert_eq!(inst.graphics.gpu_power_mode, GpuPowerMode::Balanced);
         assert!((inst.graphics.render_scale - 1.0).abs() < f32::EPSILON);
 
@@ -972,7 +986,6 @@ mod tests {
         assert_eq!(inst.gpu, GpuBackend::AngleD3d11);
         assert_eq!(inst.fps_cap, FpsCap::Fps30);
         assert!(inst.vsync);
-        assert!(inst.graphics.vsync);
         assert!(!inst.graphics.vulkan_enabled);
         assert!((inst.graphics.render_scale - 0.75).abs() < f32::EPSILON);
         assert_eq!(inst.graphics.gpu_power_mode, GpuPowerMode::PowerSaver);
