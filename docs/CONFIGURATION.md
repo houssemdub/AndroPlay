@@ -12,6 +12,8 @@ AndroPlay stores its main configuration at:
 | :--- | :--- | :--- |
 | `appearance_mode` | `System`, `Light`, `Dark` | Manager appearance (`System` reads Windows `AppsUseLightTheme`) |
 | `active_theme_name` | `Graphite`, `Clean Light`, etc. | Selected `ThemeConfig` preset name |
+| `ui_scale` | `0.80..=1.50` (default `1.0`) | Interface zoom factor (`Ctrl+=` / `Ctrl+-` / `Ctrl+0`) |
+| `remember_window_bounds` | `bool` (default `true`) | Save/restore running instance window position and size |
 | `instances` | `Vec<InstanceConfig>` | Configured Android instances |
 
 ## Instance Parameters (`InstanceConfig`)
@@ -34,6 +36,7 @@ Edited in **Instances -> Settings** (**Performance**, **Display**, **Graphics**,
 | `vsync` | `bool` | Single-source VSync toggle (in **Display**) |
 | `device_profile` | `Pixel 8 Pro`, `ROG Phone 8`, `Galaxy S24 Ultra`, `Custom` | Test device screen, density, and profile preset |
 | `graphics` | `AdvancedGraphicsConfig` | Advanced GPU adapter, Vulkan/ANGLE, render scale, MSAA/AF, and frame pacing |
+| `window_bounds` | `Option<SavedWindowBounds>` | Saved window geometry, aspect-lock, scale %, borderless, and always-on-top preferences |
 
 ## Advanced Graphics (`InstanceConfig.graphics`)
 

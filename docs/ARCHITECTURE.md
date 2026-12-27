@@ -21,12 +21,12 @@ androplay-vmm  androplay-input  androplay-store  androplay-core
 1. **`androplay-core`**
    - Owns serializable configuration (`AppConfig`, `InstanceConfig`, `AdvancedGraphicsConfig`), declarative `FleetSpec` (`fleet.toml`), `ThemeConfig`, and `AppearanceMode` (`System`, `Light`, `Dark` with Windows `AppsUseLightTheme` detection).
    - Probes host CPU, RAM, monitor refresh rate, WHPX support, and DXGI GPU adapters (`GpuAdapterInfo` via `dxgi.dll`) in `probe_host_hardware()`, and computes RAM slot capacity via `estimate_admission()`.
-   - Enforces Windows **Job Objects** (`JobObjectGuard` with `KILL_ON_JOB_CLOSE` and memory limits), CPU affinity (`SetProcessAffinityMask`), priority (`SetPriorityClass`), and background efficiency throttling (`set_background_efficiency`).
+   - Enforces Windows **Job Objects** (`JobObjectGuard`), CPU affinity (`SetProcessAffinityMask`), priority (`SetPriorityClass`), descendant PID discovery (`find_descendant_pids`), and background efficiency throttling (`set_background_efficiency`).
 
 2. **`androplay-vmm`**
    - Discovers installed virtualization/ADB runtimes across `PATH`, `%LOCALAPPDATA%\AndroPlay`, `%LOCALAPPDATA%\AndroPlay\sdk`, `%LOCALAPPDATA%\Android\Sdk`, and `C:\Program Files\qemu`.
-   - Translates `InstanceConfig` + `AdvancedGraphicsConfig` into a backend-specific `LaunchPlan` (`AndroidSdk`, `QemuWhpx`, `WsaAdb`, or `CrosvmCustom`) and manages running child processes via `InstanceManager`.
-   - Provides `AdbClient` (`devices`, `install_apk`, `capture_screenshot_png`, `apply_graphics_tweaks`, `query_gfxinfo`), `snapshots` CRUD, `window_embed` (borderless toggle & grid tiling), `gpu_tuning` (`HKCU\...\UserGpuPreferences`), `doctor` (`run_doctor`), and `bootstrap` (AVD creation & `create_linked_clone_qcow2`).
+   - Translates `InstanceConfig` + `AdvancedGraphicsConfig` into a backend-specific `LaunchPlan` (`AndroidSdk`, `QemuWhpx`, `WsaAdb`, or `CrosvmCustom`) and manages running child processes + descendant VM trees via `InstanceManager`.
+   - Provides `AdbClient` (`devices`, `install_apk`, `capture_screenshot_png`, `apply_graphics_tweaks`, `query_gfxinfo`, `set_user_rotation`, `reset_resolution_and_density`), `snapshots` CRUD, `window_embed` (resize, aspect lock, snap regions, monitor enumeration, always-on-top, fullscreen, borderless toggle, grid tiling), `gpu_tuning` (`HKCU\...\UserGpuPreferences`), `doctor` (`run_doctor`), and `bootstrap` (AVD creation & `create_linked_clone_qcow2`).
 
 3. **`androplay-input`**
    - Stores game profiles (`GameInputProfile`) in `ProfileLibrary` using normalized `0.0..=1.0` coordinates (`NormPos`) plus Xbox/XInput gamepad bindings and macros.

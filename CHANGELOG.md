@@ -2,17 +2,27 @@
 
 All notable changes to **AndroPlay** are documented in this file.
 
-## [Unreleased]
+## [Unreleased] — Updated 2026-12-27 19:50 +01:00
 
-### Added
-- **Neutral Graphite Redesign & Centered App Shell (`androplay-core`, `androplay-vmm`, `androplay-ui`)**
+### Added (`2026-12-27`)
+- **Window Size, Resize, Snap, Pin & Interface Zoom (`androplay-core`, `androplay-vmm`, `androplay-ui`)** — `2026-12-27 19:18`
+  - Added `SavedWindowBounds` (`InstanceConfig.window_bounds`), `AppConfig.ui_scale` (`0.80..=1.50`), and `AppConfig.remember_window_bounds`.
+  - Added Win32 `window_embed` controls: `SnapRegion`, `MonitorInfo`, `compute_aspect_fitted_size`, `compute_scaled_window_size`, `compute_snap_rect`, `enumerate_monitors`, `get_window_bounds`, `resize_window_to_size`, `set_window_always_on_top`, `set_window_fullscreen`, and `snap_window_to_region`.
+  - Added `AdbClient::set_user_rotation` and `AdbClient::reset_resolution_and_density`.
+  - Added **Window** controls in the **Instances** inspector (`50%`/`75%`/`100%`/`Fit`, custom `W × H` + `Resize`, `Lock aspect`, `Pin on top`, `Borderless`, `Fullscreen`, `Rotate 90°`, `Snap window` + monitor targeting), `Lock window aspect ratio` + `Apply now (wm size / dpi)` / `Reset to native` in **Instance Settings -> Display**, and **Window & Zoom** presets (`1120×720`–`1600×960`, `Maximize`, `Fullscreen (F11)`, `85%`–`150%` zoom, `Ctrl+=`/`Ctrl+-`/`Ctrl+0`) in **Settings**.
+- **Neutral Graphite Redesign & Centered App Shell (`androplay-core`, `androplay-vmm`, `androplay-ui`)** — `2026-12-27 18:53`
   - Redesigned the desktop UI into 4 focused tabs (**Instances**, **Controls**, **Apps**, **Settings**) with a centered startup viewport (`1280×800`, `centered: true`), neutral graphite design tokens, visible non-floating `8 px` scrollbars, and WCAG `>=4.5:1` semantic contrast across **System** (`AppsUseLightTheme` detection), **Light**, and **Dark** appearance modes.
   - Unified **Tuning** and **Graphics** into **Instance Settings** (**Performance**, **Display**, **Graphics**, **Device** tabs with `[Discard]` / `[Save]` and editable Name + AVD/Image path).
   - Added `AdbClient::capture_screenshot_png` and cached instance thumbnails (`%LOCALAPPDATA%\AndroPlay\thumbnails\<id>.png`) rendered in the **Instances** list and as the **Controls** canvas background overlay.
   - Added **Undo** bar on instance deletion, `New instance` dropdown menu, `+ Joystick` and `+ Swipe` macro step buttons in **Controls**, `.apk`/`.xapk` support in local **Apps** install dialog, and custom repository removal in **Apps**.
 
-### Changed & Fixed
-- **P0 Consistency, Security & Responsive Overhaul**:
+### Changed & Fixed (`2026-12-27`)
+- **VMM Performance, Descendant Process Tuning & Packaging (`androplay-core`, `androplay-vmm`, `androplay-ui`, `README.md`)** — `2026-12-27 19:33`
+  - Removed the tight `ram_mb + 1024` `JOB_OBJECT_LIMIT_PROCESS_MEMORY` cap and `kill_on_close` flag in `InstanceManager::launch_instance` so QEMU/Vulkan host allocations are never starved and closing the UI does not kill running VMs.
+  - Added `find_descendant_pids` and `InstanceManager::tune_running_instance_tree` (plus descendant support in `set_instance_efficiency_mode` and `find_main_window_by_pid`) so child `qemu-system-x86_64.exe` processes receive priority/affinity tuning and Win32 window controls.
+  - Fixed `crates/androplay-ui/build.rs` to locate Windows SDK `rc.exe` and strip `\\?\` UNC prefixes so `androplay.exe` embeds `assets/androplay.ico`.
+  - Fixed broken `shields.io` header badges in `README.md`.
+- **P0 Consistency, Security & Responsive Overhaul** — `2026-12-27 18:53`:
   - Removed duplicate `vsync` and GPU/identity spoofing fields from `AdvancedGraphicsConfig` (`InstanceConfig.vsync` is the single source of truth).
   - Removed Google account password storage/ADB typing (`delete_saved_accounts_file` cleans up any legacy `accounts.toml` on launch), removed `+ WSA Bridge`, and removed Google Play Games `crosvm.exe` auto-discovery.
   - Fixed `"← Back to Instances"` action overwrite in **Instance Settings**, overlapping row click handlers in **Instances**, light-mode contrast in **Controls**/**Top Bar**/**Status Bar**, slider clipping at `1280×800`, and added outer `ScrollArea`s across **Instances**, **Controls**, **Apps**, and **Settings** with clear disabled tooltips (`on_disabled_hover_text`).
