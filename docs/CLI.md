@@ -107,3 +107,11 @@ androplay-cli.exe store add-repo "Custom Repo" json https://example.com/catalog.
 androplay-cli.exe store search "archero" --refresh
 androplay-cli.exe store install https://example.com/game.xapk --serial emulator-5554
 ```
+
+### `update`
+Checks GitHub Releases for a newer AndroPlay version, verifies SHA-256, and launches the `.msi` installer.
+```powershell
+androplay-cli.exe update check
+androplay-cli.exe update check --json
+androplay-cli.exe update install --yes
+```

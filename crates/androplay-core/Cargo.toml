@@ -16,3 +16,5 @@ chrono = { workspace = true }
 sysinfo = { workspace = true }
 tracing = { workspace = true }
 windows-sys = { workspace = true }
+ureq = { workspace = true }
+sha2 = { workspace = true }

@@ -114,6 +114,10 @@ impl eframe::App for AndroPlayApp {
         self.state.sync_theme_if_changed(ctx);
         self.handle_shortcuts(ctx);
 
+        if self.state.should_quit_for_update {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+
         top_bar::render_top_bar(&mut self.state, ctx);
         sidebar::render_sidebar(&mut self.state, ctx);
         status_bar::render_status_bar(&mut self.state, ctx);
@@ -131,5 +135,9 @@ impl eframe::App for AndroPlayApp {
                 NavTab::Apps => views::store::render_store_view(&mut self.state, ui),
                 NavTab::Settings => views::runtimes::render_settings_view(&mut self.state, ui),
             });
+
+        if self.state.show_update_prompt {
+            views::runtimes::render_update_prompt_modal(&mut self.state, ctx);
+        }
     }
 }

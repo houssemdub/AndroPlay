@@ -741,6 +741,12 @@ pub struct AppConfig {
     pub auto_boost_priority: bool,
     /// Minimize to the system tray instead of exiting when the window closes.
     pub close_to_tray: bool,
+    /// Automatically check GitHub Releases for application updates on startup.
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    /// Release version string skipped by the user for update prompts.
+    #[serde(default)]
+    pub skipped_update_version: Option<String>,
     /// Configured Android instances.
     #[serde(default)]
     pub instances: Vec<InstanceConfig>,
@@ -810,6 +816,8 @@ impl Default for AppConfig {
             data_dir,
             auto_boost_priority: true,
             close_to_tray: false,
+            auto_check_updates: true,
+            skipped_update_version: None,
             instances: Vec::new(),
         }
     }
@@ -1178,5 +1186,24 @@ close_to_tray = false
         let parsed: AppConfig = toml::from_str(legacy_toml).unwrap();
         assert!((parsed.ui_scale - 1.0).abs() < f32::EPSILON);
         assert!(parsed.remember_window_bounds);
+    }
+
+    #[test]
+    fn app_config_legacy_toml_defaults_update_fields() {
+        let legacy_toml = r#"
+active_theme_name = "Graphite"
+data_dir = "C:\\AndroPlay"
+instances_dir = "C:\\AndroPlay\\instances"
+profiles_dir = "C:\\AndroPlay\\profiles"
+auto_boost_priority = true
+close_to_tray = false
+"#;
+        let parsed: AppConfig = toml::from_str(legacy_toml).unwrap();
+        assert!(parsed.auto_check_updates);
+        assert_eq!(parsed.skipped_update_version, None);
+
+        let defaults = AppConfig::default();
+        assert!(defaults.auto_check_updates);
+        assert_eq!(defaults.skipped_update_version, None);
     }
 }

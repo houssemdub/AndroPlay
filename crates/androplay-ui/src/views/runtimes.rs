@@ -4,15 +4,19 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use androplay_core::{AppearanceMode, HostHardwareInfo};
+use androplay_core::{
+    AppearanceMode, HostHardwareInfo, ReleaseInfo, UpdateDownloadProgress, APP_VERSION,
+};
 use androplay_vmm::{CheckStatus, DoctorReport};
 use egui::{Color32, FontFamily, FontId, Layout, RichText, TextEdit, Ui};
 
-use crate::state::{AppState, LogFilter, StatusLevel, AMBER, GREEN, RED};
-use crate::theme_apply::rgba_to_color32;
+use crate::state::{
+    github_repo_url, AppState, LogFilter, StatusLevel, UpdateCheckState, AMBER, BLUE, GREEN, RED,
+};
+use crate::theme_apply::{palette, rgba_to_color32};
 use crate::ui_kit::{
-    accent_button, card_frame, compact_gpu_label, page_header, pill_badge, section_header,
-    segmented_pill, status_badge, subtle_divider,
+    accent_button, card_frame, compact_gpu_label, load_logo_texture, page_header, pill_badge,
+    primary_button, section_header, segmented_pill, status_badge, subtle_divider,
 };
 
 /// Semantic severity category derived from an activity log line.
@@ -43,6 +47,9 @@ pub fn render_settings_view(state: &mut AppState, ui: &mut Ui) {
         .auto_shrink([false, false])
         .show(ui, |ui| {
             render_appearance_card(state, ui);
+            ui.add_space(10.0);
+
+            render_about_and_updates_card(state, ui);
             ui.add_space(10.0);
 
             render_system_doctor_card(state, ui);
@@ -177,6 +184,284 @@ fn render_appearance_card(state: &mut AppState, ui: &mut Ui) {
     }
     if remember_changed {
         state.save_config();
+    }
+}
+
+fn format_bytes_mb(bytes: u64) -> String {
+    let mb = bytes as f64 / (1024.0 * 1024.0);
+    format!("{mb:.1} MB")
+}
+
+fn render_update_progress_bar(ui: &mut Ui, progress: Option<UpdateDownloadProgress>) {
+    ui.add_space(6.0);
+    let (fraction, text) = match progress {
+        Some(p) => match p.total_bytes.filter(|&t| t > 0) {
+            Some(total) => {
+                let frac = (p.downloaded_bytes as f32 / total as f32).clamp(0.0, 1.0);
+                (
+                    frac,
+                    format!(
+                        "Downloading update... {} / {} ({:.0}%)",
+                        format_bytes_mb(p.downloaded_bytes),
+                        format_bytes_mb(total),
+                        frac * 100.0
+                    ),
+                )
+            }
+            None => (
+                0.0,
+                format!(
+                    "Downloading update... {}",
+                    format_bytes_mb(p.downloaded_bytes)
+                ),
+            ),
+        },
+        None => (0.0, "Downloading update...".to_string()),
+    };
+    ui.add(egui::ProgressBar::new(fraction).text(text).animate(true));
+}
+
+fn render_about_and_updates_card(state: &mut AppState, ui: &mut Ui) {
+    if state.logo_texture.is_none() {
+        state.logo_texture = load_logo_texture(ui.ctx());
+    }
+
+    let theme = state.theme.clone();
+    let primary = rgba_to_color32(theme.text_primary);
+    let muted = rgba_to_color32(theme.text_muted);
+
+    let mut open_github = false;
+    let mut trigger_check = false;
+    let mut start_download_release: Option<ReleaseInfo> = None;
+    let mut auto_check_changed = false;
+
+    card_frame(&theme, false).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            if let Some(tex) = &state.logo_texture {
+                ui.image((tex.id(), egui::vec2(44.0, 44.0)));
+                ui.add_space(8.0);
+            }
+
+            ui.vertical(|ui| {
+                ui.label(RichText::new("AndroPlay").size(15.0).strong().color(primary));
+                ui.label(
+                    RichText::new(format!("Version v{APP_VERSION}"))
+                        .size(12.5)
+                        .color(muted),
+                );
+                ui.label(
+                    RichText::new("Windows x86_64 · GPL-3.0-or-later")
+                        .size(11.5)
+                        .color(muted),
+                );
+            });
+
+            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Open GitHub").clicked() {
+                    open_github = true;
+                }
+            });
+        });
+
+        ui.add_space(8.0);
+        subtle_divider(ui, &theme);
+        ui.add_space(8.0);
+
+        ui.horizontal_wrapped(|ui| {
+            section_header(ui, &theme, "", "Updates");
+            ui.add_space(6.0);
+
+            match &state.update_status {
+                UpdateCheckState::Idle => pill_badge(ui, "Not checked", muted, false),
+                UpdateCheckState::Checking => pill_badge(ui, "Checking...", BLUE, true),
+                UpdateCheckState::UpToDate { .. } => pill_badge(ui, "Up to date", GREEN, true),
+                UpdateCheckState::Available(rel) => {
+                    pill_badge(ui, &format!("v{} available", rel.version), AMBER, true);
+                }
+                UpdateCheckState::Error(_) => pill_badge(ui, "Offline / Error", RED, true),
+            }
+
+            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                if let UpdateCheckState::Available(rel) = &state.update_status {
+                    let can_download = !state.update_downloading && rel.msi_asset.is_some();
+                    let btn = ui
+                        .add_enabled_ui(can_download, |ui| primary_button(ui, &theme, "Update now"))
+                        .inner;
+                    if rel.msi_asset.is_none() {
+                        btn.clone()
+                            .on_disabled_hover_text("No .msi installer asset found in release.");
+                    } else if state.update_downloading {
+                        btn.clone()
+                            .on_disabled_hover_text("Update download already in progress.");
+                    }
+                    if btn.clicked() {
+                        start_download_release = Some(rel.clone());
+                    }
+                }
+
+                let can_check = !matches!(state.update_status, UpdateCheckState::Checking)
+                    && !state.update_downloading;
+                let check_btn = ui
+                    .add_enabled_ui(can_check, |ui| ui.button("Check for updates"))
+                    .inner
+                    .on_disabled_hover_text("Update check or download is currently in progress.");
+                if check_btn.clicked() {
+                    trigger_check = true;
+                }
+            });
+        });
+
+        if state.update_downloading {
+            render_update_progress_bar(ui, state.update_progress);
+        }
+
+        ui.add_space(6.0);
+        if ui
+            .checkbox(
+                &mut state.config.auto_check_updates,
+                "Check automatically on startup",
+            )
+            .changed()
+        {
+            auto_check_changed = true;
+        }
+    });
+
+    if open_github {
+        let url = github_repo_url();
+        state.open_url_in_browser(&url);
+    }
+    if trigger_check {
+        state.check_for_updates(false);
+    }
+    if let Some(release) = start_download_release {
+        state.start_update_download(release);
+    }
+    if auto_check_changed {
+        state.save_config();
+    }
+}
+
+/// Renders the centered modal dialog prompting the user when a newer release is available.
+pub fn render_update_prompt_modal(state: &mut AppState, ctx: &egui::Context) {
+    let release = match &state.update_status {
+        UpdateCheckState::Available(rel) => rel.clone(),
+        _ => {
+            state.show_update_prompt = false;
+            return;
+        }
+    };
+
+    enum ModalAction {
+        Download,
+        RemindLater,
+        Skip,
+        OpenPage,
+    }
+
+    let theme = state.theme.clone();
+    let pal = palette(&theme);
+    let primary = rgba_to_color32(theme.text_primary);
+    let muted = rgba_to_color32(theme.text_muted);
+
+    let mut open = state.show_update_prompt;
+    let mut action: Option<ModalAction> = None;
+
+    egui::Window::new("Update available")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .fixed_size([460.0, 320.0])
+        .frame(
+            egui::Frame::window(&ctx.style())
+                .fill(pal.surface)
+                .stroke(egui::Stroke::new(1.0_f32, pal.outline.gamma_multiply(0.45)))
+                .rounding(egui::Rounding::same(8.0))
+                .inner_margin(egui::Margin::same(16.0)),
+        )
+        .show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(format!("v{APP_VERSION} → v{}", release.version))
+                        .size(15.0)
+                        .strong()
+                        .color(primary),
+                );
+                if let Some(msi) = &release.msi_asset {
+                    if msi.size_bytes > 0 {
+                        ui.label(
+                            RichText::new(format!("· {}", format_bytes_mb(msi.size_bytes)))
+                                .size(12.5)
+                                .color(muted),
+                        );
+                    }
+                }
+            });
+
+            ui.add_space(8.0);
+            subtle_divider(ui, &theme);
+            ui.add_space(8.0);
+
+            egui::ScrollArea::vertical()
+                .id_salt("update_release_notes_scroll")
+                .max_height(155.0)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    if release.body.trim().is_empty() {
+                        ui.label(
+                            RichText::new("No release notes provided.")
+                                .size(12.5)
+                                .color(muted),
+                        );
+                    } else {
+                        ui.label(RichText::new(&release.body).size(12.5).color(primary));
+                    }
+                });
+
+            if state.update_downloading {
+                render_update_progress_bar(ui, state.update_progress);
+            }
+
+            ui.add_space(10.0);
+            ui.horizontal_wrapped(|ui| {
+                let can_download = !state.update_downloading && release.msi_asset.is_some();
+                let update_btn = ui
+                    .add_enabled_ui(can_download, |ui| primary_button(ui, &theme, "Update now"))
+                    .inner;
+                if release.msi_asset.is_none() {
+                    update_btn
+                        .clone()
+                        .on_disabled_hover_text("No .msi installer asset found in this release.");
+                }
+                if update_btn.clicked() {
+                    action = Some(ModalAction::Download);
+                }
+
+                if ui.button("Remind me later").clicked() {
+                    action = Some(ModalAction::RemindLater);
+                }
+
+                if ui
+                    .add_enabled(!state.update_downloading, egui::Button::new("Skip this version"))
+                    .clicked()
+                {
+                    action = Some(ModalAction::Skip);
+                }
+
+                if !release.html_url.is_empty() && ui.button("Open release page").clicked() {
+                    action = Some(ModalAction::OpenPage);
+                }
+            });
+        });
+
+    state.show_update_prompt = open;
+    match action {
+        Some(ModalAction::Download) => state.start_update_download(release),
+        Some(ModalAction::RemindLater) => state.show_update_prompt = false,
+        Some(ModalAction::Skip) => state.skip_update_version(release.version),
+        Some(ModalAction::OpenPage) => state.open_url_in_browser(&release.html_url),
+        None => {}
     }
 }
 

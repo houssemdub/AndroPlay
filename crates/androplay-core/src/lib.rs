@@ -5,6 +5,7 @@ pub mod config;
 pub mod fleet;
 pub mod hardware;
 pub mod theme;
+pub mod updater;
 
 pub use accounts::{AccountStore, GoogleAccount};
 pub use config::{
@@ -22,3 +23,9 @@ pub use hardware::{
     JobObjectGuard,
 };
 pub use theme::{detect_windows_dark_mode, AppearanceMode, ThemeConfig};
+pub use updater::{
+    check_latest_release, check_latest_release_for, download_and_verify_update, is_newer_version,
+    launch_msi_installer, parse_github_release_json, parse_semver_triplet, parse_sha256sums,
+    updates_staging_dir, verify_file_sha256, ReleaseAsset, ReleaseInfo, UpdateCheckResult,
+    UpdateDownloadProgress, APP_VERSION, GITHUB_LATEST_RELEASE_URL, GITHUB_REPO,
+};

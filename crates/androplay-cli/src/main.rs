@@ -1,13 +1,15 @@
 //! Command-line interface for AndroPlay VM management, probing, APK install, and keymap export.
 
 use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::AtomicBool;
 
 use androplay_core::{
-    estimate_admission, probe_host_hardware, AppConfig, BackendKind, FleetSpec, FpsCap, GpuBackend,
-    HostHardwareInfo, InstanceConfig, Orientation,
+    check_latest_release, download_and_verify_update, estimate_admission, launch_msi_installer,
+    probe_host_hardware, updates_staging_dir, AppConfig, BackendKind, FleetSpec, FpsCap,
+    GpuBackend, HostHardwareInfo, InstanceConfig, Orientation, UpdateCheckResult,
 };
 use androplay_input::archero2_default_profile;
 use androplay_store::{
@@ -102,6 +104,12 @@ pub enum Commands {
         /// Store subcommand to execute.
         #[command(subcommand)]
         action: StoreAction,
+    },
+    /// Check for or install AndroPlay application updates.
+    Update {
+        /// Update subcommand to execute.
+        #[command(subcommand)]
+        action: UpdateAction,
     },
 }
 
@@ -316,6 +324,23 @@ pub enum StoreAction {
     },
 }
 
+/// Subcommands for `update`.
+#[derive(Debug, Subcommand)]
+pub enum UpdateAction {
+    /// Check GitHub Releases for a newer version of AndroPlay.
+    Check {
+        /// Output update check result as formatted JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Download, verify, and install the latest AndroPlay release.
+    Install {
+        /// Skip interactive confirmation prompt.
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
 /// CLI-friendly repository format selector mapped to [`RepoKind`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum CliRepoKind {
@@ -377,6 +402,7 @@ fn main() -> Result<()> {
         Commands::InstallApk(args) => cmd_install_apk(&args),
         Commands::KeymapExport(args) => cmd_keymap_export(&args),
         Commands::Store { action } => cmd_store(&action),
+        Commands::Update { action } => cmd_update(action),
     }
 }
 
@@ -1067,6 +1093,75 @@ fn collect_store_entries(refresh: bool) -> Result<Vec<StoreEntry>> {
     Ok(all_entries)
 }
 
+fn cmd_update(action: UpdateAction) -> Result<()> {
+    match action {
+        UpdateAction::Check { json } => {
+            let result = check_latest_release()?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            } else {
+                match result {
+                    UpdateCheckResult::UpToDate { current, .. } => {
+                        println!("AndroPlay v{current} is up to date.");
+                    }
+                    UpdateCheckResult::UpdateAvailable { current, release } => {
+                        println!(
+                            "Update available: v{current} -> v{} ({})",
+                            release.version, release.html_url
+                        );
+                    }
+                }
+            }
+        }
+        UpdateAction::Install { yes } => {
+            let result = check_latest_release()?;
+            let (current, release) = match result {
+                UpdateCheckResult::UpToDate { current, .. } => {
+                    println!("AndroPlay v{current} is up to date.");
+                    return Ok(());
+                }
+                UpdateCheckResult::UpdateAvailable { current, release } => (current, release),
+            };
+
+            let size_label = release
+                .msi_asset
+                .as_ref()
+                .map(|a| format!("{:.1} MB", a.size_bytes as f64 / (1024.0 * 1024.0)))
+                .unwrap_or_else(|| "unknown size".to_string());
+            println!(
+                "Update available: v{current} -> {} ({size_label})",
+                release.tag_name
+            );
+
+            if !yes {
+                print!("Download and install update? [y/N]: ");
+                io::stdout().flush()?;
+                let mut input = String::new();
+                io::stdin().read_line(&mut input)?;
+                let answer = input.trim().to_ascii_lowercase();
+                if answer != "y" && answer != "yes" {
+                    println!("Update cancelled.");
+                    return Ok(());
+                }
+            }
+
+            let mut last_pct: Option<u64> = None;
+            let msi_path = download_and_verify_update(&release, &updates_staging_dir(), |p| {
+                if let Some(total) = p.total_bytes.filter(|&t| t > 0) {
+                    let pct = (p.downloaded_bytes * 100 / total).min(100);
+                    if last_pct != Some(pct) && (pct % 10 == 0 || pct == 100) {
+                        last_pct = Some(pct);
+                        println!("Downloading: {pct}% ({}/{total} bytes)", p.downloaded_bytes);
+                    }
+                }
+            })?;
+            launch_msi_installer(&msi_path)?;
+            println!("Launched installer: {}", msi_path.display());
+        }
+    }
+    Ok(())
+}
+
 fn find_store_entry<'a>(entries: &'a [StoreEntry], target: &str) -> Option<&'a StoreEntry> {
     let trimmed = target.trim();
     if let Some(exact_pkg) = entries
@@ -1606,5 +1701,46 @@ mod tests {
             "com.example.other"
         );
         assert!(find_store_entry(&entries, "nonexistent").is_none());
+    }
+
+    #[test]
+    fn parse_update_check() {
+        let cli = Cli::try_parse_from(["androplay-cli", "update", "check"]).unwrap();
+        match cli.command {
+            Commands::Update {
+                action: UpdateAction::Check { json },
+            } => assert!(!json),
+            _ => panic!("expected Update Check"),
+        }
+    }
+
+    #[test]
+    fn parse_update_check_json() {
+        let cli = Cli::try_parse_from(["androplay-cli", "update", "check", "--json"]).unwrap();
+        match cli.command {
+            Commands::Update {
+                action: UpdateAction::Check { json },
+            } => assert!(json),
+            _ => panic!("expected Update Check --json"),
+        }
+    }
+
+    #[test]
+    fn parse_update_install_yes() {
+        let cli = Cli::try_parse_from(["androplay-cli", "update", "install", "--yes"]).unwrap();
+        match cli.command {
+            Commands::Update {
+                action: UpdateAction::Install { yes },
+            } => assert!(yes),
+            _ => panic!("expected Update Install --yes"),
+        }
+
+        let cli_no_yes = Cli::try_parse_from(["androplay-cli", "update", "install"]).unwrap();
+        match cli_no_yes.command {
+            Commands::Update {
+                action: UpdateAction::Install { yes },
+            } => assert!(!yes),
+            _ => panic!("expected Update Install"),
+        }
     }
 }

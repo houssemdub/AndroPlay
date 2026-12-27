@@ -5,6 +5,11 @@ All notable changes to **AndroPlay** are documented in this file.
 ## [Unreleased] — Updated 2026-12-27 19:50 +01:00
 
 ### Added (`2026-12-27`)
+- **Auto-Update Suite & About Section (`androplay-core`, `androplay-cli`, `androplay-ui`)** — `2026-12-27 20:08`
+  - Added `updater` module in `androplay-core` (`check_latest_release`, `parse_semver_triplet`, `is_newer_version`, `parse_github_release_json`, `parse_sha256sums`, `download_and_verify_update`, `launch_msi_installer`) querying GitHub Releases (`houssemdub/AndroPlay`), verifying `.msi` SHA-256 checksums against `SHA256SUMS.txt`, and launching `msiexec.exe`.
+  - Added `AppConfig.auto_check_updates` and `AppConfig.skipped_update_version`.
+  - Added `androplay-cli update check [--json]` and `androplay-cli update install [--yes]`.
+  - Added non-blocking startup update checks, the **Update available** prompt modal (`Update now`, `Remind me later`, `Skip this version`, `Open release page`), and the **About & Updates** card in **Settings**.
 - **Window Size, Resize, Snap, Pin & Interface Zoom (`androplay-core`, `androplay-vmm`, `androplay-ui`)** — `2026-12-27 19:18`
   - Added `SavedWindowBounds` (`InstanceConfig.window_bounds`), `AppConfig.ui_scale` (`0.80..=1.50`), and `AppConfig.remember_window_bounds`.
   - Added Win32 `window_embed` controls: `SnapRegion`, `MonitorInfo`, `compute_aspect_fitted_size`, `compute_scaled_window_size`, `compute_snap_rect`, `enumerate_monitors`, `get_window_bounds`, `resize_window_to_size`, `set_window_always_on_top`, `set_window_fullscreen`, and `snap_window_to_region`.

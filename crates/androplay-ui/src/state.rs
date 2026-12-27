@@ -8,10 +8,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use androplay_core::{
-    delete_saved_accounts_file, estimate_admission, format_duration_hms, probe_host_hardware,
-    AdmissionEstimate, AppConfig, AppearanceMode, BackendKind, CpuAffinityMode, FleetSpec,
-    FpsCap, GpuBackend, HostHardwareInfo, InstanceConfig, Orientation, SavedWindowBounds,
-    ThemeConfig,
+    check_latest_release, delete_saved_accounts_file, download_and_verify_update,
+    estimate_admission, format_duration_hms, launch_msi_installer, probe_host_hardware,
+    updates_staging_dir, AdmissionEstimate, AppConfig, AppearanceMode, BackendKind,
+    CpuAffinityMode, FleetSpec, FpsCap, GpuBackend, HostHardwareInfo, InstanceConfig, Orientation,
+    ReleaseInfo, SavedWindowBounds, ThemeConfig, UpdateCheckResult, UpdateDownloadProgress,
+    APP_VERSION, GITHUB_REPO,
 };
 use androplay_input::{
     archero2_default_profile, blank_portrait_preset, poll_all_xinput, GameInputProfile,
@@ -191,6 +193,38 @@ pub struct BgTelemetryUpdate {
     adb_devices: Option<Vec<AdbDevice>>,
 }
 
+/// Current status of application update checks against GitHub Releases.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum UpdateCheckState {
+    /// No update check has been performed yet.
+    #[default]
+    Idle,
+    /// A background update check is currently in flight.
+    Checking,
+    /// Running version matches or exceeds the latest published release.
+    UpToDate {
+        /// Currently running application version.
+        current: String,
+        /// Latest published release version.
+        latest: String,
+    },
+    /// A newer release is available for download.
+    Available(ReleaseInfo),
+    /// Update check failed (e.g. offline or rate-limited).
+    Error(String),
+}
+
+/// Events emitted by the background update downloader and verifier thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateDownloadEvent {
+    /// Incremental download progress update.
+    Progress(UpdateDownloadProgress),
+    /// Installer downloaded and verified at the returned path.
+    Completed(PathBuf),
+    /// Download or SHA-256 verification failed.
+    Failed(String),
+}
+
 /// Shared application state for the AndroPlay desktop UI.
 pub struct AppState {
     /// Live editable application configuration.
@@ -348,6 +382,22 @@ pub struct AppState {
     pub status_banner: Option<(StatusLevel, String)>,
     /// Cached texture handle for the embedded AndroPlay emblem.
     pub logo_texture: Option<TextureHandle>,
+    /// Current self-update check status.
+    pub update_status: UpdateCheckState,
+    /// Whether the modal update-available prompt is visible.
+    pub show_update_prompt: bool,
+    /// Whether the current update prompt originated from a startup check.
+    pub update_prompt_is_startup: bool,
+    /// Channel receiving background update check `(startup, result)` tuples.
+    pub update_check_rx: Option<Receiver<(bool, Result<UpdateCheckResult, String>)>>,
+    /// Channel receiving background update download progress and completion events.
+    pub update_download_rx: Option<Receiver<UpdateDownloadEvent>>,
+    /// Whether an update `.msi` installer is currently downloading.
+    pub update_downloading: bool,
+    /// Latest download progress for the active update installer, if any.
+    pub update_progress: Option<UpdateDownloadProgress>,
+    /// Set to `true` after launching the MSI installer so the UI closes cleanly.
+    pub should_quit_for_update: bool,
 }
 
 impl AppState {
@@ -472,7 +522,7 @@ impl AppState {
             keymapper.load_profile(first_profile.clone());
         }
 
-        Self {
+        let mut state = Self {
             config,
             saved_config,
             config_path,
@@ -548,7 +598,21 @@ impl AppState {
             store_cancel: Arc::new(AtomicBool::new(false)),
             status_banner: None,
             logo_texture,
+            update_status: UpdateCheckState::Idle,
+            show_update_prompt: false,
+            update_prompt_is_startup: false,
+            update_check_rx: None,
+            update_download_rx: None,
+            update_downloading: false,
+            update_progress: None,
+            should_quit_for_update: false,
+        };
+
+        if state.config.auto_check_updates {
+            state.check_for_updates(true);
         }
+
+        state
     }
 
     /// Appends a message to the activity log and sets the bottom status banner.
@@ -2111,12 +2175,191 @@ impl AppState {
             }
         }
 
+        if let Some(rx) = self.update_check_rx.as_ref() {
+            match rx.try_recv() {
+                Ok((startup, Ok(UpdateCheckResult::UpToDate { current, latest }))) => {
+                    self.update_check_rx = None;
+                    self.update_status = UpdateCheckState::UpToDate { current, latest };
+                    if !startup {
+                        self.notify(
+                            StatusLevel::Success,
+                            format!("AndroPlay v{APP_VERSION} is up to date."),
+                        );
+                    }
+                }
+                Ok((startup, Ok(UpdateCheckResult::UpdateAvailable { release, .. }))) => {
+                    self.update_check_rx = None;
+                    self.update_status = UpdateCheckState::Available(release.clone());
+                    self.update_prompt_is_startup = startup;
+                    if should_show_update_prompt(
+                        startup,
+                        self.config.skipped_update_version.as_deref(),
+                        &release.version,
+                    ) {
+                        self.show_update_prompt = true;
+                    }
+                }
+                Ok((startup, Err(err))) => {
+                    self.update_check_rx = None;
+                    self.update_status = UpdateCheckState::Error(err.clone());
+                    if startup {
+                        self.log(format!("Startup update check failed: {err}"));
+                    } else {
+                        self.notify(
+                            StatusLevel::Warning,
+                            format!("Update check failed: {err}"),
+                        );
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(250));
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.update_check_rx = None;
+                    self.update_status = UpdateCheckState::Error(
+                        "Update check worker disconnected unexpectedly.".to_string(),
+                    );
+                }
+            }
+        }
+
+        if self.update_download_rx.is_some() {
+            loop {
+                let recv_res = match self.update_download_rx.as_ref() {
+                    Some(rx) => rx.try_recv(),
+                    None => break,
+                };
+                match recv_res {
+                    Ok(UpdateDownloadEvent::Progress(progress)) => {
+                        self.update_progress = Some(progress);
+                        ctx.request_repaint_after(Duration::from_millis(50));
+                    }
+                    Ok(UpdateDownloadEvent::Completed(msi_path)) => {
+                        self.update_download_rx = None;
+                        self.update_downloading = false;
+                        self.update_progress = None;
+                        match launch_msi_installer(&msi_path) {
+                            Ok(()) => {
+                                self.log(format!(
+                                    "Launched MSI installer at {}; closing AndroPlay.",
+                                    msi_path.display()
+                                ));
+                                self.should_quit_for_update = true;
+                            }
+                            Err(err) => {
+                                self.notify(
+                                    StatusLevel::Error,
+                                    format!("Failed to launch installer: {err:#}"),
+                                );
+                            }
+                        }
+                        break;
+                    }
+                    Ok(UpdateDownloadEvent::Failed(err)) => {
+                        self.update_download_rx = None;
+                        self.update_downloading = false;
+                        self.update_progress = None;
+                        self.notify(StatusLevel::Error, format!("Update download failed: {err}"));
+                        break;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {
+                        ctx.request_repaint_after(Duration::from_millis(100));
+                        break;
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.update_download_rx = None;
+                        self.update_downloading = false;
+                        self.update_progress = None;
+                        self.notify(
+                            StatusLevel::Error,
+                            "Update download worker disconnected unexpectedly.",
+                        );
+                        break;
+                    }
+                }
+            }
+        }
+
         if self
             .keymapper_engine
             .as_ref()
             .is_some_and(|engine| engine.is_running())
         {
             ctx.request_repaint_after(Duration::from_millis(250));
+        }
+    }
+
+    /// Starts a background check against GitHub Releases for a newer AndroPlay version.
+    pub fn check_for_updates(&mut self, startup: bool) {
+        if self.update_check_rx.is_some() || self.update_downloading {
+            return;
+        }
+        self.update_status = UpdateCheckState::Checking;
+        self.update_prompt_is_startup = startup;
+        let (tx, rx) = mpsc::channel();
+        self.update_check_rx = Some(rx);
+
+        std::thread::spawn(move || {
+            let res = check_latest_release().map_err(|err| format!("{err:#}"));
+            let _ = tx.send((startup, res));
+        });
+    }
+
+    /// Downloads and verifies the `.msi` installer for `release` in the background,
+    /// then launches `msiexec.exe` on completion.
+    pub fn start_update_download(&mut self, release: ReleaseInfo) {
+        if self.update_downloading {
+            return;
+        }
+        let total_bytes = release
+            .msi_asset
+            .as_ref()
+            .map(|a| a.size_bytes)
+            .filter(|&s| s > 0);
+        self.update_downloading = true;
+        self.update_progress = Some(UpdateDownloadProgress {
+            downloaded_bytes: 0,
+            total_bytes,
+        });
+        let (tx, rx) = mpsc::channel();
+        self.update_download_rx = Some(rx);
+        let staging_dir = updates_staging_dir();
+
+        std::thread::spawn(move || {
+            let res = download_and_verify_update(&release, &staging_dir, |progress| {
+                let _ = tx.send(UpdateDownloadEvent::Progress(progress));
+            });
+            match res {
+                Ok(path) => {
+                    let _ = tx.send(UpdateDownloadEvent::Completed(path));
+                }
+                Err(err) => {
+                    let _ = tx.send(UpdateDownloadEvent::Failed(format!("{err:#}")));
+                }
+            }
+        });
+    }
+
+    /// Marks `version` as skipped so startup update checks do not prompt for it again.
+    pub fn skip_update_version(&mut self, version: String) {
+        self.config.skipped_update_version = Some(version.clone());
+        self.show_update_prompt = false;
+        self.save_config();
+        self.notify(StatusLevel::Info, format!("Skipped update v{version}."));
+    }
+
+    /// Opens `url` in the user's default web browser via `cmd /C start`.
+    pub fn open_url_in_browser(&mut self, url: &str) {
+        match std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .spawn()
+        {
+            Ok(_) => {
+                self.log(format!("Opened URL in browser: {url}"));
+            }
+            Err(err) => {
+                self.notify(StatusLevel::Error, format!("Failed to open browser: {err}"));
+            }
         }
     }
 
@@ -2557,6 +2800,37 @@ mod tests {
         assert_eq!(next_rotation_step(2), 3);
         assert_eq!(next_rotation_step(3), 0);
     }
+
+    #[test]
+    fn update_check_state_defaults_to_idle() {
+        assert_eq!(UpdateCheckState::default(), UpdateCheckState::Idle);
+    }
+
+    #[test]
+    fn should_show_update_prompt_respects_startup_skip_version() {
+        assert!(should_show_update_prompt(true, None, "0.2.0"));
+        assert!(should_show_update_prompt(true, Some("0.1.9"), "0.2.0"));
+        assert!(!should_show_update_prompt(true, Some("0.2.0"), "0.2.0"));
+        // Manual checks always show the prompt even if the version was previously skipped.
+        assert!(should_show_update_prompt(false, Some("0.2.0"), "0.2.0"));
+    }
+}
+
+/// Returns the canonical GitHub repository web URL for AndroPlay.
+pub fn github_repo_url() -> String {
+    format!("https://github.com/{GITHUB_REPO}")
+}
+
+/// Returns `true` when an available update should trigger the modal prompt.
+///
+/// Startup checks suppress the modal if the user previously skipped `available_version`,
+/// whereas manual checks always display the prompt.
+pub fn should_show_update_prompt(
+    startup: bool,
+    skipped_version: Option<&str>,
+    available_version: &str,
+) -> bool {
+    !startup || skipped_version != Some(available_version)
 }
 
 /// Clamps a requested UI scale factor to the supported `0.80..=1.50` range.

@@ -14,6 +14,8 @@ AndroPlay stores its main configuration at:
 | `active_theme_name` | `Graphite`, `Clean Light`, etc. | Selected `ThemeConfig` preset name |
 | `ui_scale` | `0.80..=1.50` (default `1.0`) | Interface zoom factor (`Ctrl+=` / `Ctrl+-` / `Ctrl+0`) |
 | `remember_window_bounds` | `bool` (default `true`) | Save/restore running instance window position and size |
+| `auto_check_updates` | `bool` (default `true`) | Automatically check GitHub Releases on startup |
+| `skipped_update_version` | `Option<String>` | Version tag skipped from startup update prompts |
 | `instances` | `Vec<InstanceConfig>` | Configured Android instances |
 
 ## Instance Parameters (`InstanceConfig`)
