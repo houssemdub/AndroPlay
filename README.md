@@ -18,35 +18,38 @@
 </p>
 
 ## Features
-- **Zero Bloat & Zero Telemetry**: Native `eframe` / `egui` desktop app (`androplay.exe`, ~7.1 MB) and CLI (`androplay-cli.exe`, ~2.7 MB) with no Electron/WebView overhead, ads, or background updaters.
-- **Pluggable VMM Backends**: Supports **Android SDK (`emulator.exe`)** with `-gpu host` / Vulkan, **QEMU + WHPX** (`qemu-system-x86_64.exe`), **WSA (`adb`)**, and custom **`crosvm`** plans.
-- **Hardware & CPU Pinning**: Host hardware probe (`sysinfo`, `WinHvPlatform.dll`, `EnumDisplaySettingsW`) plus Windows `SetProcessAffinityMask` (P-core/custom bitmask) and `SetPriorityClass` tuning.
-- **100% Customizable Theme Studio**: 4 built-in presets (*Obsidian Neon*, *Cyber Crimson*, *Minimal Slate*, *Clean Light*), live RGBA color pickers, border radius, font scale, sidebar width, compact mode, and TOML/JSON import/export.
-- **Interactive Keymapper & Macro Studio**: Resolution-independent normalized coordinates (`0.0..=1.0`), 8-way WASD joystick tracker, Tap/Swipe/SkillShot/AimPan nodes, macro sequences, and a live 60 Hz `KeymapperEngine` (`GetAsyncKeyState` + `adb` dispatcher), including a built-in **Archero 2 (`com.xq.archeroii`)** profile.
-- **1-Click Runtime Bootstrapper**: Auto-discovers `adb.exe`, `emulator.exe`, `qemu-system-x86_64.exe`, `crosvm.exe`, and WSA, with built-in QEMU (`winget`) install and AVD `config.ini` generation.
+- **Zero Bloat & Zero Telemetry**: Native `eframe` / `egui` desktop app (`androplay.exe`) and CLI (`androplay-cli.exe`) with no Electron/WebView overhead, ads, password harvesting, or background updaters.
+- **Neutral Graphite UI & 4-Tab Workspace**: Centered startup window with **Instances**, **Controls**, **Apps**, and **Settings** (`System` / `Light` / `Dark` appearance matching Windows 11, visible scrollbars, and real screen thumbnails).
+- **Unified Instance Settings & DXGI GPU Control**: Per-instance **Performance**, **Display**, **Graphics**, and **Device** settings with Windows DXGI GPU adapter enumeration, `UserGpuPreferences` discrete GPU pinning, Vulkan/ANGLE backend control, render scale, MSAA, anisotropic filtering, and live `dumpsys gfxinfo` frame-time sampling.
+- **Hardware Resource Control**: Host hardware probe (`sysinfo`, DXGI, `WinHvPlatform.dll`, `EnumDisplaySettingsW`), RAM **Admission Control** (`"Room for N more"`), **Windows Job Objects** (`KILL_ON_JOB_CLOSE` + memory caps), CPU core affinity pinning (`SetProcessAffinityMask`), priority tuning, and **Efficiency** mode for background instances.
+- **Fleet-as-Code, Snapshots & Linked Clones**: Declarative `fleet.toml` manifests (`androplay-cli up` / `down` or UI `Import fleet...`), AVD snapshots (`save`/`load`/`delete`), Win32 borderless toggle, and `qcow2` linked clones (`create_linked_clone_qcow2`).
+- **Controls & XInput Gamepad Studio**: Resolution-independent normalized coordinates (`0.0..=1.0`), WASD/ZQSD 8-way joystick tracking, persistent `adb shell` input streaming (`PersistentAdbShellDispatcher`), Xbox/XInput gamepad bindings, macro sequences, live screenshot canvas overlay, and a built-in **Archero 2 (`com.xq.archeroii`)** profile.
+- **Apps Catalog & `.apk`/`.xapk` Installer**: Browse F-Droid, GitHub Releases, and JSON catalogs, install local `.apk`/`.xapk` bundles or direct URLs, and manage custom repositories.
+- **System Doctor & 1-Click Runtime Bootstrapper**: `androplay-cli doctor` (and Settings -> System Doctor) validates WHPX, discrete GPU VRAM, free disk space, runtime binaries (`adb.exe`, `emulator.exe`, `qemu-system-x86_64.exe`, standalone `crosvm.exe`), ADB port `5037`, and RAM headroom.
 
 ## Workspace Crates
 | Crate | Purpose |
 | :--- | :--- |
-| `androplay-core` | Configs, instance presets, theme engine, hardware probe, Windows CPU affinity/priority tuning |
-| `androplay-vmm` | Runtime discovery, pluggable `LaunchPlan` builders, `InstanceManager`, `AdbClient`, `bootstrap` |
-| `androplay-input` | Normalized keymap profiles, `WasdStateTracker`, `AdbInputDispatcher`, `KeymapperEngine`, Archero 2 profile |
-| `androplay-ui` | Native GPU-accelerated `eframe`/`egui` Windows UI (`androplay.exe`) |
-| `androplay-cli` | Scriptable CLI (`androplay-cli.exe`) |
+| `androplay-core` | Configs, `FleetSpec`, `AdvancedGraphicsConfig`, DXGI/hardware probe, Admission Control, Windows Job Objects & CPU tuning |
+| `androplay-vmm` | Runtime discovery, `LaunchPlan` builders, `InstanceManager`, `AdbClient`, `doctor`, `snapshots`, `gpu_tuning`, `window_embed`, `bootstrap` |
+| `androplay-input` | Normalized keymap profiles, `ProfileLibrary`, WASD/ZQSD & XInput gamepad engine, `PersistentAdbShellDispatcher`, multi-target Sync-Input |
+| `androplay-store` | F-Droid / GitHub / JSON repo indexing, SHA-256 verification, XAPK extraction, and ADB app installer |
+| `androplay-ui` | Native GPU-accelerated `eframe`/`egui` Windows desktop UI (`androplay.exe`) |
+| `androplay-cli` | Scriptable CLI (`androplay-cli.exe`) with `--json`, `doctor`, `ps`, `stop`, `snapshot`, `up`/`down`, and `store` |
 
 ## Quick Start
 ```powershell
 # Build release binaries
 cargo build --release --workspace
 
-# Run unit tests
+# Run unit tests (0 warnings)
 cargo test --workspace
+
+# Check host readiness via System Doctor
+.\target\release\androplay-cli.exe doctor
 
 # Launch the desktop UI
 .\target\release\androplay.exe
-
-# Or probe your system via CLI
-.\target\release\androplay-cli.exe probe
 ```
 
 ## Documentation

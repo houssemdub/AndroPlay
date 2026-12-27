@@ -1,16 +1,28 @@
 # Configuration & Tuning
 
-AndroPlay stores its configuration at:
+AndroPlay stores its main configuration at:
 
 ```text
 %LOCALAPPDATA%\AndroPlay\config.toml
 ```
 
+## App Settings (`AppConfig`)
+
+| Field | Options | Description |
+| :--- | :--- | :--- |
+| `appearance_mode` | `System`, `Light`, `Dark` | Manager appearance (`System` reads Windows `AppsUseLightTheme`) |
+| `active_theme_name` | `Graphite`, `Clean Light`, etc. | Selected `ThemeConfig` preset name |
+| `instances` | `Vec<InstanceConfig>` | Configured Android instances |
+
 ## Instance Parameters (`InstanceConfig`)
+
+Edited in **Instances -> Settings** (**Performance**, **Display**, **Graphics**, **Device** tabs):
 
 | Field | Options / Range | Description |
 | :--- | :--- | :--- |
+| `name` | String | Instance display name |
 | `backend` | `AndroidSdk`, `QemuWhpx`, `WsaAdb`, `CrosvmCustom` | Hypervisor/runtime backend |
+| `avd_or_image_path` | Path / AVD name | AVD name or `.qcow2`/`.img`/`.iso` disk image path |
 | `gpu` | `VulkanHost`, `AngleD3d11`, `OpenGlHost`, `VirtioGpu`, `Auto` | Host GPU translation backend |
 | `cpu_cores` | `1..=logical_cores` | Virtual CPU core count |
 | `cpu_affinity` | `Auto`, `PerformanceCoresOnly`, `CustomMask(u64)` | Windows processor affinity bitmask |
@@ -19,9 +31,9 @@ AndroPlay stores its configuration at:
 | `width` / `height` | Pixels (e.g. `1080` × `1920`) | Guest display resolution |
 | `dpi` | DPI (e.g. `420`) | Guest screen density |
 | `fps_cap` | `30`, `60`, `120`, `165`, `240`, `Unlimited` | Target frame rate cap |
-| `vsync` | `bool` | VSync toggle |
-| `device_profile` | `Pixel 8 Pro`, `ROG Phone 8`, `Galaxy S24 Ultra`, `Custom` | Device model & GPU string spoofing |
-| `graphics` | `AdvancedGraphicsConfig` | Advanced GPU adapter, Vulkan/ANGLE, render scale, MSAA/AF, frame pacing, and GPU spoof settings |
+| `vsync` | `bool` | Single-source VSync toggle (in **Display**) |
+| `device_profile` | `Pixel 8 Pro`, `ROG Phone 8`, `Galaxy S24 Ultra`, `Custom` | Test device screen, density, and profile preset |
+| `graphics` | `AdvancedGraphicsConfig` | Advanced GPU adapter, Vulkan/ANGLE, render scale, MSAA/AF, and frame pacing |
 
 ## Advanced Graphics (`InstanceConfig.graphics`)
 
@@ -37,14 +49,23 @@ AndroPlay stores its configuration at:
 | `anisotropic_filtering` | `1`, `2`, `4`, `8`, `16` | Anisotropic texture filtering level |
 | `astc_decoding` | `GpuHardware`, `Cpu`, `Off` | ASTC texture decoding mode |
 | `texture_compression` | `Auto`, `Astc`, `Bptc`, `Etc2` | Preferred GPU texture compression |
-| `vsync` / `triple_buffering` / `low_latency_present` | `bool` | Frame pacing and swapchain queue depth |
+| `triple_buffering` / `low_latency_present` | `bool` | Swapchain buffering and low-latency present toggles |
 | `shader_cache` / `gpu_cache_size_mb` | `bool` / `64..=2048` | Persistent shader cache and size limit |
 | `hw_video_decode` | `bool` | Hardware-accelerated video decoding |
-| `spoof_gpu_renderer` / `spoof_gpu_vendor` | `Option<String>` | Spoofed mobile GPU strings (e.g., `Adreno (TM) 750`) |
 
-## Theme Configuration (`ThemeConfig`)
+## Fleet-as-Code (`fleet.toml`)
 
-Themes are fully customizable in the **Themes** tab or via TOML/JSON export/import:
-- **Built-in Presets**: `Obsidian Neon`, `Cyber Crimson`, `Minimal Slate`, `Clean Light`
-- **Colors**: `bg_primary`, `bg_secondary`, `bg_surface`, `accent`, `accent_hover`, `text_primary`, `text_muted` (`[u8; 4]` RGBA)
-- **Layout**: `border_radius`, `font_scale`, `sidebar_width`, `compact_mode`, `show_fps_hud`
+Provision declarative multi-instance fleets via `androplay-cli.exe up .\fleet.toml` or **Instances -> New instance -> Import fleet...**:
+
+```toml
+[fleet]
+name = "gaming-fleet"
+
+[defaults]
+cpus = 4
+memory_mb = 4096
+display = { width = 1080, height = 1920, dpi = 420, fps = 120 }
+
+[[instance]]
+name = "Primary"
+```

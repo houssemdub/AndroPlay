@@ -1,38 +1,42 @@
 # Architecture
 
-AndroPlay is structured as a modular 5-crate Rust workspace:
+AndroPlay is structured as a modular 6-crate Rust workspace:
 
 ```text
 androplay-ui (androplay.exe)      androplay-cli (androplay-cli.exe)
          \                                   /
           +----------------+----------------+
                            |
-          +----------------+----------------+
-          |                |                |
-    androplay-vmm    androplay-input   androplay-core
-          |                                 |
-          +----------------+----------------+
+     +------------+--------+--------+------------+
+     |            |                 |            |
+androplay-vmm  androplay-input  androplay-store  androplay-core
+     |                                           |
+     +---------------------+---------------------+
                            |
-              Windows APIs (WHPX / Win32)
+           Windows APIs (WHPX / DXGI / Win32)
 ```
 
 ## Crate Responsibilities
 
 1. **`androplay-core`**
-   - Owns serializable configuration (`AppConfig`, `InstanceConfig`), themes (`ThemeConfig`), and Windows host hardware probing (`probe_host_hardware`).
-   - Applies process-level CPU affinity (`SetProcessAffinityMask`) and priority (`SetPriorityClass`) via `apply_process_tuning`.
+   - Owns serializable configuration (`AppConfig`, `InstanceConfig`, `AdvancedGraphicsConfig`), declarative `FleetSpec` (`fleet.toml`), `ThemeConfig`, and `AppearanceMode` (`System`, `Light`, `Dark` with Windows `AppsUseLightTheme` detection).
+   - Probes host CPU, RAM, monitor refresh rate, WHPX support, and DXGI GPU adapters (`GpuAdapterInfo` via `dxgi.dll`) in `probe_host_hardware()`, and computes RAM slot capacity via `estimate_admission()`.
+   - Enforces Windows **Job Objects** (`JobObjectGuard` with `KILL_ON_JOB_CLOSE` and memory limits), CPU affinity (`SetProcessAffinityMask`), priority (`SetPriorityClass`), and background efficiency throttling (`set_background_efficiency`).
 
 2. **`androplay-vmm`**
-   - Discovers installed virtualization/ADB runtimes across `PATH`, `%LOCALAPPDATA%\AndroPlay\sdk`, `%LOCALAPPDATA%\Android\Sdk`, `C:\Program Files\qemu`, and Google Play Games directories.
-   - Translates an `InstanceConfig` into a backend-specific `LaunchPlan` (`AndroidSdk`, `QemuWhpx`, `WsaAdb`, or `CrosvmCustom`) and manages running child processes via `InstanceManager`.
-   - Provides `AdbClient` for device queries, APK sideloading, `wm size`/`wm density` overrides, and package launching.
+   - Discovers installed virtualization/ADB runtimes across `PATH`, `%LOCALAPPDATA%\AndroPlay`, `%LOCALAPPDATA%\AndroPlay\sdk`, `%LOCALAPPDATA%\Android\Sdk`, and `C:\Program Files\qemu`.
+   - Translates `InstanceConfig` + `AdvancedGraphicsConfig` into a backend-specific `LaunchPlan` (`AndroidSdk`, `QemuWhpx`, `WsaAdb`, or `CrosvmCustom`) and manages running child processes via `InstanceManager`.
+   - Provides `AdbClient` (`devices`, `install_apk`, `capture_screenshot_png`, `apply_graphics_tweaks`, `query_gfxinfo`), `snapshots` CRUD, `window_embed` (borderless toggle & grid tiling), `gpu_tuning` (`HKCU\...\UserGpuPreferences`), `doctor` (`run_doctor`), and `bootstrap` (AVD creation & `create_linked_clone_qcow2`).
 
 3. **`androplay-input`**
-   - Stores game profiles (`GameInputProfile`) using normalized `0.0..=1.0` coordinates (`NormPos`) so bindings scale cleanly across resolutions.
-   - Runs `KeymapperEngine` on a background ~60 Hz polling thread using `GetAsyncKeyState` for edge-triggered taps/swipes/macros and `WasdStateTracker` for 8-way joystick movement.
+   - Stores game profiles (`GameInputProfile`) in `ProfileLibrary` using normalized `0.0..=1.0` coordinates (`NormPos`) plus Xbox/XInput gamepad bindings and macros.
+   - Runs `KeymapperEngine` at 60/120 Hz using `GetAsyncKeyState`, `WasdStateTracker` (WASD/ZQSD), XInput polling, `PersistentAdbShellDispatcher` (`input motionevent`), and `MultiTargetDispatcher` (Sync-Input).
 
-4. **`androplay-ui`**
-   - Native GPU-accelerated `eframe`/`egui` application (`androplay.exe`) with live `sysinfo` telemetry, Bento instance/tuning cards, interactive keymap canvas, and live theme studio.
+4. **`androplay-store`**
+   - Indexes F-Droid (`v1`/`v2`), GitHub Releases, and custom JSON app catalogs, verifies SHA-256 digests, extracts `.xapk` bundles, and installs `.apk`/`.xapk` packages via ADB.
 
-5. **`androplay-cli`**
-   - Headless `clap` CLI (`androplay-cli.exe`) for scripting, probing, instance management, and APK/keymap operations.
+5. **`androplay-ui`**
+   - Native GPU-accelerated `eframe`/`egui` Windows desktop application (`androplay.exe`) with centered startup, neutral graphite design system, and 4 focused tabs (**Instances**, **Controls**, **Apps**, **Settings**) plus unified **Instance Settings**.
+
+6. **`androplay-cli`**
+   - Scriptable `clap` CLI (`androplay-cli.exe`) for diagnostics (`doctor`), probing, `--json` listing, instance/fleet lifecycle (`up`/`down`/`ps`/`stop`), snapshots, APK installs, store search/install, and keymap export.

@@ -5,6 +5,18 @@ All notable changes to **AndroPlay** are documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Neutral Graphite Redesign & Centered App Shell (`androplay-core`, `androplay-vmm`, `androplay-ui`)**
+  - Redesigned the desktop UI into 4 focused tabs (**Instances**, **Controls**, **Apps**, **Settings**) with a centered startup viewport (`1280×800`, `centered: true`), neutral graphite design tokens, visible non-floating `8 px` scrollbars, and WCAG `>=4.5:1` semantic contrast across **System** (`AppsUseLightTheme` detection), **Light**, and **Dark** appearance modes.
+  - Unified **Tuning** and **Graphics** into **Instance Settings** (**Performance**, **Display**, **Graphics**, **Device** tabs with `[Discard]` / `[Save]` and editable Name + AVD/Image path).
+  - Added `AdbClient::capture_screenshot_png` and cached instance thumbnails (`%LOCALAPPDATA%\AndroPlay\thumbnails\<id>.png`) rendered in the **Instances** list and as the **Controls** canvas background overlay.
+  - Added **Undo** bar on instance deletion, `New instance` dropdown menu, `+ Joystick` and `+ Swipe` macro step buttons in **Controls**, `.apk`/`.xapk` support in local **Apps** install dialog, and custom repository removal in **Apps**.
+
+### Changed & Fixed
+- **P0 Consistency, Security & Responsive Overhaul**:
+  - Removed duplicate `vsync` and GPU/identity spoofing fields from `AdvancedGraphicsConfig` (`InstanceConfig.vsync` is the single source of truth).
+  - Removed Google account password storage/ADB typing (`delete_saved_accounts_file` cleans up any legacy `accounts.toml` on launch), removed `+ WSA Bridge`, and removed Google Play Games `crosvm.exe` auto-discovery.
+  - Fixed `"← Back to Instances"` action overwrite in **Instance Settings**, overlapping row click handlers in **Instances**, light-mode contrast in **Controls**/**Top Bar**/**Status Bar**, slider clipping at `1280×800`, and added outer `ScrollArea`s across **Instances**, **Controls**, **Apps**, and **Settings** with clear disabled tooltips (`on_disabled_hover_text`).
+
 - **System Doctor, Fleet-as-Code, Admission Control & Job Objects (`androplay-core`, `androplay-vmm`, `androplay-cli`, `androplay-ui`)**
   - `FleetSpec` (`fleet.toml` parser & `to_instance_configs`) for declarative multi-instance fleets (`androplay-cli up/down`).
   - `estimate_admission` (`AdmissionEstimate`) for RAM headroom & swap-risk prediction, plus live capacity badge in the UI top bar.

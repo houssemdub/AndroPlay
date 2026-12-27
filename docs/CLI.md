@@ -98,3 +98,12 @@ Exports the default keymap profile (`.toml` or `.json` based on extension).
 ```powershell
 androplay-cli.exe keymap-export .\archero2.toml --game archero2
 ```
+
+### `store`
+Manages app repositories, searches catalogs, and installs APKs/XAPKs via ADB.
+```powershell
+androplay-cli.exe store list-repos
+androplay-cli.exe store add-repo "Custom Repo" json https://example.com/catalog.json
+androplay-cli.exe store search "archero" --refresh
+androplay-cli.exe store install https://example.com/game.xapk --serial emulator-5554
+```
