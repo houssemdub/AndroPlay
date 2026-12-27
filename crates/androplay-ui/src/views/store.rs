@@ -3,8 +3,9 @@
 
 use std::sync::atomic::Ordering;
 
-use androplay_store::{search_entries, RepoKind, StoreEntry};
+use androplay_store::{load_cached_entries, search_entries, RepoKind, StoreEntry};
 use egui::{Align, FontFamily, FontId, Layout, ProgressBar, RichText, ScrollArea, Ui};
+use uuid::Uuid;
 
 use crate::state::{AppState, AMBER, BLUE, GREEN, RED};
 use crate::theme_apply::rgba_to_color32;
@@ -14,6 +15,18 @@ use crate::ui_kit::{
 };
 
 const MAX_VISIBLE_ENTRIES: usize = 150;
+
+const DEFAULT_REPO_IDS: [Uuid; 4] = [
+    Uuid::from_u128(0x0000_0000_0000_4000_8000_0000_0000_0001),
+    Uuid::from_u128(0x0000_0000_0000_4000_8000_0000_0000_0002),
+    Uuid::from_u128(0x0000_0000_0000_4000_8000_0000_0000_0003),
+    Uuid::from_u128(0x0000_0000_0000_4000_8000_0000_0000_0004),
+];
+
+/// Returns `true` if `repo_id` belongs to one of the built-in default repositories.
+pub fn is_default_repo(repo_id: Uuid) -> bool {
+    DEFAULT_REPO_IDS.contains(&repo_id)
+}
 
 enum StoreCardAction {
     Install {
@@ -40,19 +53,24 @@ pub fn render_store_view(state: &mut AppState, ui: &mut Ui) {
     );
     ui.add_space(10.0);
 
-    render_local_and_url_install_bar(state, ui);
-    ui.add_space(8.0);
-    render_top_bar(state, ui);
+    ScrollArea::vertical()
+        .id_salt("apps_page_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            render_local_and_url_install_bar(state, ui);
+            ui.add_space(8.0);
+            render_top_bar(state, ui);
 
-    if state.store_install_rx.is_some() {
-        ui.add_space(8.0);
-        render_download_progress_card(state, ui);
-    }
+            if state.store_install_rx.is_some() {
+                ui.add_space(8.0);
+                render_download_progress_card(state, ui);
+            }
 
-    ui.add_space(10.0);
-    render_catalog_list(state, ui);
-    ui.add_space(10.0);
-    render_repositories_manager(state, ui);
+            ui.add_space(10.0);
+            render_catalog_list(state, ui);
+            ui.add_space(10.0);
+            render_repositories_manager(state, ui);
+        });
 }
 
 fn render_top_bar(state: &mut AppState, ui: &mut Ui) {
@@ -63,12 +81,6 @@ fn render_top_bar(state: &mut AppState, ui: &mut Ui) {
     card_frame(&theme, false).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label("Search:");
-            ui.add(
-                egui::TextEdit::singleline(&mut state.store_search)
-                    .hint_text("Filter by title, package ID, summary, or category...")
-                    .desired_width((ui.available_width() - 140.0).max(160.0)),
-            );
-
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let label = if is_fetching {
                     "Refreshing..."
@@ -76,12 +88,20 @@ fn render_top_bar(state: &mut AppState, ui: &mut Ui) {
                     "Refresh"
                 };
                 if ui
-                    .add_enabled_ui(!is_fetching, |ui| ui.button(label))
-                    .inner
+                    .add_enabled(!is_fetching, egui::Button::new(label))
+                    .on_disabled_hover_text("Refreshing repositories...")
                     .clicked()
                 {
                     trigger_refresh = true;
                 }
+
+                ui.add_space(6.0);
+                let search_width = ui.available_width().max(120.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.store_search)
+                        .hint_text("Filter by title, package ID, summary, or category...")
+                        .desired_width(search_width),
+                );
             });
         });
 
@@ -127,6 +147,7 @@ fn render_local_and_url_install_bar(state: &mut AppState, ui: &mut Ui) {
                     accent_button(ui, &theme, "Install local APK / XAPK...")
                 })
                 .inner
+                .on_disabled_hover_text("Download already in progress.")
                 .clicked()
             {
                 trigger_local = true;
@@ -134,21 +155,29 @@ fn render_local_and_url_install_bar(state: &mut AppState, ui: &mut Ui) {
 
             ui.add_space(8.0);
             ui.label("Direct URL:");
-            ui.add(
-                egui::TextEdit::singleline(&mut state.store_direct_url)
-                    .hint_text("https://example.com/app.apk or game.xapk")
-                    .desired_width((ui.available_width() - 140.0).max(160.0)),
-            );
-
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let can_install_url =
                     !is_installing && !state.store_direct_url.trim().is_empty();
+                let url_disabled_tip = if is_installing {
+                    "Download already in progress."
+                } else {
+                    "Enter a direct .apk or .xapk URL first."
+                };
                 if ui
                     .add_enabled(can_install_url, egui::Button::new("Install URL"))
+                    .on_disabled_hover_text(url_disabled_tip)
                     .clicked()
                 {
                     trigger_url_install = true;
                 }
+
+                ui.add_space(6.0);
+                let url_width = ui.available_width().max(100.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.store_direct_url)
+                        .hint_text("https://example.com/app.apk or game.xapk")
+                        .desired_width(url_width),
+                );
             });
         });
     });
@@ -226,6 +255,14 @@ fn render_catalog_list(state: &mut AppState, ui: &mut Ui) {
     let muted = rgba_to_color32(theme.text_muted);
     let primary = rgba_to_color32(theme.text_primary);
     let is_installing = state.store_install_rx.is_some();
+    let has_install_target = !state.instance_manager.active_instances().is_empty()
+        || state.adb_devices.iter().any(|d| d.state == "device");
+    let can_install = !is_installing && has_install_target;
+    let install_disabled_tip = if is_installing {
+        "Download already in progress."
+    } else {
+        "Start an instance or connect ADB to install."
+    };
 
     let matches: Vec<StoreEntry> = search_entries(
         &state.store_entries,
@@ -257,36 +294,59 @@ fn render_catalog_list(state: &mut AppState, ui: &mut Ui) {
     });
     ui.add_space(4.0);
 
-    let list_height = (ui.available_height() - 190.0).max(200.0);
-    ScrollArea::vertical()
-        .id_salt("store_catalog_scroll")
-        .max_height(list_height)
-        .show(ui, |ui| {
-            if matches.is_empty() {
-                card_frame(&theme, false).show(ui, |ui| {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(12.0);
-                        ui.label(
-                            RichText::new("No cached apps found. Click 'Refresh' above to fetch catalogs.")
-                                .color(muted),
-                        );
-                        ui.add_space(12.0);
-                    });
-                });
-                return;
-            }
+    if matches.is_empty() {
+        card_frame(&theme, false).show(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space(12.0);
+                ui.label(
+                    RichText::new("No cached apps found. Click 'Refresh' above to fetch catalogs.")
+                        .color(muted),
+                );
+                ui.add_space(12.0);
+            });
+        });
+        return;
+    }
 
-            for entry in matches.iter().take(MAX_VISIBLE_ENTRIES) {
-                let show_open = is_app_known_or_installed(state, entry);
-                card_frame(&theme, false).show(ui, |ui| {
-                    ui.horizontal(|ui| {
+    for entry in matches.iter().take(MAX_VISIBLE_ENTRIES) {
+        let show_open = is_app_known_or_installed(state, entry);
+        card_frame(&theme, false).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add_enabled_ui(can_install, |ui| accent_button(ui, &theme, "Install"))
+                        .inner
+                        .on_disabled_hover_text(install_disabled_tip)
+                        .clicked()
+                    {
+                        pending_action = Some(StoreCardAction::Install {
+                            url: entry.download_url.clone(),
+                            title: entry.title.clone(),
+                            sha256: entry.sha256.clone(),
+                        });
+                    }
+
+                    if show_open
+                        && ui
+                            .button("Open")
+                            .on_hover_text("Open installed app via ADB")
+                            .clicked()
+                    {
+                        pending_action = Some(StoreCardAction::Open(entry.package_name.clone()));
+                    }
+
+                    ui.add_space(8.0);
+                    ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
                         ui.vertical(|ui| {
                             ui.horizontal_wrapped(|ui| {
-                                ui.label(
-                                    RichText::new(&entry.title)
-                                        .size(14.5)
-                                        .color(primary)
-                                        .strong(),
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&entry.title)
+                                            .size(14.5)
+                                            .color(primary)
+                                            .strong(),
+                                    )
+                                    .truncate(),
                                 );
                                 status_badge(ui, "", &entry.repo_name, BLUE, false);
                                 if !entry.version.is_empty() {
@@ -302,48 +362,29 @@ fn render_catalog_list(state: &mut AppState, ui: &mut Ui) {
                                     status_badge(ui, "", &format_size(bytes), AMBER, false);
                                 }
                             });
-                            ui.label(
-                                RichText::new(&entry.package_name)
-                                    .font(FontId::new(11.0, FontFamily::Monospace))
-                                    .color(muted),
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&entry.package_name)
+                                        .font(FontId::new(11.0, FontFamily::Monospace))
+                                        .color(muted),
+                                )
+                                .truncate(),
                             );
                         });
-
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui
-                                .add_enabled_ui(!is_installing, |ui| {
-                                    accent_button(ui, &theme, "Install")
-                                })
-                                .inner
-                                .clicked()
-                            {
-                                pending_action = Some(StoreCardAction::Install {
-                                    url: entry.download_url.clone(),
-                                    title: entry.title.clone(),
-                                    sha256: entry.sha256.clone(),
-                                });
-                            }
-
-                            if show_open
-                                && ui
-                                    .button("Open")
-                                    .on_hover_text("Open installed app via ADB")
-                                    .clicked()
-                            {
-                                pending_action =
-                                    Some(StoreCardAction::Open(entry.package_name.clone()));
-                            }
-                        });
                     });
-
-                    if !entry.summary.trim().is_empty() {
-                        ui.add_space(4.0);
-                        ui.label(RichText::new(&entry.summary).size(12.0).color(muted));
-                    }
                 });
-                ui.add_space(6.0);
+            });
+
+            if !entry.summary.trim().is_empty() {
+                ui.add_space(4.0);
+                ui.add(
+                    egui::Label::new(RichText::new(&entry.summary).size(12.0).color(muted))
+                        .truncate(),
+                );
             }
         });
+        ui.add_space(6.0);
+    }
 
     match pending_action {
         Some(StoreCardAction::Install { url, title, sha256 }) => {
@@ -377,7 +418,8 @@ fn is_app_known_or_installed(state: &AppState, entry: &StoreEntry) -> bool {
 fn render_repositories_manager(state: &mut AppState, ui: &mut Ui) {
     let theme = state.theme.clone();
     let muted = rgba_to_color32(theme.text_muted);
-    let mut repo_toggled = false;
+    let mut toggled_repo: Option<(Uuid, bool)> = None;
+    let mut remove_repo_id: Option<Uuid> = None;
     let mut add_clicked = false;
 
     card_frame(&theme, false).show(ui, |ui| {
@@ -392,16 +434,48 @@ fn render_repositories_manager(state: &mut AppState, ui: &mut Ui) {
         .show(ui, |ui| {
             subtle_divider(ui, &theme);
             for repo in &mut state.repo_config.repos {
+                let is_custom = !is_default_repo(repo.id);
                 ui.horizontal(|ui| {
-                    if ui.checkbox(&mut repo.enabled, &repo.name).changed() {
-                        repo_toggled = true;
+                    if is_custom {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .button(RichText::new("×").color(RED).strong())
+                                .on_hover_text("Remove custom repository")
+                                .clicked()
+                            {
+                                remove_repo_id = Some(repo.id);
+                            }
+
+                            ui.add_space(6.0);
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                if ui.checkbox(&mut repo.enabled, &repo.name).changed() {
+                                    toggled_repo = Some((repo.id, repo.enabled));
+                                }
+                                status_badge(ui, "", repo_kind_label(repo.kind), BLUE, false);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&repo.url)
+                                            .font(FontId::new(10.5, FontFamily::Monospace))
+                                            .color(muted),
+                                    )
+                                    .truncate(),
+                                );
+                            });
+                        });
+                    } else {
+                        if ui.checkbox(&mut repo.enabled, &repo.name).changed() {
+                            toggled_repo = Some((repo.id, repo.enabled));
+                        }
+                        status_badge(ui, "", repo_kind_label(repo.kind), BLUE, false);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&repo.url)
+                                    .font(FontId::new(10.5, FontFamily::Monospace))
+                                    .color(muted),
+                            )
+                            .truncate(),
+                        );
                     }
-                    status_badge(ui, "", repo_kind_label(repo.kind), BLUE, false);
-                    ui.label(
-                        RichText::new(&repo.url)
-                            .font(FontId::new(10.5, FontFamily::Monospace))
-                            .color(muted),
-                    );
                 });
             }
 
@@ -448,8 +522,18 @@ fn render_repositories_manager(state: &mut AppState, ui: &mut Ui) {
         });
     });
 
-    if repo_toggled {
+    if let Some((repo_id, enabled)) = toggled_repo {
         state.save_repo_config();
+        state.reload_cached_store_entries();
+        if enabled
+            && matches!(load_cached_entries(repo_id), Ok(None))
+            && state.store_fetch_rx.is_none()
+        {
+            state.refresh_store_repos();
+        }
+    }
+    if let Some(repo_id) = remove_repo_id {
+        state.remove_store_repo(repo_id);
     }
     if add_clicked {
         state.add_store_repo();
@@ -478,6 +562,8 @@ fn format_size(bytes: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use androplay_store::RepoConfig;
+
     use super::*;
 
     #[test]
@@ -485,5 +571,13 @@ mod tests {
         assert_eq!(format_size(512), "512 B");
         assert_eq!(format_size(2048), "2 KB");
         assert_eq!(format_size(5 * 1024 * 1024), "5.0 MB");
+    }
+
+    #[test]
+    fn default_repo_ids_match_repo_config_defaults() {
+        for repo in &RepoConfig::default().repos {
+            assert!(is_default_repo(repo.id));
+        }
+        assert!(!is_default_repo(Uuid::new_v4()));
     }
 }

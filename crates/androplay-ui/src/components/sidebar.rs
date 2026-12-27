@@ -1,12 +1,12 @@
 //! Collapsible left navigation rail with vector icons, shortcut hints, and integrated telemetry.
 
 use egui::{
-    Align, Align2, Color32, FontFamily, FontId, Frame, Layout, Margin, Pos2, Rect, RichText,
-    Rounding, Sense, Stroke, Ui, Vec2,
+    Align, Align2, Color32, CursorIcon, FontFamily, FontId, Frame, Layout, Margin, Pos2, Rect,
+    RichText, Rounding, Sense, Stroke, Ui, Vec2,
 };
 
-use crate::state::{AppState, NavTab, GREEN};
-use crate::theme_apply::palette;
+use crate::state::{AppState, NavTab};
+use crate::theme_apply::{palette, semantic};
 use crate::ui_kit::{draw_nav_icon, subtle_divider};
 
 const COLLAPSED_SIDEBAR_WIDTH: f32 = 64.0;
@@ -56,6 +56,7 @@ fn render_header_row(ui: &mut Ui, state: &mut AppState, muted: Color32) {
     let toggle = |ui: &mut Ui| {
         if ui
             .add(egui::Button::new(RichText::new(glyph).color(muted).strong()).frame(false))
+            .on_hover_cursor(CursorIcon::PointingHand)
             .on_hover_text("Toggle sidebar (Ctrl+B)")
             .clicked()
         {
@@ -78,6 +79,7 @@ fn render_nav_button(ui: &mut Ui, state: &mut AppState, tab: NavTab) {
     let rounding = Rounding::same(4.0);
 
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::click());
+    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     if active || resp.hovered() {
         let fill = pal.raised;
         ui.painter().rect_filled(rect, rounding, fill);
@@ -132,7 +134,7 @@ fn render_nav_button(ui: &mut Ui, state: &mut AppState, tab: NavTab) {
         Align2::RIGHT_CENTER,
         tab.shortcut_hint(),
         FontId::new(10.5, FontFamily::Monospace),
-        pal.muted.gamma_multiply(0.75),
+        if active || resp.hovered() { pal.text } else { pal.muted },
     );
     if resp.clicked() {
         state.active_tab = tab;
@@ -146,7 +148,11 @@ fn render_summary_footer(ui: &mut Ui, state: &AppState, running_count: usize) {
     let summary = format!("{inst_count} {noun} · {running_count} running");
 
     if state.sidebar_collapsed {
-        let dot_col = if running_count > 0 { GREEN } else { pal.muted };
+        let dot_col = if running_count > 0 {
+            semantic(&state.theme).running
+        } else {
+            pal.muted
+        };
         let block = ui.vertical_centered(|ui| {
             ui.label(RichText::new(format!("{running_count}/{inst_count}")).size(11.5).color(dot_col).strong());
         });

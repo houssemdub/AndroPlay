@@ -21,15 +21,25 @@ impl AndroPlayApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        if esc {
+            if self.state.show_instance_settings {
+                self.state.show_instance_settings = false;
+                self.state.settings_draft = None;
+            } else {
+                self.state.status_banner = None;
+                self.state.confirm_delete_id = None;
+            }
+        }
+
         if ctx.wants_keyboard_input() {
             return;
         }
 
-        let (save, toggle_sidebar, esc, tab_idx) = ctx.input(|i| {
+        let (save, toggle_sidebar, tab_idx) = ctx.input(|i| {
             let ctrl = i.modifiers.command || i.modifiers.ctrl;
             let save = ctrl && i.key_pressed(egui::Key::S);
             let toggle_sidebar = ctrl && i.key_pressed(egui::Key::B);
-            let esc = i.key_pressed(egui::Key::Escape);
             let tab_idx = if ctrl {
                 if i.key_pressed(egui::Key::Num1) {
                     Some(0)
@@ -45,7 +55,7 @@ impl AndroPlayApp {
             } else {
                 None
             };
-            (save, toggle_sidebar, esc, tab_idx)
+            (save, toggle_sidebar, tab_idx)
         });
 
         if save {
@@ -54,14 +64,11 @@ impl AndroPlayApp {
         if toggle_sidebar {
             self.state.sidebar_collapsed = !self.state.sidebar_collapsed;
         }
-        if esc {
-            self.state.status_banner = None;
-            self.state.confirm_delete_id = None;
-            self.state.show_new_instance_menu = false;
-        }
         if let Some(idx) = tab_idx {
             if let Some(&tab) = NavTab::ALL.get(idx) {
                 self.state.active_tab = tab;
+                self.state.show_instance_settings = false;
+                self.state.settings_draft = None;
             }
         }
     }

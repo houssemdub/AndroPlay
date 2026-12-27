@@ -6,7 +6,8 @@ use androplay_input::{
     MacroSequence, MacroStep, MovementPreset, NormPos,
 };
 use egui::{
-    Align2, Color32, FontFamily, FontId, Pos2, Rect, RichText, Rounding, Sense, Stroke, Ui, Vec2,
+    Align2, Color32, CursorIcon, FontFamily, FontId, Pos2, Rect, RichText, Rounding, Sense, Stroke,
+    Ui, Vec2,
 };
 use uuid::Uuid;
 
@@ -40,6 +41,8 @@ pub struct KeymapperView {
     new_gamepad_button: GamepadButton,
     new_gamepad_target_key: String,
     new_gamepad_label: String,
+    last_feedback_is_error: bool,
+    last_feedback_sync_library: bool,
 }
 
 impl Default for KeymapperView {
@@ -62,7 +65,17 @@ impl KeymapperView {
             new_gamepad_button: GamepadButton::A,
             new_gamepad_target_key: "Space".to_string(),
             new_gamepad_label: "Action".to_string(),
+            last_feedback_is_error: false,
+            last_feedback_sync_library: false,
         }
+    }
+
+    /// Returns and clears `(is_error, sync_library)` metadata for the most recent toolbar action.
+    pub fn take_last_feedback_meta(&mut self) -> (bool, bool) {
+        let meta = (self.last_feedback_is_error, self.last_feedback_sync_library);
+        self.last_feedback_is_error = false;
+        self.last_feedback_sync_library = false;
+        meta
     }
 
     /// Replaces the active [`GameInputProfile`] and resets selection and drag state.
@@ -123,7 +136,7 @@ impl KeymapperView {
     /// Renders the Input & Gamepad Tuning, Profile Metadata, Selected Keybind Node, and Macro
     /// Sequences panels.
     pub fn render_inspector_pane(&mut self, ui: &mut Ui, theme: &ThemeConfig) {
-        ui.spacing_mut().slider_width = 108.0;
+        ui.spacing_mut().slider_width = 74.0;
         self.render_input_and_gamepad_tuning(ui, theme);
         ui.add_space(8.0);
         self.render_profile_metadata(ui, theme);
@@ -136,7 +149,31 @@ impl KeymapperView {
     fn render_toolbar(&mut self, ui: &mut Ui) -> Option<String> {
         let mut status_log = None;
         ui.horizontal_wrapped(|ui| {
-            if ui.button("+ Tap").clicked() {
+            if ui
+                .button("+ Joystick")
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .clicked()
+            {
+                let center = if self.profile.orientation_portrait {
+                    NormPos::new(0.5, 0.78)
+                } else {
+                    NormPos::new(0.18, 0.74)
+                };
+                self.profile.nodes.push(KeyBindNode::WasdJoystick {
+                    up: "W".to_string(),
+                    down: "S".to_string(),
+                    left: "A".to_string(),
+                    right: "D".to_string(),
+                    center,
+                    radius: 0.12,
+                });
+                self.selected_node = Some(self.profile.nodes.len() - 1);
+            }
+            if ui
+                .button("+ Tap")
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .clicked()
+            {
                 self.profile.nodes.push(KeyBindNode::Tap {
                     key: "Space".to_string(),
                     pos: NormPos::new(0.5, 0.5),
@@ -144,7 +181,11 @@ impl KeymapperView {
                 });
                 self.selected_node = Some(self.profile.nodes.len() - 1);
             }
-            if ui.button("+ Swipe").clicked() {
+            if ui
+                .button("+ Swipe")
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .clicked()
+            {
                 self.profile.nodes.push(KeyBindNode::Swipe {
                     key: "Shift".to_string(),
                     start: NormPos::new(0.5, 0.65),
@@ -154,7 +195,11 @@ impl KeymapperView {
                 });
                 self.selected_node = Some(self.profile.nodes.len() - 1);
             }
-            if ui.button("+ SkillShot").clicked() {
+            if ui
+                .button("+ SkillShot")
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .clicked()
+            {
                 self.profile.nodes.push(KeyBindNode::SkillShot {
                     key: "Q".to_string(),
                     origin: NormPos::new(0.78, 0.72),
@@ -163,7 +208,11 @@ impl KeymapperView {
                 });
                 self.selected_node = Some(self.profile.nodes.len() - 1);
             }
-            if ui.button("+ AimPan").clicked() {
+            if ui
+                .button("+ AimPan")
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .clicked()
+            {
                 self.profile.nodes.push(KeyBindNode::AimPan {
                     toggle_key: "F1".to_string(),
                     sensitivity: 1.0,
@@ -175,10 +224,15 @@ impl KeymapperView {
             let can_delete = self
                 .selected_node
                 .is_some_and(|idx| idx < self.profile.nodes.len());
-            if ui
+            let del_resp = ui
                 .add_enabled(can_delete, egui::Button::new("Delete Node"))
-                .clicked()
-            {
+                .on_disabled_hover_text("Select a node on the canvas first.");
+            let del_resp = if can_delete {
+                del_resp.on_hover_cursor(CursorIcon::PointingHand)
+            } else {
+                del_resp
+            };
+            if del_resp.clicked() {
                 if let Some(idx) = self.selected_node {
                     self.profile.nodes.remove(idx);
                     self.selected_node = if self.profile.nodes.is_empty() {
@@ -192,18 +246,34 @@ impl KeymapperView {
 
             ui.separator();
 
-            if ui.button("WASD").clicked() {
+            if ui
+                .button("WASD")
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .clicked()
+            {
                 self.profile.set_movement_preset(MovementPreset::Wasd);
+                self.last_feedback_is_error = false;
+                self.last_feedback_sync_library = false;
                 status_log = Some("Switched movement joystick to WASD (QWERTY)".to_string());
             }
-            if ui.button("ZQSD").clicked() {
+            if ui
+                .button("ZQSD")
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .clicked()
+            {
                 self.profile.set_movement_preset(MovementPreset::Zqsd);
+                self.last_feedback_is_error = false;
+                self.last_feedback_sync_library = false;
                 status_log = Some("Switched movement joystick to ZQSD (AZERTY)".to_string());
             }
 
             ui.separator();
 
-            if ui.button("Load TOML").clicked() {
+            if ui
+                .button("Load TOML")
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .clicked()
+            {
                 if let Some(path) = rfd::FileDialog::new()
                     .add_filter("TOML Profile", &["toml"])
                     .pick_file()
@@ -214,16 +284,24 @@ impl KeymapperView {
                             self.selected_node = (!self.profile.nodes.is_empty()).then_some(0);
                             self.selected_macro = (!self.profile.macros.is_empty()).then_some(0);
                             self.drag_target = None;
+                            self.last_feedback_is_error = false;
+                            self.last_feedback_sync_library = true;
                             status_log = Some(format!("Loaded keymap profile: {}", path.display()));
                         }
                         Err(err) => {
+                            self.last_feedback_is_error = true;
+                            self.last_feedback_sync_library = false;
                             status_log = Some(format!("Failed to load keymap profile: {err}"));
                         }
                     }
                 }
             }
 
-            if ui.button("Save TOML").clicked() {
+            if ui
+                .button("Save TOML")
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .clicked()
+            {
                 let default_name = format!(
                     "{}.toml",
                     self.profile.name.to_lowercase().replace(' ', "_")
@@ -235,20 +313,30 @@ impl KeymapperView {
                 {
                     match self.profile.save_toml(&path) {
                         Ok(()) => {
+                            self.last_feedback_is_error = false;
+                            self.last_feedback_sync_library = true;
                             status_log = Some(format!("Saved keymap profile: {}", path.display()));
                         }
                         Err(err) => {
+                            self.last_feedback_is_error = true;
+                            self.last_feedback_sync_library = false;
                             status_log = Some(format!("Failed to save keymap profile: {err}"));
                         }
                     }
                 }
             }
 
-            if ui.button("Archero 2 Default").clicked() {
+            if ui
+                .button("Archero 2 Default")
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .clicked()
+            {
                 self.profile = archero2_default_profile();
                 self.selected_node = (!self.profile.nodes.is_empty()).then_some(0);
                 self.selected_macro = (!self.profile.macros.is_empty()).then_some(0);
                 self.drag_target = None;
+                self.last_feedback_is_error = false;
+                self.last_feedback_sync_library = false;
                 status_log = Some("Reset keymap to Archero 2 default profile".to_string());
             }
         });
@@ -276,19 +364,15 @@ impl KeymapperView {
         let viewport = compute_viewport_rect(viewport_area, self.profile.orientation_portrait);
         let response = ui.allocate_rect(viewport, Sense::click_and_drag());
 
-        self.handle_canvas_pointer(&response, viewport);
+        self.handle_canvas_pointer(ui, &response, viewport);
 
         let painter = ui.painter_at(viewport);
         let pal = palette(theme);
         let bg_primary = pal.bg;
         let bg_surface = pal.surface;
         let accent = rgba_to_color32(theme.accent);
-        let text_primary = pal.text;
-        let text_muted = if bg_texture.is_some() {
-            pal.text
-        } else {
-            pal.muted
-        };
+        let (canvas_surface, canvas_accent, canvas_text_primary, canvas_text_muted) =
+            canvas_overlay_colors(theme, bg_texture.is_some());
 
         // Phone bezel & screen surface
         painter.rect_filled(viewport, 14.0, bg_primary);
@@ -304,20 +388,20 @@ impl KeymapperView {
         } else {
             draw_tactical_grid(&painter, viewport, accent, pal.muted);
         }
-        painter.rect_stroke(viewport, 14.0, Stroke::new(2.0_f32, accent));
+        painter.rect_stroke(viewport, 14.0, Stroke::new(2.0_f32, canvas_accent));
 
         let min_dim = viewport.width().min(viewport.height());
         for (idx, node) in self.profile.nodes.iter().enumerate() {
             let is_selected = self.selected_node == Some(idx);
             let node_color = if is_selected {
-                accent
+                canvas_accent
             } else {
                 Color32::from_rgb(94, 179, 255)
             };
             let fill_color = Color32::from_rgba_unmultiplied(
-                bg_surface.r(),
-                bg_surface.g(),
-                bg_surface.b(),
+                canvas_surface.r(),
+                canvas_surface.g(),
+                canvas_surface.b(),
                 220,
             );
 
@@ -338,19 +422,19 @@ impl KeymapperView {
 
                     let offset = r_px * 0.72;
                     let font = FontId::proportional(12.0);
-                    painter.text(Pos2::new(c.x, c.y - offset), Align2::CENTER_CENTER, up, font.clone(), text_primary);
-                    painter.text(Pos2::new(c.x, c.y + offset), Align2::CENTER_CENTER, down, font.clone(), text_primary);
-                    painter.text(Pos2::new(c.x - offset, c.y), Align2::CENTER_CENTER, left, font.clone(), text_primary);
-                    painter.text(Pos2::new(c.x + offset, c.y), Align2::CENTER_CENTER, right, font, text_primary);
+                    painter.text(Pos2::new(c.x, c.y - offset), Align2::CENTER_CENTER, up, font.clone(), canvas_text_primary);
+                    painter.text(Pos2::new(c.x, c.y + offset), Align2::CENTER_CENTER, down, font.clone(), canvas_text_primary);
+                    painter.text(Pos2::new(c.x - offset, c.y), Align2::CENTER_CENTER, left, font.clone(), canvas_text_primary);
+                    painter.text(Pos2::new(c.x + offset, c.y), Align2::CENTER_CENTER, right, font, canvas_text_primary);
                 }
                 KeyBindNode::Tap { key, pos, label } => {
                     let p = norm_to_screen(*pos, viewport);
                     painter.circle_filled(p, 18.0, fill_color);
                     painter.circle_stroke(p, 18.0, Stroke::new(2.0_f32, node_color));
-                    painter.text(p, Align2::CENTER_CENTER, key, FontId::proportional(12.0), text_primary);
+                    painter.text(p, Align2::CENTER_CENTER, key, FontId::proportional(12.0), canvas_text_primary);
                     if self.profile.gamepad_enabled {
                         if let Some(gp) = gamepad_badge_for_key(&self.profile.gamepad_bindings, key) {
-                            draw_gamepad_badge(&painter, Pos2::new(p.x + 14.0, p.y - 18.0), gp, bg_surface, accent);
+                            draw_gamepad_badge(&painter, Pos2::new(p.x + 14.0, p.y - 18.0), gp, canvas_surface, canvas_accent);
                         }
                     }
                     if !label.is_empty() {
@@ -359,7 +443,7 @@ impl KeymapperView {
                             Align2::CENTER_TOP,
                             label,
                             FontId::proportional(11.0),
-                            text_muted,
+                            canvas_text_muted,
                         );
                     }
                 }
@@ -377,10 +461,10 @@ impl KeymapperView {
 
                     painter.circle_filled(s, 14.0, fill_color);
                     painter.circle_stroke(s, 14.0, Stroke::new(2.0_f32, node_color));
-                    painter.text(s, Align2::CENTER_CENTER, key, FontId::proportional(11.0), text_primary);
+                    painter.text(s, Align2::CENTER_CENTER, key, FontId::proportional(11.0), canvas_text_primary);
                     if self.profile.gamepad_enabled {
                         if let Some(gp) = gamepad_badge_for_key(&self.profile.gamepad_bindings, key) {
-                            draw_gamepad_badge(&painter, Pos2::new(s.x + 12.0, s.y - 14.0), gp, bg_surface, accent);
+                            draw_gamepad_badge(&painter, Pos2::new(s.x + 12.0, s.y - 14.0), gp, canvas_surface, canvas_accent);
                         }
                     }
 
@@ -391,7 +475,7 @@ impl KeymapperView {
                             Align2::CENTER_BOTTOM,
                             label,
                             FontId::proportional(11.0),
-                            text_muted,
+                            canvas_text_muted,
                         );
                     }
                 }
@@ -406,10 +490,10 @@ impl KeymapperView {
                     painter.circle_stroke(o, r_px, Stroke::new(1.5_f32, node_color));
                     painter.circle_filled(o, 15.0, fill_color);
                     painter.circle_stroke(o, 15.0, Stroke::new(2.0_f32, node_color));
-                    painter.text(o, Align2::CENTER_CENTER, key, FontId::proportional(11.0), text_primary);
+                    painter.text(o, Align2::CENTER_CENTER, key, FontId::proportional(11.0), canvas_text_primary);
                     if self.profile.gamepad_enabled {
                         if let Some(gp) = gamepad_badge_for_key(&self.profile.gamepad_bindings, key) {
-                            draw_gamepad_badge(&painter, Pos2::new(o.x + 13.0, o.y - 15.0), gp, bg_surface, accent);
+                            draw_gamepad_badge(&painter, Pos2::new(o.x + 13.0, o.y - 15.0), gp, canvas_surface, canvas_accent);
                         }
                     }
                     if !label.is_empty() {
@@ -418,7 +502,7 @@ impl KeymapperView {
                             Align2::CENTER_TOP,
                             label,
                             FontId::proportional(11.0),
-                            text_muted,
+                            canvas_text_muted,
                         );
                     }
                 }
@@ -432,7 +516,7 @@ impl KeymapperView {
                     painter.line_segment([Pos2::new(a.x, a.y - 9.0), Pos2::new(a.x, a.y + 9.0)], Stroke::new(1.5_f32, node_color));
                     if self.profile.gamepad_enabled {
                         if let Some(gp) = gamepad_badge_for_key(&self.profile.gamepad_bindings, toggle_key) {
-                            draw_gamepad_badge(&painter, Pos2::new(a.x + 12.0, a.y - 14.0), gp, bg_surface, accent);
+                            draw_gamepad_badge(&painter, Pos2::new(a.x + 12.0, a.y - 14.0), gp, canvas_surface, canvas_accent);
                         }
                     }
                     painter.text(
@@ -440,18 +524,26 @@ impl KeymapperView {
                         Align2::CENTER_TOP,
                         format!("Aim ({toggle_key})"),
                         FontId::proportional(11.0),
-                        text_muted,
+                        canvas_text_muted,
                     );
                 }
             }
         }
 
         // Live cursor / dragged node coordinate readout bar at the bottom of the canvas
-        let readout_rect = Rect::from_min_size(
-            Pos2::new(viewport.left(), viewport.bottom() + READOUT_GAP),
-            Vec2::new(viewport.width(), READOUT_HEIGHT),
+        let readout_box_w = compute_readout_box_width(ui.available_width(), viewport.width());
+        let readout_center_x = viewport.center().x.clamp(
+            available.left() + readout_box_w * 0.5,
+            (available.right() - readout_box_w * 0.5).max(available.left() + readout_box_w * 0.5),
         );
-        ui.allocate_rect(readout_rect, Sense::hover());
+        let full_readout_rect = Rect::from_center_size(
+            Pos2::new(
+                readout_center_x,
+                viewport.bottom() + READOUT_GAP + READOUT_HEIGHT * 0.5,
+            ),
+            Vec2::new(readout_box_w, READOUT_HEIGHT),
+        );
+        ui.allocate_rect(full_readout_rect, Sense::hover());
 
         let (readout_text, readout_color) = if let Some(target) = self.drag_target {
             if let Some(pos) = node_handle_pos(&self.profile.nodes, target) {
@@ -460,17 +552,17 @@ impl KeymapperView {
                     accent,
                 )
             } else {
-                ("Hover or drag on canvas".to_string(), text_muted)
+                ("Hover or drag on canvas".to_string(), pal.muted)
             }
         } else if response.hovered() {
             if let Some(pointer) = response.hover_pos().filter(|p| viewport.contains(*p)) {
                 let norm = screen_to_norm(pointer, viewport);
                 (
                     format_coord_readout(norm, self.profile.orientation_portrait),
-                    text_primary,
+                    pal.text,
                 )
             } else {
-                ("Hover or drag on canvas".to_string(), text_muted)
+                ("Hover or drag on canvas".to_string(), pal.muted)
             }
         } else if let Some(selected_idx) = self.selected_node {
             if let Some(pos) = node_handle_pos(
@@ -485,20 +577,15 @@ impl KeymapperView {
                         "Selected · {}",
                         format_coord_readout(pos, self.profile.orientation_portrait)
                     ),
-                    text_muted,
+                    pal.muted,
                 )
             } else {
-                ("Hover or drag on canvas".to_string(), text_muted)
+                ("Hover or drag on canvas".to_string(), pal.muted)
             }
         } else {
-            ("Hover or drag on canvas".to_string(), text_muted)
+            ("Hover or drag on canvas".to_string(), pal.muted)
         };
 
-        let readout_box_w = (ui.available_width() - 16.0).max(readout_rect.width());
-        let full_readout_rect = Rect::from_center_size(
-            readout_rect.center(),
-            Vec2::new(readout_box_w, readout_rect.height()),
-        );
         let readout_painter = ui.painter_at(full_readout_rect);
         readout_painter.rect_filled(full_readout_rect, Rounding::same(6.0), bg_surface);
         readout_painter.rect_stroke(
@@ -506,7 +593,7 @@ impl KeymapperView {
             Rounding::same(6.0),
             Stroke::new(
                 1.0_f32,
-                Color32::from_rgba_unmultiplied(text_muted.r(), text_muted.g(), text_muted.b(), 60),
+                Color32::from_rgba_unmultiplied(pal.muted.r(), pal.muted.g(), pal.muted.b(), 60),
             ),
         );
         readout_painter.text(
@@ -518,16 +605,29 @@ impl KeymapperView {
         );
     }
 
-    fn handle_canvas_pointer(&mut self, response: &egui::Response, viewport: Rect) {
+    fn handle_canvas_pointer(&mut self, ui: &Ui, response: &egui::Response, viewport: Rect) {
         if response.drag_started() || response.clicked() {
             if let Some(pointer) = response.interact_pointer_pos() {
-                if let Some(hit) = find_nearest_handle(&self.profile.nodes, pointer, viewport) {
+                if let Some(hit) = find_hit_target(&self.profile.nodes, pointer, viewport) {
                     self.selected_node = Some(hit.node_index);
                     if response.drag_started() {
                         self.drag_target = Some(hit);
                     }
+                } else if response.clicked() {
+                    self.selected_node = None;
+                    self.drag_target = None;
                 }
             }
+        }
+
+        if self.drag_target.is_some() {
+            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        } else if response.hovered()
+            && response
+                .hover_pos()
+                .is_some_and(|p| viewport.contains(p) && find_hit_target(&self.profile.nodes, p, viewport).is_some())
+        {
+            ui.ctx().set_cursor_icon(CursorIcon::Grab);
         }
 
         if response.dragged() {
@@ -639,7 +739,11 @@ impl KeymapperView {
                             if !bind.label.is_empty() {
                                 ui.label(RichText::new(format!("({})", bind.label)).color(pal.muted));
                             }
-                            if ui.small_button("x").clicked() {
+                            if ui
+                                .small_button("x")
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .clicked()
+                            {
                                 remove_idx = Some(idx);
                             }
                         });
@@ -673,7 +777,16 @@ impl KeymapperView {
                             .desired_width(64.0)
                             .hint_text("Label"),
                     );
-                    if ui.small_button("+ Bind").clicked() {
+                    let can_bind = !self.new_gamepad_target_key.trim().is_empty();
+                    let bind_resp = ui
+                        .add_enabled(can_bind, egui::Button::new("+ Bind").small())
+                        .on_disabled_hover_text("Enter a target key first.");
+                    let bind_resp = if can_bind {
+                        bind_resp.on_hover_cursor(CursorIcon::PointingHand)
+                    } else {
+                        bind_resp
+                    };
+                    if bind_resp.clicked() {
                         let target = self.new_gamepad_target_key.trim().to_string();
                         if !target.is_empty() {
                             self.profile.gamepad_bindings.push(GamepadBind {
@@ -712,16 +825,26 @@ impl KeymapperView {
 
                         ui.label(RichText::new("Orientation").color(pal.muted));
                         ui.horizontal_wrapped(|ui| {
-                            ui.selectable_value(
-                                &mut self.profile.orientation_portrait,
-                                true,
+                            if segmented_pill(
+                                ui,
+                                theme,
+                                self.profile.orientation_portrait,
                                 "Portrait (9:16)",
-                            );
-                            ui.selectable_value(
-                                &mut self.profile.orientation_portrait,
-                                false,
+                            )
+                            .clicked()
+                            {
+                                self.profile.orientation_portrait = true;
+                            }
+                            if segmented_pill(
+                                ui,
+                                theme,
+                                !self.profile.orientation_portrait,
                                 "Landscape (16:9)",
-                            );
+                            )
+                            .clicked()
+                            {
+                                self.profile.orientation_portrait = false;
+                            }
                         });
                         ui.end_row();
                     });
@@ -762,19 +885,31 @@ impl KeymapperView {
                             ui.end_row();
                             ui.label(RichText::new("Preset").color(pal.muted));
                             ui.horizontal_wrapped(|ui| {
-                                if ui.small_button("WASD").clicked() {
+                                if ui
+                                    .small_button("WASD")
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                    .clicked()
+                                {
                                     *up = "W".to_string();
                                     *down = "S".to_string();
                                     *left = "A".to_string();
                                     *right = "D".to_string();
                                 }
-                                if ui.small_button("ZQSD").clicked() {
+                                if ui
+                                    .small_button("ZQSD")
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                    .clicked()
+                                {
                                     *up = "Z".to_string();
                                     *down = "S".to_string();
                                     *left = "Q".to_string();
                                     *right = "D".to_string();
                                 }
-                                if ui.small_button("Arrows").clicked() {
+                                if ui
+                                    .small_button("Arrows")
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                    .clicked()
+                                {
                                     *up = "Up".to_string();
                                     *down = "Down".to_string();
                                     *left = "Left".to_string();
@@ -875,7 +1010,11 @@ impl KeymapperView {
             .default_open(true)
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("+ New Macro").clicked() {
+                    if ui
+                        .button("+ New Macro")
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .clicked()
+                    {
                         self.profile.macros.push(MacroSequence {
                             id: Uuid::new_v4(),
                             name: format!("Macro {}", self.profile.macros.len() + 1),
@@ -893,10 +1032,15 @@ impl KeymapperView {
                     let can_del = self
                         .selected_macro
                         .is_some_and(|i| i < self.profile.macros.len());
-                    if ui
+                    let del_macro_resp = ui
                         .add_enabled(can_del, egui::Button::new("Delete Macro"))
-                        .clicked()
-                    {
+                        .on_disabled_hover_text("Select a macro first.");
+                    let del_macro_resp = if can_del {
+                        del_macro_resp.on_hover_cursor(CursorIcon::PointingHand)
+                    } else {
+                        del_macro_resp
+                    };
+                    if del_macro_resp.clicked() {
                         if let Some(i) = self.selected_macro {
                             self.profile.macros.remove(i);
                             self.selected_macro = if self.profile.macros.is_empty() {
@@ -911,14 +1055,13 @@ impl KeymapperView {
                 ui.horizontal_wrapped(|ui| {
                     for (i, m) in self.profile.macros.iter().enumerate() {
                         let selected = self.selected_macro == Some(i);
-                        let label_color = if selected { pal.text } else { pal.muted };
-                        if ui
-                            .selectable_label(
-                                selected,
-                                RichText::new(format!("{} ({})", m.name, m.trigger_key))
-                                    .color(label_color),
-                            )
-                            .clicked()
+                        if segmented_pill(
+                            ui,
+                            theme,
+                            selected,
+                            &format!("{} ({})", m.name, m.trigger_key),
+                        )
+                        .clicked()
                         {
                             self.selected_macro = Some(i);
                         }
@@ -954,15 +1097,38 @@ impl KeymapperView {
                     });
 
                 ui.horizontal_wrapped(|ui| {
-                    if ui.small_button("+ Tap").clicked() {
+                    if ui
+                        .small_button("+ Tap")
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .clicked()
+                    {
                         macro_seq.steps.push(MacroStep::Tap {
                             pos: NormPos::new(0.5, 0.5),
                         });
                     }
-                    if ui.small_button("+ Wait").clicked() {
+                    if ui
+                        .small_button("+ Swipe")
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        macro_seq.steps.push(MacroStep::Swipe {
+                            start: NormPos::new(0.5, 0.65),
+                            end: NormPos::new(0.5, 0.45),
+                            duration_ms: 90,
+                        });
+                    }
+                    if ui
+                        .small_button("+ Wait")
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .clicked()
+                    {
                         macro_seq.steps.push(MacroStep::Wait { ms: 100 });
                     }
-                    if ui.small_button("+ Key").clicked() {
+                    if ui
+                        .small_button("+ Key")
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .clicked()
+                    {
                         macro_seq.steps.push(MacroStep::KeyPress {
                             key: "Space".to_string(),
                         });
@@ -1001,7 +1167,11 @@ impl KeymapperView {
                                 ui.add(egui::DragValue::new(ms).range(1..=10000).suffix("ms"));
                             }
                         }
-                        if ui.small_button("x").clicked() {
+                        if ui
+                            .small_button("x")
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .clicked()
+                        {
                             remove_step = Some(s_idx);
                         }
                     });
@@ -1202,6 +1372,66 @@ fn node_handle_pos(nodes: &[KeyBindNode], target: DragTarget) -> Option<NormPos>
     }
 }
 
+fn canvas_overlay_colors(
+    theme: &ThemeConfig,
+    has_bg_texture: bool,
+) -> (Color32, Color32, Color32, Color32) {
+    let pal = palette(theme);
+    let accent = rgba_to_color32(theme.accent);
+    if has_bg_texture {
+        let luminance = 0.299 * f32::from(accent.r())
+            + 0.587 * f32::from(accent.g())
+            + 0.114 * f32::from(accent.b());
+        let bright_accent = if luminance < 120.0 {
+            Color32::from_rgb(0x8A, 0xB0, 0xFF)
+        } else {
+            accent
+        };
+        (
+            Color32::from_rgb(0x25, 0x27, 0x2B),
+            bright_accent,
+            Color32::from_rgb(0xEC, 0xED, 0xEF),
+            Color32::from_rgb(0xA9, 0xAD, 0xB5),
+        )
+    } else {
+        (pal.surface, accent, pal.text, pal.muted)
+    }
+}
+
+fn compute_readout_box_width(available_width: f32, viewport_width: f32) -> f32 {
+    (available_width - 16.0)
+        .max(viewport_width)
+        .min(available_width)
+        .max(1.0)
+}
+
+fn find_hit_target(
+    nodes: &[KeyBindNode],
+    pointer: Pos2,
+    viewport: Rect,
+) -> Option<DragTarget> {
+    if let Some(hit) = find_nearest_handle(nodes, pointer, viewport) {
+        return Some(hit);
+    }
+
+    let min_dim = viewport.width().min(viewport.height());
+    let mut best: Option<(f32, usize)> = None;
+    for (idx, node) in nodes.iter().enumerate() {
+        if let KeyBindNode::WasdJoystick { center, radius, .. } = node {
+            let r_px = (radius * min_dim).max(24.0);
+            let dist = norm_to_screen(*center, viewport).distance(pointer);
+            if dist <= r_px && best.is_none_or(|(b_dist, _)| dist < b_dist) {
+                best = Some((dist, idx));
+            }
+        }
+    }
+
+    best.map(|(_, node_index)| DragTarget {
+        node_index,
+        handle: HandleKind::Primary,
+    })
+}
+
 fn find_nearest_handle(
     nodes: &[KeyBindNode],
     pointer: Pos2,
@@ -1232,7 +1462,7 @@ fn find_nearest_handle(
     best.map(|(_, target)| target)
 }
 
-fn gamepad_badge_for_key<'a>(bindings: &'a [GamepadBind], key: &str) -> Option<&'static str> {
+fn gamepad_badge_for_key(bindings: &[GamepadBind], key: &str) -> Option<&'static str> {
     bindings
         .iter()
         .find(|bind| bind.target_key.eq_ignore_ascii_case(key))
@@ -1362,5 +1592,62 @@ mod tests {
                 "Warning: 'Q' sits inside the movement stick.".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn find_hit_target_detects_joystick_body_and_empty_space() {
+        let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::new(360.0, 640.0));
+        let nodes = vec![
+            KeyBindNode::WasdJoystick {
+                up: "W".to_string(),
+                down: "S".to_string(),
+                left: "A".to_string(),
+                right: "D".to_string(),
+                center: NormPos::new(0.5, 0.78),
+                radius: 0.14,
+            },
+            KeyBindNode::Tap {
+                key: "Q".to_string(),
+                pos: NormPos::new(0.84, 0.76),
+                label: "Skill".to_string(),
+            },
+        ];
+
+        // Inside joystick radius (~50.4 px) but outside 22px handle center
+        let stick_center = norm_to_screen(NormPos::new(0.5, 0.78), viewport);
+        let stick_body_ptr = Pos2::new(stick_center.x + 35.0, stick_center.y);
+        assert_eq!(
+            find_hit_target(&nodes, stick_body_ptr, viewport),
+            Some(DragTarget {
+                node_index: 0,
+                handle: HandleKind::Primary,
+            })
+        );
+
+        // Empty canvas space returns None
+        let empty_ptr = norm_to_screen(NormPos::new(0.1, 0.1), viewport);
+        assert_eq!(find_hit_target(&nodes, empty_ptr, viewport), None);
+    }
+
+    #[test]
+    fn canvas_overlay_colors_stay_high_contrast_over_screenshot_in_light_mode() {
+        let light = ThemeConfig::clean_light();
+        let (surface, accent, text_primary, text_muted) = canvas_overlay_colors(&light, true);
+        assert_eq!(surface, Color32::from_rgb(0x25, 0x27, 0x2B));
+        assert_eq!(accent, Color32::from_rgb(0x8A, 0xB0, 0xFF));
+        assert_eq!(text_primary, Color32::from_rgb(0xEC, 0xED, 0xEF));
+        assert_eq!(text_muted, Color32::from_rgb(0xA9, 0xAD, 0xB5));
+
+        let (_, _, light_text, light_muted) = canvas_overlay_colors(&light, false);
+        let light_pal = palette(&light);
+        assert_eq!(light_text, light_pal.text);
+        assert_eq!(light_muted, light_pal.muted);
+    }
+
+    #[test]
+    fn clamped_readout_width_never_exceeds_available_width() {
+        assert_eq!(compute_readout_box_width(400.0, 220.0), 384.0);
+        assert_eq!(compute_readout_box_width(200.0, 220.0), 200.0);
+        assert_eq!(compute_readout_box_width(0.0, 120.0), 1.0);
     }
 }

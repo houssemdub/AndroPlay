@@ -6,7 +6,9 @@ use egui::{
     Stroke, Ui, Vec2,
 };
 
-use crate::theme_apply::{contrasting_text, palette, rgba_to_color32};
+use crate::theme_apply::{
+    contrasting_text, palette, rgba_to_color32, semantic, semantic_for_dark_mode,
+};
 
 /// Embedded AndroPlay PNG logo bytes (`assets/logo.png`).
 pub const LOGO_PNG_BYTES: &[u8] = include_bytes!("../../../assets/logo.png");
@@ -63,24 +65,59 @@ pub fn card_frame(theme: &ThemeConfig, selected: bool) -> Frame {
 }
 
 /// Renders the single high-contrast primary action button (`#ECEDEF` / `#17181B` in dark mode,
-/// `#1B1C1F` / `#ECEDEF` in light mode) with a `4px` corner radius.
+/// `#1B1C1F` / `#ECEDEF` in light mode) with smooth hover feedback, disabled styling, and a `4px` corner radius.
 pub fn primary_button(ui: &mut Ui, theme: &ThemeConfig, label: &str) -> Response {
-    let (fill, fg) = if theme.dark_mode {
-        (
-            Color32::from_rgb(0xEC, 0xED, 0xEF),
-            Color32::from_rgb(0x17, 0x18, 0x1B),
-        )
+    let pal = palette(theme);
+    let enabled = ui.is_enabled();
+
+    if !enabled {
+        let btn = egui::Button::new(RichText::new(label).color(pal.muted).strong())
+            .fill(pal.raised)
+            .stroke(Stroke::new(1.0_f32, pal.outline.gamma_multiply(0.35)))
+            .rounding(Rounding::same(4.0));
+        return ui.add(btn);
+    }
+
+    let (fill, hover_fill, active_fill, fg) = primary_button_colors(theme);
+    let resp = ui
+        .scope(|ui| {
+            let widgets = &mut ui.visuals_mut().widgets;
+            widgets.inactive.weak_bg_fill = fill;
+            widgets.inactive.bg_stroke = Stroke::NONE;
+            widgets.hovered.weak_bg_fill = hover_fill;
+            widgets.hovered.bg_stroke = Stroke::NONE;
+            widgets.active.weak_bg_fill = active_fill;
+            widgets.active.bg_stroke = Stroke::new(1.5_f32, pal.focus);
+
+            ui.add(
+                egui::Button::new(RichText::new(label).color(fg).strong())
+                    .rounding(Rounding::same(4.0)),
+            )
+        })
+        .inner;
+
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn primary_button_colors(theme: &ThemeConfig) -> (Color32, Color32, Color32, Color32) {
+    if theme.dark_mode {
+        let base = Color32::from_rgb(0xEC, 0xED, 0xEF);
+        let hover = if rgba_to_color32(theme.accent) == base {
+            rgba_to_color32(theme.accent_hover)
+        } else {
+            Color32::from_rgb(0xD6, 0xD9, 0xDF)
+        };
+        let active = Color32::from_rgb(0xC2, 0xC6, 0xCE);
+        let fg = Color32::from_rgb(0x17, 0x18, 0x1B);
+        (base, hover, active, fg)
     } else {
         (
             Color32::from_rgb(0x1B, 0x1C, 0x1F),
+            Color32::from_rgb(0x2F, 0x32, 0x37),
+            Color32::from_rgb(0x3E, 0x42, 0x49),
             Color32::from_rgb(0xEC, 0xED, 0xEF),
         )
-    };
-    let btn = egui::Button::new(RichText::new(label).color(fg).strong())
-        .fill(fill)
-        .stroke(Stroke::NONE)
-        .rounding(Rounding::same(4.0));
-    ui.add(btn)
+    }
 }
 
 /// Backwards-compatible alias for [`primary_button`].
@@ -93,17 +130,48 @@ pub fn pill_badge(ui: &mut Ui, text: &str, color: Color32, filled: bool) {
     status_badge(ui, "", text, color, filled);
 }
 
+/// Resolves `(fill, stroke, text)` colors for [`status_badge`], normalizing legacy
+/// dark-mode semantic pastels to high-contrast Light-mode [`SemanticColors`] when needed.
+fn status_badge_colors(
+    color: Color32,
+    dark_mode: bool,
+    filled: bool,
+) -> (Color32, Color32, Color32) {
+    let dark_sem = semantic_for_dark_mode(true);
+    let active_sem = semantic_for_dark_mode(dark_mode);
+    let resolved = if !dark_mode {
+        if color == dark_sem.running {
+            active_sem.running
+        } else if color == dark_sem.warn {
+            active_sem.warn
+        } else if color == dark_sem.danger {
+            active_sem.danger
+        } else if color == dark_sem.focus {
+            active_sem.focus
+        } else {
+            color
+        }
+    } else {
+        color
+    };
+
+    if filled {
+        (resolved, resolved, contrasting_text(resolved))
+    } else {
+        let fill_alpha = if dark_mode { 28 } else { 18 };
+        let stroke_alpha = if dark_mode { 170 } else { 180 };
+        (
+            Color32::from_rgba_unmultiplied(resolved.r(), resolved.g(), resolved.b(), fill_alpha),
+            Color32::from_rgba_unmultiplied(resolved.r(), resolved.g(), resolved.b(), stroke_alpha),
+            resolved,
+        )
+    }
+}
+
 /// Renders a status badge combining an explicit glyph, text label, and color with a `4px` radius.
 pub fn status_badge(ui: &mut Ui, glyph: &str, label: &str, color: Color32, filled: bool) {
-    let (fill, stroke_col, text_col) = if filled {
-        (color, color, contrasting_text(color))
-    } else {
-        (
-            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 28),
-            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 170),
-            color,
-        )
-    };
+    let (fill, stroke_col, text_col) =
+        status_badge_colors(color, ui.visuals().dark_mode, filled);
 
     let content = if glyph.is_empty() {
         label.to_string()
@@ -160,7 +228,7 @@ pub fn segmented_pill(ui: &mut Ui, theme: &ThemeConfig, selected: bool, label: &
         .stroke(Stroke::new(1.0_f32, border))
         .rounding(Rounding::same(4.0));
 
-    ui.add(btn)
+    ui.add(btn).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Renders a clean sentence-case section heading without bracketed tags.
@@ -199,6 +267,8 @@ pub fn core_affinity_grid(
     let accent = rgba_to_color32(theme.accent);
     let surface = rgba_to_color32(theme.bg_primary);
     let muted = rgba_to_color32(theme.text_muted);
+    let hint_id = ui.make_persistent_id("core_affinity_last_core_hint_until");
+    let now = ui.input(|i| i.time);
 
     let cols = 8usize;
     egui::Grid::new("core_affinity_chips_grid")
@@ -207,6 +277,7 @@ pub fn core_affinity_grid(
             for idx in 0..total {
                 let bit = 1u64 << idx;
                 let active = (*mask & bit) != 0;
+                let is_last_active = active && (*mask & !bit) == 0;
 
                 let (fill, border, text_col) = if active {
                     (accent, accent, contrasting_text(accent))
@@ -229,11 +300,17 @@ pub fn core_affinity_grid(
                 .rounding(Rounding::same(4.0))
                 .min_size(Vec2::new(38.0, 24.0));
 
-                if ui.add(chip).clicked() {
+                let mut resp = ui.add(chip).on_hover_cursor(egui::CursorIcon::PointingHand);
+                if is_last_active {
+                    resp = resp.on_hover_text("At least 1 CPU core must remain active");
+                }
+                if resp.clicked() {
                     let toggled = *mask ^ bit;
                     // Keep at least one core enabled so the affinity mask stays valid.
                     if toggled != 0 {
                         *mask = toggled;
+                    } else {
+                        ui.ctx().data_mut(|d| d.insert_temp(hint_id, now + 2.5));
                     }
                 }
 
@@ -242,6 +319,19 @@ pub fn core_affinity_grid(
                 }
             }
         });
+
+    let hint_until = ui
+        .ctx()
+        .data(|d| d.get_temp::<f64>(hint_id))
+        .unwrap_or(0.0);
+    if now < hint_until {
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new("At least 1 CPU core must remain active.")
+                .size(11.5)
+                .color(semantic(theme).warn),
+        );
+    }
 }
 
 /// Formats a compact single-line GPU name for HUD pills.
@@ -441,5 +531,20 @@ mod tests {
         assert_eq!(p_core_mask(64, 64), u64::MAX);
         // Degenerate zero inputs
         assert_eq!(p_core_mask(0, 0), 0x1);
+    }
+
+    #[test]
+    fn status_badge_colors_normalizes_dark_pastels_in_light_mode() {
+        let dark_sem = semantic_for_dark_mode(true);
+        let light_sem = semantic_for_dark_mode(false);
+
+        let (_, _, dark_text) = status_badge_colors(dark_sem.running, true, false);
+        assert_eq!(dark_text, dark_sem.running);
+
+        let (_, _, light_text) = status_badge_colors(dark_sem.running, false, false);
+        assert_eq!(light_text, light_sem.running);
+
+        let (_, _, light_warn) = status_badge_colors(dark_sem.warn, false, false);
+        assert_eq!(light_warn, light_sem.warn);
     }
 }

@@ -9,6 +9,8 @@ use chrono::{DateTime, Local, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::theme::AppearanceMode;
+
 /// Virtualization or bridge backend used to run an Android instance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum BackendKind {
@@ -664,6 +666,9 @@ pub fn format_last_used(dt: Option<DateTime<Utc>>) -> String {
 pub struct AppConfig {
     /// Name of the active UI theme preset or custom theme.
     pub active_theme_name: String,
+    /// Preferred UI appearance mode (`System`, `Light`, or `Dark`).
+    #[serde(default)]
+    pub appearance_mode: AppearanceMode,
     /// Root directory for AndroPlay data.
     pub data_dir: PathBuf,
     /// Directory where instance disk images and AVDs are stored.
@@ -726,6 +731,7 @@ impl Default for AppConfig {
         let data_dir = Self::default_data_dir();
         Self {
             active_theme_name: "Graphite".to_string(),
+            appearance_mode: AppearanceMode::default(),
             instances_dir: data_dir.join("instances"),
             profiles_dir: data_dir.join("profiles"),
             data_dir,
@@ -811,6 +817,7 @@ mod tests {
         assert!(loaded_missing.instances.is_empty());
 
         let mut cfg = AppConfig::default();
+        cfg.appearance_mode = AppearanceMode::Light;
         cfg.instances
             .push(InstanceConfig::create_preset_gaming_portrait("Gaming 1"));
         cfg.close_to_tray = true;
@@ -818,6 +825,18 @@ mod tests {
 
         let reloaded = AppConfig::load_or_default(&config_path).unwrap();
         assert_eq!(cfg, reloaded);
+
+        // Legacy TOML without appearance_mode defaults to AppearanceMode::System.
+        let legacy_toml = r#"
+active_theme_name = "Graphite"
+data_dir = "C:\\AndroPlay"
+instances_dir = "C:\\AndroPlay\\instances"
+profiles_dir = "C:\\AndroPlay\\profiles"
+auto_boost_priority = true
+close_to_tray = false
+"#;
+        let legacy_cfg: AppConfig = toml::from_str(legacy_toml).unwrap();
+        assert_eq!(legacy_cfg.appearance_mode, AppearanceMode::System);
 
         let _ = fs::remove_dir_all(&temp_dir);
     }

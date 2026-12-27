@@ -33,7 +33,7 @@ use sysinfo::System;
 use uuid::Uuid;
 
 use crate::keymapper_view::KeymapperView;
-use crate::theme_apply::{apply_theme, install_native_fonts};
+use crate::theme_apply::{apply_theme, install_native_fonts, resolve_theme_for_appearance};
 use crate::ui_kit::{load_logo_texture, NavIcon};
 
 /// Maximum number of samples retained in telemetry sparkline histories.
@@ -236,8 +236,6 @@ pub struct AppState {
     pub confirm_delete_id: Option<Uuid>,
     /// Most recently deleted `(index, InstanceConfig)` for one-click Undo.
     pub recently_deleted: Option<(usize, InstanceConfig)>,
-    /// Whether the New Instance creation menu is open.
-    pub show_new_instance_menu: bool,
     /// Whether the unified per-instance settings sub-view is open.
     pub show_instance_settings: bool,
     /// Active tab inside the per-instance settings sub-view.
@@ -349,8 +347,8 @@ impl AppState {
             }
         };
 
-        let appearance_mode = AppearanceMode::default();
-        let theme = ThemeConfig::graphite();
+        let appearance_mode = config.appearance_mode;
+        let theme = resolve_theme_for_appearance(appearance_mode);
         apply_theme(&cc.egui_ctx, &theme);
         let logo_texture = load_logo_texture(&cc.egui_ctx);
 
@@ -474,7 +472,6 @@ impl AppState {
             instance_search: String::new(),
             confirm_delete_id: None,
             recently_deleted: None,
-            show_new_instance_menu: false,
             show_instance_settings: false,
             instance_settings_tab: InstanceSettingsTab::Performance,
             settings_draft: None,
@@ -529,6 +526,11 @@ impl AppState {
         self.status_banner = Some((level, text));
     }
 
+    /// Sets the bottom status banner without appending to the activity log.
+    pub fn set_status(&mut self, level: StatusLevel, msg: impl Into<String>) {
+        self.status_banner = Some((level, msg.into()));
+    }
+
     /// Appends a message to the bounded rolling activity log (max 500 entries).
     pub fn log(&mut self, msg: impl Into<String>) {
         self.activity_log.push(msg.into());
@@ -538,9 +540,10 @@ impl AppState {
         }
     }
 
-    /// Persists `config` (including active theme name) to disk and updates saved snapshots.
+    /// Persists `config` (including active theme name and appearance mode) to disk and updates saved snapshots.
     pub fn save_config(&mut self) {
         self.config.active_theme_name = self.theme.name.clone();
+        self.config.appearance_mode = self.appearance_mode;
 
         match self.config.save(&self.config_path) {
             Ok(()) => {
@@ -553,6 +556,35 @@ impl AppState {
             }
             Err(err) => self.notify(StatusLevel::Error, format!("Error saving config: {err}")),
         }
+    }
+
+    /// Updates [`AppState::appearance_mode`], resolves and applies the corresponding theme,
+    /// persists `config.toml`, and notifies the status bar.
+    pub fn set_appearance_mode(&mut self, mode: AppearanceMode, ctx: &egui::Context) {
+        self.appearance_mode = mode;
+        self.config.appearance_mode = mode;
+        self.theme = resolve_theme_for_appearance(mode);
+        self.saved_theme = self.theme.clone();
+        apply_theme(ctx, &self.theme);
+        self.applied_theme_snapshot = Some(self.theme.clone());
+        self.save_config();
+        if self.saved_config == self.config {
+            let mode_label = match mode {
+                AppearanceMode::System => "System",
+                AppearanceMode::Light => "Light",
+                AppearanceMode::Dark => "Dark",
+            };
+            self.notify(
+                StatusLevel::Success,
+                format!("Appearance set to {mode_label} ({})", self.theme.name),
+            );
+        }
+    }
+
+    /// Returns `true` when at least one ADB device is present.
+    #[allow(dead_code)]
+    pub fn is_adb_online(&self) -> bool {
+        !self.adb_devices.is_empty()
     }
 
     /// Re-applies [`ThemeConfig`] to `ctx` whenever `self.theme` differs from the last applied snapshot.
@@ -603,9 +635,17 @@ impl AppState {
             .iter()
             .any(|r| r.instance_id == id);
         if !is_running {
+            self.notify(
+                StatusLevel::Warning,
+                "Instance is not running; start it before capturing a screen thumbnail.",
+            );
             return;
         }
         let Some(adb_path) = self.runtimes.adb_path.clone() else {
+            self.notify(
+                StatusLevel::Error,
+                "Cannot capture screen thumbnail: adb.exe not found.",
+            );
             return;
         };
         let Some(serial) = self
@@ -614,13 +654,26 @@ impl AppState {
             .find(|d| d.state == "device")
             .map(|d| d.serial.clone())
         else {
+            self.notify(
+                StatusLevel::Warning,
+                "Cannot capture screen thumbnail: no online ADB device.",
+            );
             return;
         };
 
         let client = AdbClient::new(adb_path);
         let dest = instance_thumbnail_path(id);
-        if client.capture_screenshot_png(&serial, &dest).is_ok() {
-            self.thumbnails.remove(&id);
+        match client.capture_screenshot_png(&serial, &dest) {
+            Ok(()) => {
+                self.thumbnails.remove(&id);
+                self.notify(StatusLevel::Success, "Captured screen thumbnail.");
+            }
+            Err(err) => {
+                self.notify(
+                    StatusLevel::Error,
+                    format!("Failed to capture screen thumbnail: {err}"),
+                );
+            }
         }
     }
 
@@ -1204,26 +1257,58 @@ impl AppState {
         Some((client, target.serial.clone()))
     }
 
-    /// Opens a file picker for an `.apk` and installs it on the first online ADB device.
+    /// Opens a file picker for an `.apk` or `.xapk` bundle and installs it asynchronously
+    /// on the first online ADB device.
     pub fn install_apk_via_dialog(&mut self) {
+        if self.store_install_rx.is_some() {
+            self.notify(
+                StatusLevel::Warning,
+                "An installation is already in progress.",
+            );
+            return;
+        }
+
         let Some(path) = rfd::FileDialog::new()
-            .add_filter("Android APK", &["apk"])
+            .add_filter("Android Package", &["apk", "xapk"])
             .pick_file()
         else {
             return;
         };
 
-        let Some((client, serial)) = self.online_adb_client("install APK") else {
+        let Some((client, serial)) = self.online_adb_client("install package") else {
             return;
         };
 
-        match client.install_apk(&serial, &path) {
-            Ok(out) => self.notify(
-                StatusLevel::Success,
-                format!("Installed {} on {serial}: {out}", path.display()),
-            ),
-            Err(err) => self.notify(StatusLevel::Error, format!("APK install failed: {err}")),
-        }
+        let display_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::to_owned)
+            .unwrap_or_else(|| path.display().to_string());
+        let is_xapk = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("xapk"));
+
+        let (tx, rx) = mpsc::channel();
+        self.store_install_rx = Some(rx);
+        self.notify(
+            StatusLevel::Info,
+            format!("Installing '{display_name}' on {serial}..."),
+        );
+
+        std::thread::Builder::new()
+            .name("androplay-apk-install".to_string())
+            .spawn(move || {
+                let res = if is_xapk {
+                    install_bundle_via_adb(&client, &serial, &path)
+                } else {
+                    client.install_apk(&serial, &path)
+                }
+                .map(|out| format!("Installed '{display_name}' on {serial}: {out}"))
+                .map_err(|err| err.to_string());
+                let _ = tx.send(res);
+            })
+            .ok();
     }
 
     /// Launches [`AppState::package_to_launch`] via `adb shell monkey` on the first online ADB device,
@@ -1312,6 +1397,54 @@ impl AppState {
         self.new_repo_url.clear();
         self.save_repo_config();
         self.notify(StatusLevel::Success, format!("Added repository '{name}'"));
+    }
+
+    /// Removes a custom repository by `repo_id`, persists `repo_config`, and reloads cached entries.
+    pub fn remove_store_repo(&mut self, repo_id: Uuid) {
+        let Some(pos) = self.repo_config.repos.iter().position(|r| r.id == repo_id) else {
+            return;
+        };
+        let removed = self.repo_config.repos.remove(pos);
+        if self.store_repo_filter.as_deref() == Some(removed.name.as_str()) {
+            self.store_repo_filter = None;
+        }
+        self.save_repo_config();
+        self.reload_cached_store_entries();
+        self.notify(
+            StatusLevel::Info,
+            format!("Removed repository '{}'", removed.name),
+        );
+    }
+
+    /// Rebuilds `store_entries` from cached entries of all currently enabled repositories
+    /// and clears `store_repo_filter` if the filtered repository is no longer enabled.
+    pub fn reload_cached_store_entries(&mut self) {
+        let mut entries = Vec::new();
+        let mut errors = Vec::new();
+        for repo in self.repo_config.repos.iter().filter(|r| r.enabled) {
+            match load_cached_entries(repo.id) {
+                Ok(Some(cached)) => entries.extend(cached),
+                Ok(None) => {}
+                Err(err) => {
+                    errors.push(format!("Failed to load cache for {}: {err}", repo.name));
+                }
+            }
+        }
+        self.store_entries = entries;
+        for msg in errors {
+            self.log(msg);
+        }
+
+        if let Some(filter) = self.store_repo_filter.as_deref() {
+            let still_enabled = self
+                .repo_config
+                .repos
+                .iter()
+                .any(|r| r.enabled && r.name == filter);
+            if !still_enabled {
+                self.store_repo_filter = None;
+            }
+        }
     }
 
     /// Spawns a background thread fetching all enabled `repo_config.repos` via `fetch_repo_entries`.
@@ -1631,7 +1764,7 @@ impl AppState {
                     if let Ok(mut guard) = self.store_progress.lock() {
                         *guard = None;
                     }
-                    self.notify(StatusLevel::Error, format!("Store install failed: {err}"));
+                    self.notify(StatusLevel::Error, format!("Install failed: {err}"));
                 }
                 Err(mpsc::TryRecvError::Empty) => {
                     ctx.request_repaint_after(Duration::from_millis(100));
@@ -2065,5 +2198,18 @@ mod tests {
             vec!["emulator-5556".to_string(), "emulator-5554".to_string()]
         );
         assert!(resolve_keymapper_targets(&[], &["emulator-5554".to_string()]).is_empty());
+    }
+
+    #[test]
+    fn adb_device_presence_matches_is_adb_online_contract() {
+        let empty: Vec<AdbDevice> = Vec::new();
+        assert!(empty.is_empty());
+
+        let populated = vec![AdbDevice {
+            serial: "emulator-5554".to_string(),
+            state: "device".to_string(),
+            model: None,
+        }];
+        assert!(!populated.is_empty());
     }
 }

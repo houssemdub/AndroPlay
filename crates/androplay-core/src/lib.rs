@@ -20,4 +20,4 @@ pub use hardware::{
     apply_process_tuning, estimate_admission, probe_host_hardware, set_background_efficiency,
     AdmissionEstimate, GpuAdapterInfo, HostHardwareInfo, JobObjectGuard,
 };
-pub use theme::{AppearanceMode, ThemeConfig};
+pub use theme::{detect_windows_dark_mode, AppearanceMode, ThemeConfig};

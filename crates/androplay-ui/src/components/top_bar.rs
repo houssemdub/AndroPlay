@@ -1,14 +1,15 @@
 //! Quiet 44px top command bar with breadcrumbs, capacity text, and optional Hz mismatch notice.
 
 use androplay_core::{AdmissionEstimate, FpsCap};
-use egui::{Align, Frame, Label, Layout, Margin, RichText, Stroke, Vec2};
+use egui::{Align, FontId, Frame, Label, Layout, Margin, RichText, Stroke, Vec2};
 
-use crate::state::{AppState, NavTab, AMBER};
-use crate::theme_apply::palette;
+use crate::state::{AppState, NavTab};
+use crate::theme_apply::{palette, semantic};
 
 /// Renders the fixed 44px top bar with breadcrumb navigation and quiet capacity info.
 pub fn render_top_bar(state: &mut AppState, ctx: &egui::Context) {
     let pal = palette(&state.theme);
+    let sem = semantic(&state.theme);
     let border = pal.outline.gamma_multiply(0.35);
 
     egui::TopBottomPanel::top("top_command_bar")
@@ -25,7 +26,7 @@ pub fn render_top_bar(state: &mut AppState, ctx: &egui::Context) {
 
                 let admission = state.admission_estimate_for_selected();
                 let (cap_text, cap_is_warn) = capacity_text(&admission);
-                let cap_color = if cap_is_warn { AMBER } else { pal.muted };
+                let cap_color = if cap_is_warn { sem.warn } else { pal.muted };
                 ui.label(RichText::new(cap_text).size(12.0).color(cap_color))
                     .on_hover_text(format!(
                         "{} MB free of {} MB ({} MB per instance)",
@@ -38,12 +39,33 @@ pub fn render_top_bar(state: &mut AppState, ctx: &egui::Context) {
                     if let Some(notice) =
                         hz_mismatch_notice(inst.fps_cap, state.host_info.primary_refresh_hz)
                     {
-                        ui.label(RichText::new(notice).size(12.0).color(AMBER));
+                        const MIN_BREADCRUMB_WIDTH: f32 = 250.0;
+                        let max_notice_w = (ui.available_width() - MIN_BREADCRUMB_WIDTH).max(0.0);
+                        let natural_w = ui
+                            .fonts(|f| {
+                                f.layout_no_wrap(
+                                    notice.clone(),
+                                    FontId::proportional(12.0),
+                                    sem.warn,
+                                )
+                                .size()
+                                .x
+                            });
+                        let alloc_w = natural_w.min(max_notice_w);
+                        if alloc_w >= 48.0 {
+                            ui.allocate_ui(Vec2::new(alloc_w, ui.available_height()), |ui| {
+                                ui.add(
+                                    Label::new(RichText::new(&notice).size(12.0).color(sem.warn))
+                                        .truncate(),
+                                )
+                                .on_hover_text(&notice);
+                            });
+                        }
                     }
                 }
 
                 // Allocate remaining left width so branding/breadcrumb truncate cleanly.
-                let remaining = ui.available_size();
+                let remaining = ui.available_size().max(Vec2::ZERO);
                 ui.allocate_ui_with_layout(
                     remaining,
                     Layout::left_to_right(Align::Center),

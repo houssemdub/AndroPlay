@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use androplay_core::ThemeConfig;
+use androplay_core::{detect_windows_dark_mode, AppearanceMode, ThemeConfig};
 use egui::{
     Color32, FontData, FontDefinitions, FontFamily, FontId, Margin, Rounding, Stroke, Style,
     TextStyle, Vec2, Visuals,
@@ -162,6 +162,59 @@ pub fn palette(theme: &ThemeConfig) -> Palette {
     }
 }
 
+/// Contrast-aware semantic status colors for Dark and Light themes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SemanticColors {
+    /// Positive / running / ready state color.
+    pub running: Color32,
+    /// Warning / caution / mismatch notice color.
+    pub warn: Color32,
+    /// Error / failure / destructive action color.
+    pub danger: Color32,
+    /// Informational / active focus accent color.
+    pub focus: Color32,
+}
+
+/// Returns WCAG-compliant [`SemanticColors`] for `theme.dark_mode`.
+pub fn semantic(theme: &ThemeConfig) -> SemanticColors {
+    semantic_for_dark_mode(theme.dark_mode)
+}
+
+/// Returns [`SemanticColors`] for the given `dark_mode` boolean.
+pub const fn semantic_for_dark_mode(dark_mode: bool) -> SemanticColors {
+    if dark_mode {
+        SemanticColors {
+            running: Color32::from_rgb(0x5B, 0xC9, 0x8C),
+            warn: Color32::from_rgb(0xE2, 0xA9, 0x3B),
+            danger: Color32::from_rgb(0xF0, 0x80, 0x7A),
+            focus: Color32::from_rgb(0x8A, 0xB0, 0xFF),
+        }
+    } else {
+        SemanticColors {
+            running: Color32::from_rgb(0x15, 0x80, 0x3D),
+            warn: Color32::from_rgb(0xB4, 0x53, 0x09),
+            danger: Color32::from_rgb(0xB9, 0x1C, 0x1C),
+            focus: Color32::from_rgb(0x1D, 0x4E, 0xD8),
+        }
+    }
+}
+
+/// Resolves the [`ThemeConfig`] for an [`AppearanceMode`], probing the Windows
+/// `AppsUseLightTheme` preference when `mode == AppearanceMode::System`.
+pub fn resolve_theme_for_appearance(mode: AppearanceMode) -> ThemeConfig {
+    match mode {
+        AppearanceMode::Light => ThemeConfig::clean_light(),
+        AppearanceMode::Dark => ThemeConfig::graphite(),
+        AppearanceMode::System => {
+            if detect_windows_dark_mode() {
+                ThemeConfig::graphite()
+            } else {
+                ThemeConfig::clean_light()
+            }
+        }
+    }
+}
+
 /// Builds an [`egui::Visuals`] configuration from a [`ThemeConfig`].
 pub fn build_visuals(theme: &ThemeConfig) -> Visuals {
     let mut visuals = if theme.dark_mode {
@@ -214,9 +267,9 @@ pub fn build_visuals(theme: &ThemeConfig) -> Visuals {
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, pal.text);
     visuals.widgets.hovered.rounding = widget_rounding;
 
-    visuals.widgets.active.bg_fill = pal.focus;
+    visuals.widgets.active.bg_fill = pal.raised;
     visuals.widgets.active.weak_bg_fill = pal.raised;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, pal.focus);
+    visuals.widgets.active.bg_stroke = Stroke::new(1.5_f32, pal.focus);
     visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, pal.text);
     visuals.widgets.active.rounding = widget_rounding;
 
@@ -267,6 +320,15 @@ pub fn apply_theme(ctx: &egui::Context, theme: &ThemeConfig) {
         style.spacing.button_padding = Vec2::new(12.0, 6.0);
         style.spacing.interact_size = Vec2::new(40.0, 26.0);
     }
+
+    style.spacing.scroll = egui::style::ScrollStyle {
+        floating: false,
+        bar_width: 8.0,
+        handle_min_length: 28.0,
+        bar_inner_margin: 2.0,
+        bar_outer_margin: 2.0,
+        ..Default::default()
+    };
 
     ctx.set_theme(if theme.dark_mode {
         egui::Theme::Dark
@@ -347,5 +409,71 @@ mod tests {
     fn rgba_roundtrips_cleanly() {
         let rgba = [12, 34, 56, 255];
         assert_eq!(color32_to_rgba(rgba_to_color32(rgba)), rgba);
+    }
+
+    fn relative_luminance(c: Color32) -> f32 {
+        let chan = |v: u8| {
+            let s = f32::from(v) / 255.0;
+            if s <= 0.03928 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * chan(c.r()) + 0.7152 * chan(c.g()) + 0.0722 * chan(c.b())
+    }
+
+    fn wcag_contrast(fg: Color32, bg: Color32) -> f32 {
+        let l1 = relative_luminance(fg);
+        let l2 = relative_luminance(bg);
+        let (hi, lo) = if l1 > l2 { (l1, l2) } else { (l2, l1) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn semantic_colors_meet_wcag_contrast_in_dark_and_light_modes() {
+        for theme in [ThemeConfig::graphite(), ThemeConfig::clean_light()] {
+            let pal = palette(&theme);
+            let sem = semantic(&theme);
+            for c in [sem.running, sem.warn, sem.danger, sem.focus] {
+                assert!(
+                    wcag_contrast(c, pal.surface) >= 4.5,
+                    "semantic color {c:?} failed 4.5:1 on surface {:?} (dark={})",
+                    pal.surface,
+                    theme.dark_mode
+                );
+                assert!(
+                    wcag_contrast(c, pal.bg) >= 4.5,
+                    "semantic color {c:?} failed 4.5:1 on bg {:?} (dark={})",
+                    pal.bg,
+                    theme.dark_mode
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn active_widget_visuals_maintain_high_contrast_and_explicit_scrollbars() {
+        let theme = ThemeConfig::graphite();
+        let pal = palette(&theme);
+        let vis = build_visuals(&theme);
+        assert_eq!(vis.widgets.active.bg_fill, pal.raised);
+        assert_eq!(vis.widgets.active.bg_stroke, Stroke::new(1.5_f32, pal.focus));
+        assert_eq!(vis.widgets.active.fg_stroke, Stroke::new(1.0_f32, pal.text));
+        assert!(wcag_contrast(pal.text, pal.raised) >= 4.5);
+
+        let ctx = egui::Context::default();
+        apply_theme(&ctx, &theme);
+        let style = ctx.style();
+        assert!(!style.spacing.scroll.floating);
+        assert!((style.spacing.scroll.bar_width - 8.0).abs() < f32::EPSILON);
+        assert!((style.spacing.scroll.handle_min_length - 28.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn resolve_theme_for_appearance_maps_modes() {
+        assert!(!resolve_theme_for_appearance(AppearanceMode::Light).dark_mode);
+        assert!(resolve_theme_for_appearance(AppearanceMode::Dark).dark_mode);
+        let _ = resolve_theme_for_appearance(AppearanceMode::System);
     }
 }

@@ -4,15 +4,15 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use androplay_core::{AppearanceMode, HostHardwareInfo, ThemeConfig};
+use androplay_core::{AppearanceMode, HostHardwareInfo};
 use androplay_vmm::{CheckStatus, DoctorReport};
 use egui::{Color32, FontFamily, FontId, Layout, RichText, TextEdit, Ui};
 
 use crate::state::{AppState, LogFilter, StatusLevel, AMBER, GREEN, RED};
-use crate::theme_apply::{apply_theme, rgba_to_color32};
+use crate::theme_apply::rgba_to_color32;
 use crate::ui_kit::{
-    accent_button, card_frame, page_header, pill_badge, section_header, segmented_pill,
-    status_badge, subtle_divider,
+    accent_button, card_frame, compact_gpu_label, page_header, pill_badge, section_header,
+    segmented_pill, status_badge, subtle_divider,
 };
 
 /// Semantic severity category derived from an activity log line.
@@ -38,23 +38,21 @@ pub fn render_settings_view(state: &mut AppState, ui: &mut Ui) {
     );
     ui.add_space(10.0);
 
-    render_appearance_card(state, ui);
-    ui.add_space(10.0);
+    egui::ScrollArea::vertical()
+        .id_salt("settings_page_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            render_appearance_card(state, ui);
+            ui.add_space(10.0);
 
-    render_system_doctor_card(state, ui);
-    ui.add_space(10.0);
+            render_system_doctor_card(state, ui);
+            ui.add_space(10.0);
 
-    render_runtime_health_matrix(state, ui);
-    ui.add_space(10.0);
+            render_runtime_health_matrix(state, ui);
+            ui.add_space(10.0);
 
-    render_terminal_log_console(state, ui);
-}
-
-fn theme_for_appearance_mode(mode: AppearanceMode) -> ThemeConfig {
-    match mode {
-        AppearanceMode::Light => ThemeConfig::clean_light(),
-        AppearanceMode::System | AppearanceMode::Dark => ThemeConfig::graphite(),
-    }
+            render_terminal_log_console(state, ui);
+        });
 }
 
 fn render_appearance_card(state: &mut AppState, ui: &mut Ui) {
@@ -87,12 +85,7 @@ fn render_appearance_card(state: &mut AppState, ui: &mut Ui) {
     });
 
     if let Some(mode) = selected_mode {
-        state.appearance_mode = mode;
-        state.theme = theme_for_appearance_mode(mode);
-        state.saved_theme = state.theme.clone();
-        apply_theme(ui.ctx(), &state.theme);
-        state.applied_theme_snapshot = Some(state.theme.clone());
-        state.save_config();
+        state.set_appearance_mode(mode, ui.ctx());
     }
 }
 
@@ -114,7 +107,7 @@ fn check_status_badge(status: CheckStatus) -> (&'static str, Color32) {
     }
 }
 
-/// Returns the Windows GPU preference button label using the detected discrete GPU name.
+/// Returns the Windows GPU preference button label using the compacted detected discrete GPU name.
 pub fn discrete_gpu_button_label(host_info: &HostHardwareInfo) -> String {
     let gpu_name = host_info
         .gpu_adapters
@@ -123,7 +116,8 @@ pub fn discrete_gpu_button_label(host_info: &HostHardwareInfo) -> String {
         .map(|g| g.name.as_str())
         .or_else(|| host_info.gpu_names.first().map(|s| s.as_str()))
         .unwrap_or("discrete GPU");
-    format!("Always use the {gpu_name}")
+    let compact = compact_gpu_label(gpu_name);
+    format!("Always use {compact}")
 }
 
 fn render_system_doctor_card(state: &mut AppState, ui: &mut Ui) {
@@ -136,7 +130,7 @@ fn render_system_doctor_card(state: &mut AppState, ui: &mut Ui) {
     let gpu_btn_label = discrete_gpu_button_label(&state.host_info);
 
     card_frame(&theme, false).show(ui, |ui| {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             section_header(ui, &theme, "", "System Doctor");
             ui.add_space(6.0);
             let (health_label, health_color) = doctor_health_badge(&state.doctor_report);
@@ -152,10 +146,21 @@ fn render_system_doctor_card(state: &mut AppState, ui: &mut Ui) {
                 .color(muted),
             );
 
-            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                if accent_button(ui, &theme, "Re-run checks").clicked() {
-                    rerun_clicked = true;
-                }
+            let est_buttons_width = (gpu_btn_label.len() as f32 * 7.2 + 24.0) + 120.0;
+            if ui.available_width() >= est_buttons_width {
+                ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                    if accent_button(ui, &theme, "Re-run checks").clicked() {
+                        rerun_clicked = true;
+                    }
+                    if ui
+                        .button(&gpu_btn_label)
+                        .on_hover_text("Set Windows High-Performance GPU preference for emulators")
+                        .clicked()
+                    {
+                        pin_gpu_clicked = true;
+                    }
+                });
+            } else {
                 if ui
                     .button(&gpu_btn_label)
                     .on_hover_text("Set Windows High-Performance GPU preference for emulators")
@@ -163,7 +168,10 @@ fn render_system_doctor_card(state: &mut AppState, ui: &mut Ui) {
                 {
                     pin_gpu_clicked = true;
                 }
-            });
+                if accent_button(ui, &theme, "Re-run checks").clicked() {
+                    rerun_clicked = true;
+                }
+            }
         });
 
         subtle_divider(ui, &theme);
@@ -246,6 +254,13 @@ fn render_runtime_health_matrix(state: &mut AppState, ui: &mut Ui) {
     let mut refresh_clicked = false;
     let mut install_qemu_clicked = false;
     let installing_qemu = state.qemu_install_rx.is_some();
+    let qemu_installed = state.runtimes.qemu_path.is_some();
+    let can_install_qemu = !installing_qemu && state.runtimes.qemu_path.is_none();
+    let install_qemu_tip = if qemu_installed {
+        "QEMU is already installed."
+    } else {
+        "Installing QEMU..."
+    };
 
     card_frame(&theme, false).show(ui, |ui| {
         ui.horizontal(|ui| {
@@ -257,7 +272,8 @@ fn render_runtime_health_matrix(state: &mut AppState, ui: &mut Ui) {
                     "Install QEMU"
                 };
                 if ui
-                    .add_enabled(!installing_qemu, egui::Button::new(install_label))
+                    .add_enabled(can_install_qemu, egui::Button::new(install_label))
+                    .on_disabled_hover_text(install_qemu_tip)
                     .clicked()
                 {
                     install_qemu_clicked = true;
@@ -270,65 +286,71 @@ fn render_runtime_health_matrix(state: &mut AppState, ui: &mut Ui) {
 
         subtle_divider(ui, &theme);
 
-        egui::Grid::new("runtime_health_matrix_grid")
-            .num_columns(5)
-            .spacing([12.0, 8.0])
-            .striped(true)
+        let path_width = (ui.available_width() - 420.0).max(120.0);
+        egui::ScrollArea::horizontal()
+            .id_salt("runtime_health_grid_scroll")
             .show(ui, |ui| {
-                for (name, ready, path, fallback_text) in &rows {
-                    ui.label(
-                        RichText::new(*name)
-                            .color(rgba_to_color32(theme.text_primary))
-                            .strong(),
-                    );
-
-                    if *ready {
-                        status_badge(ui, "✓", "Ready", GREEN, false);
-                    } else {
-                        status_badge(ui, "✕", "Missing", AMBER, false);
-                    }
-
-                    let display_text = path
-                        .as_ref()
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_else(|| (*fallback_text).to_string());
-                    let text_color = if path.is_some() || *ready {
-                        rgba_to_color32(theme.text_primary)
-                    } else {
-                        muted
-                    };
-                    let path_width = (ui.available_width() - 200.0).max(320.0);
-                    ui.allocate_ui_with_layout(
-                        egui::Vec2::new(path_width, 20.0),
-                        Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(display_text)
-                                        .font(FontId::new(11.5, FontFamily::Monospace))
-                                        .color(text_color),
-                                )
-                                .truncate(),
+                egui::Grid::new("runtime_health_matrix_grid")
+                    .num_columns(5)
+                    .spacing([12.0, 8.0])
+                    .striped(true)
+                    .show(ui, |ui| {
+                        for (name, ready, path, fallback_text) in &rows {
+                            ui.label(
+                                RichText::new(*name)
+                                    .color(rgba_to_color32(theme.text_primary))
+                                    .strong(),
                             );
-                        },
-                    );
 
-                    if ui
-                        .add_enabled(path.is_some(), egui::Button::new("Copy Path"))
-                        .clicked()
-                    {
-                        copy_path_req = path.clone();
-                    }
+                            if *ready {
+                                status_badge(ui, "✓", "Ready", GREEN, false);
+                            } else {
+                                status_badge(ui, "✕", "Missing", AMBER, false);
+                            }
 
-                    if ui
-                        .add_enabled(path.is_some(), egui::Button::new("Open Folder"))
-                        .clicked()
-                    {
-                        open_folder_req = path.clone();
-                    }
+                            let display_text = path
+                                .as_ref()
+                                .map(|p| p.display().to_string())
+                                .unwrap_or_else(|| (*fallback_text).to_string());
+                            let text_color = if path.is_some() || *ready {
+                                rgba_to_color32(theme.text_primary)
+                            } else {
+                                muted
+                            };
+                            ui.allocate_ui_with_layout(
+                                egui::Vec2::new(path_width, 20.0),
+                                Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(display_text)
+                                                .font(FontId::new(11.5, FontFamily::Monospace))
+                                                .color(text_color),
+                                        )
+                                        .truncate(),
+                                    );
+                                },
+                            );
 
-                    ui.end_row();
-                }
+                            if ui
+                                .add_enabled(path.is_some(), egui::Button::new("Copy Path"))
+                                .on_disabled_hover_text("Binary not found on this PC.")
+                                .clicked()
+                            {
+                                copy_path_req = path.clone();
+                            }
+
+                            if ui
+                                .add_enabled(path.is_some(), egui::Button::new("Open Folder"))
+                                .on_disabled_hover_text("Binary not found on this PC.")
+                                .clicked()
+                            {
+                                open_folder_req = path.clone();
+                            }
+
+                            ui.end_row();
+                        }
+                    });
             });
     });
 
@@ -378,7 +400,11 @@ fn render_terminal_log_console(state: &mut AppState, ui: &mut Ui) {
                 if ui.button("Clear").clicked() {
                     clear_clicked = true;
                 }
-                if ui.button("Copy all").clicked() {
+                if ui
+                    .add_enabled(!filtered.is_empty(), egui::Button::new("Copy all"))
+                    .on_disabled_hover_text("No log entries to copy.")
+                    .clicked()
+                {
                     copy_all_clicked = true;
                 }
             });
@@ -441,7 +467,7 @@ fn render_terminal_log_console(state: &mut AppState, ui: &mut Ui) {
     }
     if clear_clicked {
         state.activity_log.clear();
-        state.notify(StatusLevel::Info, "Cleared activity log.");
+        state.set_status(StatusLevel::Info, "Cleared activity log.");
     }
 }
 
@@ -616,7 +642,7 @@ mod tests {
             primary_refresh_hz: 60,
             whpx_supported: true,
         };
-        assert_eq!(discrete_gpu_button_label(&hw), "Always use the discrete GPU");
+        assert_eq!(discrete_gpu_button_label(&hw), "Always use discrete GPU");
 
         hw.gpu_adapters.push(GpuAdapterInfo {
             index: 0,
@@ -629,7 +655,7 @@ mod tests {
         });
         assert_eq!(
             discrete_gpu_button_label(&hw),
-            "Always use the NVIDIA GeForce RTX 3080"
+            "Always use RTX 3080"
         );
     }
 }
