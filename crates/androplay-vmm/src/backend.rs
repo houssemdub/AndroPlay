@@ -9,7 +9,7 @@ use std::sync::Arc;
 use androplay_core::{
     apply_process_tuning, find_descendant_pids, performance_cores_affinity_mask,
     set_background_efficiency, AngleBackend, BackendKind, CpuAffinityMode, GlEsVersion, GpuBackend,
-    InstanceConfig, JobObjectGuard,
+    InstanceConfig, JobObjectGuard, NetworkMode,
 };
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
@@ -188,6 +188,42 @@ impl InstanceManager {
                         }
                     }
                 });
+        }
+
+        if instance.auto_optimize_network {
+            if let Some(adb_path) = discovery.adb_path.clone() {
+                let flag_net = Arc::clone(&alive_flag);
+                let instance_id = instance.id;
+                let _ = std::thread::Builder::new()
+                    .name("androplay-net-opt".to_string())
+                    .spawn(move || {
+                        let adb = crate::adb::AdbClient::new(adb_path);
+                        for _ in 0..10 {
+                            std::thread::sleep(std::time::Duration::from_secs(2));
+                            if !flag_net.load(Ordering::Acquire) {
+                                break;
+                            }
+                            if let Ok(devices) = adb.devices() {
+                                if let Some(dev) = devices.into_iter().find(|d| d.state == "device") {
+                                    match adb.optimize_guest_network(&dev.serial) {
+                                        Ok(msg) => info!(
+                                            instance_id = %instance_id,
+                                            serial = %dev.serial,
+                                            "{msg}"
+                                        ),
+                                        Err(err) => warn!(
+                                            instance_id = %instance_id,
+                                            serial = %dev.serial,
+                                            error = %err,
+                                            "auto network optimization failed"
+                                        ),
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    });
+            }
         }
 
         let job_object = match JobObjectGuard::new_for_instance(None, false) {
@@ -484,10 +520,42 @@ fn build_android_sdk_plan(
         args.push("GLESDynamicVersion".to_string());
     }
 
-    args.push("-netspeed".to_string());
-    args.push("full".to_string());
-    args.push("-netdelay".to_string());
-    args.push("none".to_string());
+    match &instance.network_mode {
+        NetworkMode::BridgedTap {
+            interface_name,
+            mac_address,
+        } if !interface_name.trim().is_empty() => {
+            args.push("-wifi-tap".to_string());
+            args.push(interface_name.trim().to_string());
+            if let Some(mac) = mac_address
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+            {
+                args.push("-wifi-mac-address".to_string());
+                args.push(mac.to_string());
+            }
+        }
+        _ => {
+            args.push("-netspeed".to_string());
+            args.push("full".to_string());
+            args.push("-netdelay".to_string());
+            args.push("none".to_string());
+        }
+    }
+
+    let vsync_rate = if !instance.vsync {
+        240
+    } else {
+        instance.fps_cap.as_u32().unwrap_or(240)
+    };
+    args.push("-vsync-rate".to_string());
+    args.push(vsync_rate.to_string());
+
+    if instance.cold_boot {
+        args.push("-no-snapshot-load".to_string());
+    }
+
     args.push("-dns-server".to_string());
     args.push("1.1.1.1,8.8.8.8".to_string());
     args.push("-no-boot-anim".to_string());
@@ -594,14 +662,24 @@ fn build_qemu_whpx_plan(
         args.push("virtio-gpu-gl-pci".to_string());
     }
 
+    let netdev_arg = match &instance.network_mode {
+        NetworkMode::BridgedTap { interface_name, .. } if !interface_name.trim().is_empty() => {
+            format!(
+                "tap,id=net0,ifname={},script=no,downscript=no",
+                interface_name.trim()
+            )
+        }
+        _ => "user,id=net0".to_string(),
+    };
+
     let escaped_disk = disk_image.replace(',', ",,");
     args.extend([
         "-netdev".to_string(),
-        "user,id=net0".to_string(),
+        netdev_arg,
         "-device".to_string(),
         "virtio-net-pci,netdev=net0".to_string(),
         "-drive".to_string(),
-        format!("file={escaped_disk},if=virtio,format={format}"),
+        format!("file={escaped_disk},if=virtio,format={format},cache=writeback,aio=threads"),
     ]);
 
     let adapter_note = match instance.graphics.gpu_adapter_index {

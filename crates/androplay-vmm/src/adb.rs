@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use androplay_core::AdvancedGraphicsConfig;
+use androplay_core::{AdvancedGraphicsConfig, FpsCap};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
@@ -508,6 +508,18 @@ pub fn build_graphics_tweak_commands(cfg: &AdvancedGraphicsConfig) -> Vec<String
     ]
 }
 
+/// Builds Android `setprop` shell commands for frame-pacing and FPS cap tuning.
+pub fn build_fps_tweak_commands(fps_cap: FpsCap, vsync: bool) -> Vec<String> {
+    let mut cmds = vec![format!(
+        "setprop debug.sf.latch_unsignaled {}",
+        if !vsync { 1 } else { 0 }
+    )];
+    if let Some(fps) = fps_cap.as_u32() {
+        cmds.push(format!("setprop debug.hwui.fps_limit {fps}"));
+    }
+    cmds
+}
+
 /// Parses `adb shell dumpsys gfxinfo <package>` output into [`GfxFrameStats`].
 pub fn parse_gfxinfo_stats(output: &str) -> GfxFrameStats {
     let mut stats = GfxFrameStats::default();
@@ -738,5 +750,31 @@ Number Missed Vsync: 10
         assert!(validate_android_package_name("").is_err());
         assert!(validate_android_package_name("com.foo; rm -rf /").is_err());
         assert!(validate_android_package_name("com.foo && id").is_err());
+    }
+
+    #[test]
+    fn build_fps_tweak_commands_handles_vsync_and_caps() {
+        assert_eq!(
+            build_fps_tweak_commands(FpsCap::Fps165, false),
+            vec![
+                "setprop debug.sf.latch_unsignaled 1",
+                "setprop debug.hwui.fps_limit 165",
+            ]
+        );
+        assert_eq!(
+            build_fps_tweak_commands(FpsCap::Fps60, true),
+            vec![
+                "setprop debug.sf.latch_unsignaled 0",
+                "setprop debug.hwui.fps_limit 60",
+            ]
+        );
+        assert_eq!(
+            build_fps_tweak_commands(FpsCap::Unlimited, false),
+            vec!["setprop debug.sf.latch_unsignaled 1"]
+        );
+        assert_eq!(
+            build_fps_tweak_commands(FpsCap::Unlimited, true),
+            vec!["setprop debug.sf.latch_unsignaled 0"]
+        );
     }
 }

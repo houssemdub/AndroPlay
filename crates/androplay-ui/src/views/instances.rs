@@ -1,9 +1,9 @@
 //! Instances list, side inspector, and unified per-instance settings view.
 
 use androplay_core::{
-    format_last_used, AngleBackend, AstcMode, BackendKind, CpuAffinityMode, DeviceProfile, FpsCap,
-    GlEsVersion, GpuAdapterInfo, GpuBackend, GpuPowerMode, InstanceConfig, Orientation,
-    TextureCompressionMode,
+    enumerate_tap_adapters, format_last_used, AngleBackend, AstcMode, BackendKind, CpuAffinityMode,
+    DeviceProfile, FpsCap, GlEsVersion, GpuAdapterInfo, GpuBackend, GpuPowerMode, InstanceConfig,
+    NetworkMode, Orientation, TextureCompressionMode,
 };
 use androplay_vmm::{build_launch_plan, GfxFrameStats, LaunchPlan, SnapRegion};
 use egui::{
@@ -13,9 +13,9 @@ use egui::{
 
 use crate::state::{
     preset_bliss_qemu, preset_landscape_16_9, AppState, InstanceSettingsTab, InspectorTab,
-    StatusLevel, AMBER, GREEN, RED,
+    StatusLevel,
 };
-use crate::theme_apply::palette;
+use crate::theme_apply::{palette, semantic, SemanticColors};
 use crate::ui_kit::{
     compact_gpu_label, core_affinity_grid, p_core_mask, primary_button, segmented_pill,
     subtle_divider,
@@ -247,7 +247,7 @@ fn render_empty_instances_state(state: &mut AppState, ui: &mut Ui) {
 
 fn render_instances_list_pane(state: &mut AppState, ui: &mut Ui) {
     let pal = palette(&state.theme);
-    let active_list = state.instance_manager.active_instances();
+    let active_list = state.cached_running.clone();
     let query = state.instance_search.clone();
 
     let filtered_indices: Vec<usize> = state
@@ -319,6 +319,7 @@ fn render_instance_row(
     running_pid: Option<u32>,
 ) {
     let pal = palette(&state.theme);
+    let sem = semantic(&state.theme);
     let selected = state.selected_instance == idx;
     let running = running_pid.is_some();
 
@@ -358,7 +359,7 @@ fn render_instance_row(
                             ui.add_space(2.0);
                             if running {
                                 ui.horizontal(|ui| {
-                                    ui.label(RichText::new("●").size(11.0).color(GREEN));
+                                    ui.label(RichText::new("●").size(11.0).color(sem.running));
                                     ui.add(
                                         egui::Label::new(
                                             RichText::new(format!(
@@ -436,7 +437,7 @@ fn render_instance_row(
                         }
                         ui.separator();
                         if ui
-                            .button(RichText::new("Delete").color(RED))
+                            .button(RichText::new("Delete").color(sem.danger))
                             .clicked()
                         {
                             perform_delete_instance(state, idx, inst);
@@ -552,10 +553,11 @@ fn render_side_inspector(state: &mut AppState, ui: &mut Ui) {
                         .wrap(),
                     );
                     ui.add_space(4.0);
+                    let sem = semantic(&state.theme);
                     ui.horizontal(|ui| {
                         if running {
-                            ui.label(RichText::new("●").size(11.0).color(GREEN));
-                            ui.label(RichText::new("Running").size(12.0).color(GREEN));
+                            ui.label(RichText::new("●").size(11.0).color(sem.running));
+                            ui.label(RichText::new("Running").size(12.0).color(sem.running));
                         } else {
                             ui.label(RichText::new("Stopped").size(12.0).color(pal.muted));
                         }
@@ -711,9 +713,8 @@ fn render_inspector_window_section(
     let pal = palette(&state.theme);
     let disabled_hint = "Start this instance first to control its window.";
     let running_pid = state
-        .instance_manager
-        .active_instances()
-        .into_iter()
+        .cached_running
+        .iter()
         .find(|r| r.instance_id == inst.id)
         .map(|r| r.pid);
     let saved_bounds = inst.window_bounds.as_ref();
@@ -995,7 +996,8 @@ fn render_launch_plan_tab(state: &mut AppState, ui: &mut Ui, inst: &InstanceConf
             }
         }
         Err(err) => {
-            ui.colored_label(AMBER, err.to_string());
+            let sem = semantic(&state.theme);
+            ui.colored_label(sem.warn, err.to_string());
             if state.runtimes.qemu_path.is_none() {
                 ui.add_space(8.0);
                 let installing = state.qemu_install_rx.is_some();
@@ -1338,6 +1340,100 @@ fn render_settings_performance(state: &mut AppState, ui: &mut Ui, draft: &mut In
                 ui.label(RichText::new("Disk GB").size(13.0).color(pal.text));
                 ui.add(egui::Slider::new(&mut draft.disk_gb, 16..=256).suffix(" GB"));
             });
+
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new("Network & Boot")
+                    .size(13.0)
+                    .color(pal.text)
+                    .strong(),
+            );
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                let is_nat = matches!(draft.network_mode, NetworkMode::NatDefault);
+                if segmented_pill(ui, &state.theme, is_nat, "NAT (Default)").clicked() {
+                    draft.network_mode = NetworkMode::NatDefault;
+                }
+                if segmented_pill(ui, &state.theme, !is_nat, "Bridged TAP").clicked() {
+                    let default_iface = state
+                        .tap_adapters
+                        .first()
+                        .cloned()
+                        .unwrap_or_default();
+                    draft.network_mode = NetworkMode::BridgedTap {
+                        interface_name: default_iface,
+                        mac_address: None,
+                    };
+                }
+            });
+
+            if let NetworkMode::BridgedTap {
+                ref mut interface_name,
+                ref mut mac_address,
+            } = draft.network_mode
+            {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("TAP / Bridge").size(12.0).color(pal.muted));
+                    egui::ComboBox::from_id_salt("tap_iface_combo")
+                        .selected_text(if interface_name.is_empty() {
+                            "Select adapter..."
+                        } else {
+                            interface_name.as_str()
+                        })
+                        .show_ui(ui, |ui| {
+                            for adapter in &state.tap_adapters {
+                                ui.selectable_value(
+                                    interface_name,
+                                    adapter.clone(),
+                                    adapter.as_str(),
+                                );
+                            }
+                        });
+                    if ui.button("Scan").clicked() {
+                        state.tap_adapters = enumerate_tap_adapters();
+                    }
+                });
+                if state.tap_adapters.is_empty() && interface_name.trim().is_empty() {
+                    let sem = crate::theme_apply::semantic(&state.theme);
+                    ui.label(
+                        RichText::new(
+                            "No TAP/Bridge adapter detected (install OpenVPN TAP-Windows or create a Windows Network Bridge). Empty interface falls back to NAT.",
+                        )
+                        .size(11.0)
+                        .color(sem.warn),
+                    );
+                }
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Interface").size(12.0).color(pal.muted));
+                    ui.text_edit_singleline(interface_name);
+                });
+                let mut mac_buf = mac_address.clone().unwrap_or_default();
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Wi-Fi MAC").size(12.0).color(pal.muted));
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut mac_buf)
+                                .hint_text("optional e.g. 00:11:22:33:44:55"),
+                        )
+                        .changed()
+                    {
+                        let trimmed = mac_buf.trim();
+                        *mac_address = if trimmed.is_empty() {
+                            None
+                        } else {
+                            Some(trimmed.to_string())
+                        };
+                    }
+                });
+            }
+
+            ui.add_space(4.0);
+            ui.checkbox(
+                &mut draft.auto_optimize_network,
+                "Auto-optimize guest network (disable cellular/Private DNS)",
+            );
+            ui.checkbox(&mut draft.cold_boot, "Cold boot (skip snapshot load)");
         });
 }
 
@@ -1427,13 +1523,14 @@ fn render_settings_display(state: &mut AppState, ui: &mut Ui, draft: &mut Instan
     let host_hz = state.host_info.primary_refresh_hz;
     if let Some(target_fps) = fps_cap_numeric(draft.fps_cap) {
         if host_hz > 0 && target_fps > host_hz {
+            let sem = semantic(&state.theme);
             ui.add_space(6.0);
             ui.label(
                 RichText::new(format!(
                     "Your screen is {host_hz} Hz, so {target_fps} FPS won't be visible."
                 ))
                 .size(12.0)
-                .color(AMBER),
+                .color(sem.warn),
             );
         }
     }
@@ -1748,7 +1845,7 @@ fn render_settings_graphics(
 
             if let Some(stats) = &state.gfx_stats {
                 ui.add_space(6.0);
-                render_gfx_stats_summary(ui, stats, pal.text, pal.muted);
+                render_gfx_stats_summary(ui, stats, pal.text, pal.muted, semantic(&state.theme));
             }
         });
 
@@ -1809,13 +1906,14 @@ fn render_settings_device(state: &AppState, ui: &mut Ui, draft: &mut InstanceCon
             .filter(|s| !s.is_empty())
             .unwrap_or("android.qcow2");
         if !std::path::Path::new(resolved_path).exists() {
+            let sem = semantic(&state.theme);
             ui.add_space(4.0);
             ui.label(
                 RichText::new(format!(
                     "Disk image '{resolved_path}' not found on disk — browse or enter a valid path."
                 ))
                 .size(12.0)
-                .color(AMBER),
+                .color(sem.warn),
             );
         }
     }
@@ -1875,11 +1973,12 @@ fn render_gfx_stats_summary(
     stats: &GfxFrameStats,
     text_color: Color32,
     muted_color: Color32,
+    sem: SemanticColors,
 ) {
     let jank_col = if stats.janky_percent > 5.0 {
-        AMBER
+        sem.warn
     } else {
-        GREEN
+        sem.running
     };
     ui.horizontal_wrapped(|ui| {
         ui.label(

@@ -734,6 +734,90 @@ fn collect_descendant_pids(root_pid: u32, pid_parents: &[(u32, Option<u32>)]) ->
     descendants
 }
 
+/// Extracts the 4th whitespace-delimited column (Interface Name) from a `netsh interface show interface` line.
+fn extract_netsh_interface_name(line: &str) -> Option<&str> {
+    let mut in_token = false;
+    let mut token_count = 0usize;
+    for (idx, ch) in line.char_indices() {
+        if ch.is_whitespace() {
+            in_token = false;
+        } else if !in_token {
+            in_token = true;
+            token_count += 1;
+            if token_count == 4 {
+                let name = line[idx..].trim();
+                return (!name.is_empty()).then_some(name);
+            }
+        }
+    }
+    None
+}
+
+/// Parses `netsh interface show interface` stdout into Windows TAP / Bridge adapter names,
+/// filtering out regular physical NICs that cannot be used with `-wifi-tap` / `-netdev tap`.
+pub fn parse_netsh_interfaces(output: &str) -> Vec<String> {
+    let mut tap_or_bridge = Vec::new();
+
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with("---")
+            || trimmed.starts_with("Admin State")
+        {
+            continue;
+        }
+
+        let Some(name) = extract_netsh_interface_name(trimmed) else {
+            continue;
+        };
+        if name.eq_ignore_ascii_case("Interface Name") {
+            continue;
+        }
+
+        let lower = name.to_ascii_lowercase();
+        if lower.contains("tap")
+            || lower.contains("bridge")
+            || lower.contains("openvpn")
+            || lower.contains("wintun")
+        {
+            tap_or_bridge.push(name.to_string());
+        }
+    }
+
+    tap_or_bridge
+}
+
+/// Enumerates Windows network interface names via `netsh interface show interface`,
+/// prioritizing TAP and Bridge adapters first. Returns an empty list on non-Windows
+/// platforms or if `netsh` fails.
+pub fn enumerate_tap_adapters() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let Ok(output) = std::process::Command::new("netsh")
+            .args(["interface", "show", "interface"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        else {
+            return Vec::new();
+        };
+
+        if !output.status.success() {
+            return Vec::new();
+        }
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        parse_netsh_interfaces(&stdout)
+    }
+
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -883,5 +967,23 @@ mod tests {
         // Empty or zero-mask entries -> None.
         assert_eq!(compute_p_core_mask(&[]), None);
         assert_eq!(compute_p_core_mask(&[(1, 0)]), None);
+    }
+
+    #[test]
+    fn parse_netsh_interfaces_prioritizes_tap_and_bridge_adapters() {
+        let sample = "\r\n\
+Admin State    State          Type             Interface Name\r\n\
+-------------------------------------------------------------------------\r\n\
+Enabled        Disconnected   Dedicated        Ethernet\r\n\
+Enabled        Connected      Dedicated        Wi-Fi AX\r\n\
+Enabled        Connected      Dedicated        TAP-Windows Adapter V9\r\n\
+Disabled       Disconnected   Dedicated        Network Bridge\r\n";
+
+        let parsed = parse_netsh_interfaces(sample);
+        assert_eq!(
+            parsed,
+            vec!["TAP-Windows Adapter V9", "Network Bridge"]
+        );
+        assert!(parse_netsh_interfaces("").is_empty());
     }
 }

@@ -111,6 +111,7 @@ impl eframe::App for AndroPlayApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.state.poll_telemetry(ctx);
         self.state.poll_background_tasks(ctx);
+        self.state.refresh_cached_running();
         self.state.sync_theme_if_changed(ctx);
         self.handle_shortcuts(ctx);
 

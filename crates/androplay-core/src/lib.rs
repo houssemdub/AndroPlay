@@ -12,15 +12,16 @@ pub use config::{
     apply_graphics_preset, delete_saved_accounts_file, format_duration_hms, format_last_used,
     AdvancedGraphicsConfig, AngleBackend, AppConfig, AstcMode, BackendKind, CpuAffinityMode,
     DeviceProfile, FpsCap, GlEsVersion, GpuBackend, GpuPowerMode, GraphicsPresetKind,
-    InstanceConfig, Orientation, SavedWindowBounds, TextureCompressionMode,
+    InstanceConfig, NetworkMode, Orientation, SavedWindowBounds, TextureCompressionMode,
 };
 pub use fleet::{
     FleetDefaults, FleetDisplay, FleetHeader, FleetInstanceDef, FleetProvision, FleetSpec,
 };
 pub use hardware::{
-    apply_process_tuning, compute_p_core_mask, estimate_admission, find_descendant_pids,
-    performance_cores_affinity_mask, probe_host_hardware, set_background_efficiency,
-    AdmissionEstimate, GpuAdapterInfo, HostHardwareInfo, JobObjectGuard,
+    apply_process_tuning, compute_p_core_mask, enumerate_tap_adapters, estimate_admission,
+    find_descendant_pids, parse_netsh_interfaces, performance_cores_affinity_mask,
+    probe_host_hardware, set_background_efficiency, AdmissionEstimate, GpuAdapterInfo,
+    HostHardwareInfo, JobObjectGuard,
 };
 pub use theme::{detect_windows_dark_mode, AppearanceMode, ThemeConfig};
 pub use updater::{

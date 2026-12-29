@@ -21,8 +21,9 @@ Each macro has a `name`, `trigger_key`, `repeat_count`, and ordered `MacroStep` 
 
 ## Live Input Engine (`KeymapperEngine`)
 1. Capture a screen thumbnail (or boot an instance) so **Controls** overlays bindings directly over your game screen, with automatic joystick overlap warnings.
-2. Click **Controls: Off** in the **Controls** tab (`Ctrl+2`) to start the 60 Hz or 120 Hz `KeymapperEngine` using `PersistentAdbShellDispatcher` (`input motionevent`) and optional multi-device Sync-Input (`start_multi`).
-3. Profiles are stored under `%LOCALAPPDATA%\AndroPlay\profiles\` and can be cloned, imported, or exported as TOML/JSON.
+2. Click **Controls: Off** in the **Controls** tab (`Ctrl+2`) to start the 30–120 Hz fixed-rate `KeymapperEngine` using a non-blocking, move-coalescing `PersistentAdbShellDispatcher` worker (`input motionevent`, `pc_key_to_android_keycode`) and optional multi-device Sync-Input (`start_multi`).
+3. Macros execute via a non-blocking `ActiveMacro` deadline state machine so `MacroStep::Wait` never stalls WASD/gamepad polling, and stopping the engine automatically releases any active virtual joystick touches.
+4. Profiles are stored under `%LOCALAPPDATA%\AndroPlay\profiles\` and can be cloned, imported, or exported as TOML/JSON.
 
 ## Built-in Archero 2 Profile (`com.xq.archeroii`)
 Export via CLI:

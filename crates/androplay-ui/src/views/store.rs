@@ -7,8 +7,8 @@ use androplay_store::{load_cached_entries, search_entries, RepoKind, StoreEntry}
 use egui::{Align, FontFamily, FontId, Layout, ProgressBar, RichText, ScrollArea, Ui};
 use uuid::Uuid;
 
-use crate::state::{AppState, AMBER, BLUE, GREEN, RED};
-use crate::theme_apply::rgba_to_color32;
+use crate::state::AppState;
+use crate::theme_apply::{rgba_to_color32, semantic};
 use crate::ui_kit::{
     accent_button, card_frame, page_header, section_header, segmented_pill, status_badge,
     subtle_divider,
@@ -193,6 +193,7 @@ fn render_local_and_url_install_bar(state: &mut AppState, ui: &mut Ui) {
 
 fn render_download_progress_card(state: &mut AppState, ui: &mut Ui) {
     let theme = state.theme.clone();
+    let sem = semantic(&theme);
     let progress = state.store_progress.lock().ok().and_then(|g| *g);
 
     card_frame(&theme, true).show(ui, |ui| {
@@ -200,7 +201,7 @@ fn render_download_progress_card(state: &mut AppState, ui: &mut Ui) {
             section_header(ui, &theme, "", "Downloading & Installing");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
-                    .button(RichText::new("Cancel").color(RED).strong())
+                    .button(RichText::new("Cancel").color(sem.danger).strong())
                     .clicked()
                 {
                     state.store_cancel.store(true, Ordering::Relaxed);
@@ -237,7 +238,7 @@ fn render_download_progress_card(state: &mut AppState, ui: &mut Ui) {
                         ui.label(
                             RichText::new(format!("{:.2} MB/s", p.speed_mb_s))
                                 .font(FontId::new(11.5, FontFamily::Monospace))
-                                .color(GREEN)
+                                .color(sem.running)
                                 .strong(),
                         );
                     });
@@ -255,7 +256,7 @@ fn render_catalog_list(state: &mut AppState, ui: &mut Ui) {
     let muted = rgba_to_color32(theme.text_muted);
     let primary = rgba_to_color32(theme.text_primary);
     let is_installing = state.store_install_rx.is_some();
-    let has_install_target = !state.instance_manager.active_instances().is_empty()
+    let has_install_target = !state.cached_running.is_empty()
         || state.adb_devices.iter().any(|d| d.state == "device");
     let can_install = !is_installing && has_install_target;
     let install_disabled_tip = if is_installing {
@@ -348,18 +349,19 @@ fn render_catalog_list(state: &mut AppState, ui: &mut Ui) {
                                     )
                                     .truncate(),
                                 );
-                                status_badge(ui, "", &entry.repo_name, BLUE, false);
+                                let sem = semantic(&theme);
+                                status_badge(ui, "", &entry.repo_name, sem.focus, false);
                                 if !entry.version.is_empty() {
                                     status_badge(
                                         ui,
                                         "",
                                         &format!("v{}", entry.version),
-                                        GREEN,
+                                        sem.running,
                                         false,
                                     );
                                 }
                                 if let Some(bytes) = entry.size_bytes {
-                                    status_badge(ui, "", &format_size(bytes), AMBER, false);
+                                    status_badge(ui, "", &format_size(bytes), sem.warn, false);
                                 }
                             });
                             ui.add(
@@ -433,13 +435,14 @@ fn render_repositories_manager(state: &mut AppState, ui: &mut Ui) {
         .default_open(false)
         .show(ui, |ui| {
             subtle_divider(ui, &theme);
+            let sem = semantic(&theme);
             for repo in &mut state.repo_config.repos {
                 let is_custom = !is_default_repo(repo.id);
                 ui.horizontal(|ui| {
                     if is_custom {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui
-                                .button(RichText::new("×").color(RED).strong())
+                                .button(RichText::new("×").color(sem.danger).strong())
                                 .on_hover_text("Remove custom repository")
                                 .clicked()
                             {
@@ -451,7 +454,7 @@ fn render_repositories_manager(state: &mut AppState, ui: &mut Ui) {
                                 if ui.checkbox(&mut repo.enabled, &repo.name).changed() {
                                     toggled_repo = Some((repo.id, repo.enabled));
                                 }
-                                status_badge(ui, "", repo_kind_label(repo.kind), BLUE, false);
+                                status_badge(ui, "", repo_kind_label(repo.kind), sem.focus, false);
                                 ui.add(
                                     egui::Label::new(
                                         RichText::new(&repo.url)
@@ -466,7 +469,7 @@ fn render_repositories_manager(state: &mut AppState, ui: &mut Ui) {
                         if ui.checkbox(&mut repo.enabled, &repo.name).changed() {
                             toggled_repo = Some((repo.id, repo.enabled));
                         }
-                        status_badge(ui, "", repo_kind_label(repo.kind), BLUE, false);
+                        status_badge(ui, "", repo_kind_label(repo.kind), sem.focus, false);
                         ui.add(
                             egui::Label::new(
                                 RichText::new(&repo.url)

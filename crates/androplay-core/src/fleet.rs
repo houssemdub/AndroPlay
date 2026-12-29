@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::config::{
     AdvancedGraphicsConfig, BackendKind, CpuAffinityMode, DeviceProfile, FpsCap, GpuBackend,
-    InstanceConfig, Orientation,
+    InstanceConfig, NetworkMode, Orientation,
 };
 
 /// Top-level `[fleet]` metadata header in a `fleet.toml` manifest.
@@ -172,6 +172,9 @@ impl FleetSpec {
                 fps_cap,
                 vsync: false,
                 gpu: self.defaults.gpu.unwrap_or(GpuBackend::Auto),
+                network_mode: NetworkMode::NatDefault,
+                auto_optimize_network: true,
+                cold_boot: false,
                 graphics: AdvancedGraphicsConfig::default(),
                 arm_translation: true,
                 root_enabled: false,

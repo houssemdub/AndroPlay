@@ -11,8 +11,7 @@ use egui::{
 };
 use uuid::Uuid;
 
-use crate::state::AMBER;
-use crate::theme_apply::{palette, rgba_to_color32};
+use crate::theme_apply::{palette, rgba_to_color32, semantic};
 use crate::ui_kit::{pill_badge, segmented_pill};
 
 const HANDLE_HIT_RADIUS_PX: f32 = 22.0;
@@ -123,10 +122,11 @@ impl KeymapperView {
         let status_log = self.render_toolbar(ui);
         ui.separator();
 
+        let sem = semantic(theme);
         let warnings =
             detect_joystick_overlaps(&self.profile.nodes, self.profile.orientation_portrait);
         for warning in &warnings {
-            ui.label(RichText::new(warning).size(12.0).color(AMBER));
+            ui.label(RichText::new(warning).size(12.0).color(sem.warn));
         }
 
         self.render_canvas(ui, theme, bg_texture);

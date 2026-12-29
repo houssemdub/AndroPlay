@@ -4,6 +4,12 @@ All notable changes to **AndroPlay** are documented in this file.
 
 ## [Unreleased] — Updated 2026-12-29 20:15 +01:00
 
+### Added (`2026-12-29`)
+- **Bridged TAP Networking, Frame-Pacing & Non-Blocking Macro/UI Overhaul (`androplay-core`, `androplay-vmm`, `androplay-input`, `androplay-ui`)** — `2026-12-29 20:40`
+  - Added `NetworkMode` (`NatDefault` / `BridgedTap { interface_name, mac_address }`), `auto_optimize_network`, and `cold_boot` to `InstanceConfig` (`crates/androplay-core/src/config.rs`), plus `enumerate_tap_adapters` (`crates/androplay-core/src/hardware.rs`), wired into `build_android_sdk_plan` (`-wifi-tap`, `-wifi-mac-address`, `-vsync-rate`, `-no-snapshot-load`), `build_qemu_whpx_plan` (`-netdev tap`, `cache=writeback,aio=threads`), post-boot `optimize_guest_network`, `build_fps_tweak_commands` (`androplay-vmm`), and **Instance Settings -> Performance** (`crates/androplay-ui/src/views/instances.rs`).
+  - Replaced blocking `MacroStep::Wait` sleeps in `KeymapperProcessor` (`crates/androplay-input/src/engine.rs`) with a non-blocking `ActiveMacro` deadline state machine so WASD/gamepad polling never stalls during macros.
+  - Replaced hardcoded `GREEN`/`AMBER`/`RED`/`BLUE` constants with `theme_apply::semantic` across all UI views for Light/Dark WCAG >=4.5:1 contrast, cached `active_instances()` once per frame (`AppState.cached_running`), and offloaded `create_avd_if_missing` (`avd_bootstrap_rx`) and `rotate_instance_live`.
+
 ### Fixed (`2026-12-29`)
 - **Input Stutter, P-Core Affinity & Non-Blocking ADB/UI Dispatch (`androplay-core`, `androplay-input`, `androplay-vmm`, `androplay-ui`)** — `2026-12-29 20:15`
   - Refactored `PersistentAdbShellDispatcher` to stream `adb shell` commands from a dedicated background worker thread (`androplay-adb-input`) with a bounded queue (`MAX_QUEUED_INPUT_COMMANDS = 64`) that coalesces consecutive `MotionAction::Move` events and preserves `Down`/`Up`/`TapPx` events, preventing guest `adbd` stalls from freezing or sticking WASD input in `KeymapperEngine`; added fixed-rate tick pacing in `KeymapperEngine::start_multi`.

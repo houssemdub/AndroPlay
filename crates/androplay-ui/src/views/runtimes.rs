@@ -10,10 +10,8 @@ use androplay_core::{
 use androplay_vmm::{CheckStatus, DoctorReport};
 use egui::{Color32, FontFamily, FontId, Layout, RichText, TextEdit, Ui};
 
-use crate::state::{
-    github_repo_url, AppState, LogFilter, StatusLevel, UpdateCheckState, AMBER, BLUE, GREEN, RED,
-};
-use crate::theme_apply::{palette, rgba_to_color32};
+use crate::state::{github_repo_url, AppState, LogFilter, StatusLevel, UpdateCheckState};
+use crate::theme_apply::{palette, rgba_to_color32, semantic, SemanticColors};
 use crate::ui_kit::{
     accent_button, card_frame, compact_gpu_label, load_logo_texture, page_header, pill_badge,
     primary_button, section_header, segmented_pill, status_badge, subtle_divider,
@@ -271,14 +269,15 @@ fn render_about_and_updates_card(state: &mut AppState, ui: &mut Ui) {
             section_header(ui, &theme, "", "Updates");
             ui.add_space(6.0);
 
+            let sem = semantic(&theme);
             match &state.update_status {
                 UpdateCheckState::Idle => pill_badge(ui, "Not checked", muted, false),
-                UpdateCheckState::Checking => pill_badge(ui, "Checking...", BLUE, true),
-                UpdateCheckState::UpToDate { .. } => pill_badge(ui, "Up to date", GREEN, true),
+                UpdateCheckState::Checking => pill_badge(ui, "Checking...", sem.focus, true),
+                UpdateCheckState::UpToDate { .. } => pill_badge(ui, "Up to date", sem.running, true),
                 UpdateCheckState::Available(rel) => {
-                    pill_badge(ui, &format!("v{} available", rel.version), AMBER, true);
+                    pill_badge(ui, &format!("v{} available", rel.version), sem.warn, true);
                 }
-                UpdateCheckState::Error(_) => pill_badge(ui, "Offline / Error", RED, true),
+                UpdateCheckState::Error(_) => pill_badge(ui, "Offline / Error", sem.danger, true),
             }
 
             ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
@@ -465,21 +464,21 @@ pub fn render_update_prompt_modal(state: &mut AppState, ctx: &egui::Context) {
     }
 }
 
-fn doctor_health_badge(report: &DoctorReport) -> (&'static str, Color32) {
+fn doctor_health_badge(report: &DoctorReport, sem: SemanticColors) -> (&'static str, Color32) {
     if report.failed > 0 {
-        ("Issues found", RED)
+        ("Issues found", sem.danger)
     } else if report.warned > 0 {
-        ("Warnings", AMBER)
+        ("Warnings", sem.warn)
     } else {
-        ("Healthy", GREEN)
+        ("Healthy", sem.running)
     }
 }
 
-fn check_status_badge(status: CheckStatus) -> (&'static str, Color32) {
+fn check_status_badge(status: CheckStatus, sem: SemanticColors) -> (&'static str, Color32) {
     match status {
-        CheckStatus::Pass => ("Pass", GREEN),
-        CheckStatus::Warn => ("Warn", AMBER),
-        CheckStatus::Fail => ("Fail", RED),
+        CheckStatus::Pass => ("Pass", sem.running),
+        CheckStatus::Warn => ("Warn", sem.warn),
+        CheckStatus::Fail => ("Fail", sem.danger),
     }
 }
 
@@ -509,7 +508,8 @@ fn render_system_doctor_card(state: &mut AppState, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
             section_header(ui, &theme, "", "System Doctor");
             ui.add_space(6.0);
-            let (health_label, health_color) = doctor_health_badge(&state.doctor_report);
+            let sem = semantic(&theme);
+            let (health_label, health_color) = doctor_health_badge(&state.doctor_report, sem);
             pill_badge(ui, health_label, health_color, true);
             ui.label(
                 RichText::new(format!(
@@ -553,7 +553,7 @@ fn render_system_doctor_card(state: &mut AppState, ui: &mut Ui) {
         subtle_divider(ui, &theme);
 
         for check in &state.doctor_report.checks {
-            let (badge_text, badge_color) = check_status_badge(check.status);
+            let (badge_text, badge_color) = check_status_badge(check.status, semantic(&theme));
             ui.horizontal_wrapped(|ui| {
                 pill_badge(ui, badge_text, badge_color, false);
                 ui.label(RichText::new(&check.title).color(primary).strong());
@@ -678,10 +678,11 @@ fn render_runtime_health_matrix(state: &mut AppState, ui: &mut Ui) {
                                     .strong(),
                             );
 
+                            let sem = semantic(&theme);
                             if *ready {
-                                status_badge(ui, "✓", "Ready", GREEN, false);
+                                status_badge(ui, "✓", "Ready", sem.running, false);
                             } else {
-                                status_badge(ui, "✕", "Missing", AMBER, false);
+                                status_badge(ui, "✕", "Missing", sem.warn, false);
                             }
 
                             let display_text = path
@@ -821,8 +822,9 @@ fn render_terminal_log_console(state: &mut AppState, ui: &mut Ui) {
                             .color(muted),
                     );
                 } else {
+                    let sem = semantic(&theme);
                     for entry in &filtered {
-                        let color = log_entry_color(entry, accent, primary);
+                        let color = log_entry_color(entry, accent, primary, sem);
                         ui.label(
                             RichText::new(entry)
                                 .font(FontId::new(11.5, FontFamily::Monospace))
@@ -862,10 +864,15 @@ pub fn classify_log_severity(entry: &str) -> LogSeverity {
 }
 
 /// Returns the foreground [`Color32`] for a log entry based on [`classify_log_severity`].
-pub fn log_entry_color(entry: &str, accent: Color32, primary: Color32) -> Color32 {
+pub fn log_entry_color(
+    entry: &str,
+    accent: Color32,
+    primary: Color32,
+    sem: SemanticColors,
+) -> Color32 {
     match classify_log_severity(entry) {
-        LogSeverity::Error => RED,
-        LogSeverity::Warning => AMBER,
+        LogSeverity::Error => sem.danger,
+        LogSeverity::Warning => sem.warn,
         LogSeverity::Highlight => accent,
         LogSeverity::Normal => primary,
     }
@@ -969,6 +976,7 @@ mod tests {
 
     #[test]
     fn doctor_health_and_check_badges_map_status_correctly() {
+        use androplay_core::ThemeConfig;
         use androplay_vmm::DoctorCheck;
 
         let healthy = DoctorReport::from_checks(vec![DoctorCheck {
@@ -978,8 +986,6 @@ mod tests {
             detail: "OK".into(),
             fix_hint: None,
         }]);
-        assert_eq!(doctor_health_badge(&healthy), ("Healthy", GREEN));
-
         let warned = DoctorReport::from_checks(vec![DoctorCheck {
             id: "gpu".into(),
             title: "GPU".into(),
@@ -987,8 +993,6 @@ mod tests {
             detail: "Low VRAM".into(),
             fix_hint: None,
         }]);
-        assert_eq!(doctor_health_badge(&warned), ("Warnings", AMBER));
-
         let failed = DoctorReport::from_checks(vec![DoctorCheck {
             id: "whpx".into(),
             title: "WHPX".into(),
@@ -996,11 +1000,20 @@ mod tests {
             detail: "Disabled".into(),
             fix_hint: Some("Enable WHPX".into()),
         }]);
-        assert_eq!(doctor_health_badge(&failed), ("Issues found", RED));
 
-        assert_eq!(check_status_badge(CheckStatus::Pass), ("Pass", GREEN));
-        assert_eq!(check_status_badge(CheckStatus::Warn), ("Warn", AMBER));
-        assert_eq!(check_status_badge(CheckStatus::Fail), ("Fail", RED));
+        for theme in [ThemeConfig::graphite(), ThemeConfig::clean_light()] {
+            let sem = semantic(&theme);
+            assert_eq!(doctor_health_badge(&healthy, sem), ("Healthy", sem.running));
+            assert_eq!(doctor_health_badge(&warned, sem), ("Warnings", sem.warn));
+            assert_eq!(
+                doctor_health_badge(&failed, sem),
+                ("Issues found", sem.danger)
+            );
+
+            assert_eq!(check_status_badge(CheckStatus::Pass, sem), ("Pass", sem.running));
+            assert_eq!(check_status_badge(CheckStatus::Warn, sem), ("Warn", sem.warn));
+            assert_eq!(check_status_badge(CheckStatus::Fail, sem), ("Fail", sem.danger));
+        }
     }
 
     #[test]

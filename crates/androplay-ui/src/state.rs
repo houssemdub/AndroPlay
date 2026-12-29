@@ -30,11 +30,11 @@ use androplay_vmm::{
     resize_window_to_size, run_doctor, sanitize_avd_name, save_avd_snapshot,
     set_window_always_on_top, set_window_fullscreen,
     set_windows_gpu_preference, snap_window_to_region, toggle_borderless_window, AdbClient,
-    AdbDevice, DoctorReport, GfxFrameStats, InstanceManager, MonitorInfo, RuntimeDiscovery,
-    SnapshotInfo, SnapRegion, WindowRect,
+    AdbDevice, DoctorReport, GfxFrameStats, InstanceManager, MonitorInfo, RunningInstance,
+    RuntimeDiscovery, SnapshotInfo, SnapRegion, WindowRect,
 };
 use chrono::Utc;
-use egui::{Color32, TextureHandle};
+use egui::TextureHandle;
 use sysinfo::System;
 use uuid::Uuid;
 
@@ -44,15 +44,6 @@ use crate::ui_kit::{load_logo_texture, NavIcon};
 
 /// Maximum number of samples retained in telemetry sparkline histories.
 pub const TELEMETRY_HISTORY_LEN: usize = 60;
-
-/// Semantic success green color (`#5BC98C`).
-pub const GREEN: Color32 = Color32::from_rgb(0x5B, 0xC9, 0x8C);
-/// Semantic warning amber color (`#E2A93B`).
-pub const AMBER: Color32 = Color32::from_rgb(0xE2, 0xA9, 0x3B);
-/// Semantic error red color (`#F0807A`).
-pub const RED: Color32 = Color32::from_rgb(0xF0, 0x80, 0x7A);
-/// Semantic informational / focus blue color (`#8AB0FF`).
-pub const BLUE: Color32 = Color32::from_rgb(0x8A, 0xB0, 0xFF);
 
 /// Severity level for status banner notifications.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -198,6 +189,8 @@ pub enum AsyncAdbResult {
     },
     /// Snapshot delete completed.
     SnapshotDeleted { name: String, serial: String },
+    /// Live display rotation completed.
+    Rotated { step: u8, serial: String },
     /// General status notification.
     Message(StatusLevel, String),
 }
@@ -270,30 +263,27 @@ pub struct AppState {
     pub sync_serials: Vec<String>,
     /// Process manager for launched emulator instances.
     pub instance_manager: InstanceManager,
+    /// Per-frame cached snapshot of active running instances.
+    pub cached_running: Vec<RunningInstance>,
     /// Running instance IDs currently toggled into Borderless Play Mode.
     pub borderless_instances: HashSet<Uuid>,
     /// Running instance IDs currently toggled into Background Efficiency Mode.
     pub efficiency_instances: HashSet<Uuid>,
     /// Enumerated host display monitors and work areas.
-    #[allow(dead_code)]
     pub monitors: Vec<MonitorInfo>,
     /// Running instance IDs currently pinned always-on-top.
     pub always_on_top_instances: HashSet<Uuid>,
     /// Running instance IDs currently toggled into fullscreen mode.
     pub fullscreen_instances: HashSet<Uuid>,
     /// Draft target window width for per-instance window resizing.
-    #[allow(dead_code)]
     pub window_resize_w: String,
     /// Draft target window height for per-instance window resizing.
-    #[allow(dead_code)]
     pub window_resize_h: String,
     /// Whether manual instance window resizing preserves guest aspect ratio.
-    #[allow(dead_code)]
     pub window_aspect_locked: bool,
     /// Whether the AndroPlay manager window itself is in fullscreen mode.
     pub manager_fullscreen: bool,
     /// Current live ADB user rotation step (`0..=3`, representing `0°..270°`).
-    #[allow(dead_code)]
     pub live_rotation_step: u8,
     /// Cached AVD snapshots for the active online emulator.
     pub snapshots: Vec<SnapshotInfo>,
@@ -371,8 +361,12 @@ pub struct AppState {
     pub thumbnail_capture_rx: Option<Receiver<(Uuid, Result<(), String>)>>,
     /// Channel receiving background `refresh_doctor` probe results.
     pub doctor_rx: Option<Receiver<(HostHardwareInfo, RuntimeDiscovery, DoctorReport)>>,
+    /// Cached Windows network / TAP adapters for bridged networking selection.
+    pub tap_adapters: Vec<String>,
     /// Channel receiving background AVD disk clone results.
     pub avd_clone_rx: Option<Receiver<(InstanceConfig, String, Result<PathBuf, String>)>>,
+    /// Channel receiving background AVD bootstrap results before launch.
+    pub avd_bootstrap_rx: Option<Receiver<(InstanceConfig, Result<PathBuf, String>)>>,
     /// Channel receiving background ADB snapshot/launch results.
     pub async_adb_rx: Option<Receiver<AsyncAdbResult>>,
     /// Configured application store repositories.
@@ -561,6 +555,7 @@ impl AppState {
             adb_devices,
             sync_serials: Vec::new(),
             instance_manager: InstanceManager::new(),
+            cached_running: Vec::new(),
             borderless_instances: HashSet::new(),
             efficiency_instances: HashSet::new(),
             monitors: enumerate_monitors(),
@@ -609,7 +604,9 @@ impl AppState {
             gfx_tweaks_rx: None,
             thumbnail_capture_rx: None,
             doctor_rx: None,
+            tap_adapters: androplay_core::enumerate_tap_adapters(),
             avd_clone_rx: None,
+            avd_bootstrap_rx: None,
             async_adb_rx: None,
             repo_config,
             repos_path,
@@ -707,9 +704,13 @@ impl AppState {
     }
 
     /// Returns `true` when at least one ADB device is present.
-    #[allow(dead_code)]
     pub fn is_adb_online(&self) -> bool {
         !self.adb_devices.is_empty()
+    }
+
+    /// Refreshes the per-frame cached list of active running instances.
+    pub fn refresh_cached_running(&mut self) {
+        self.cached_running = self.instance_manager.active_instances();
     }
 
     /// Re-applies [`ThemeConfig`] to `ctx` whenever `self.theme` differs from the last applied snapshot.
@@ -968,17 +969,32 @@ impl AppState {
             }
         }
         if inst.backend == BackendKind::AndroidSdk {
-            match create_avd_if_missing(&self.runtimes, inst) {
-                Ok(avd_dir) => self.log(format!("AVD ready at {}", avd_dir.display())),
-                Err(err) => {
-                    self.notify(
-                        StatusLevel::Error,
-                        format!("AVD bootstrap failed for '{}': {err}", inst.name),
-                    );
-                    return;
-                }
+            if self.avd_bootstrap_rx.is_some() {
+                self.notify(StatusLevel::Info, "AVD bootstrap is already in progress...");
+                return;
             }
+            let runtimes = self.runtimes.clone();
+            let inst_clone = inst.clone();
+            let (tx, rx) = mpsc::channel();
+            self.avd_bootstrap_rx = Some(rx);
+            self.notify(
+                StatusLevel::Info,
+                format!("Preparing AVD for '{}'...", inst.name),
+            );
+            std::thread::Builder::new()
+                .name("androplay-avd-bootstrap".to_string())
+                .spawn(move || {
+                    let res = create_avd_if_missing(&runtimes, &inst_clone)
+                        .map_err(|err| err.to_string());
+                    let _ = tx.send((inst_clone, res));
+                })
+                .ok();
+            return;
         }
+        self.finish_launch_instance(inst);
+    }
+
+    fn finish_launch_instance(&mut self, inst: &InstanceConfig) {
         match self.instance_manager.launch_instance(inst, &self.runtimes) {
             Ok(info) => {
                 if let Some(cfg_inst) = self.config.instances.iter_mut().find(|i| i.id == inst.id) {
@@ -1049,7 +1065,6 @@ impl AppState {
     }
 
     /// Re-enumerates connected host display monitors and their usable work areas.
-    #[allow(dead_code)]
     pub fn refresh_monitors(&mut self) {
         self.monitors = enumerate_monitors();
     }
@@ -1067,7 +1082,6 @@ impl AppState {
         );
     }
 
-    #[allow(dead_code)]
     fn find_instance_hwnd(&mut self, id: Uuid) -> Option<isize> {
         let Some(running) = self.instance_manager.running_info(id) else {
             self.notify(StatusLevel::Warning, "Instance is not running");
@@ -1083,7 +1097,6 @@ impl AppState {
         Some(hwnd)
     }
 
-    #[allow(dead_code)]
     fn persist_window_bounds_quiet(&mut self) {
         if let Err(err) = self.config.save(&self.config_path) {
             self.log(format!("Failed to persist window bounds: {err}"));
@@ -1094,7 +1107,6 @@ impl AppState {
 
     /// Resizes a running instance window to `(width, height)`, optionally locking
     /// the guest display aspect ratio, and persists the bounds when enabled.
-    #[allow(dead_code)]
     pub fn resize_instance_window(
         &mut self,
         id: Uuid,
@@ -1139,7 +1151,6 @@ impl AppState {
 
     /// Scales a running instance window by `scale_percent` against the primary monitor's
     /// work area and saves `scale_percent` in `window_bounds` when enabled.
-    #[allow(dead_code)]
     pub fn scale_instance_window(&mut self, id: Uuid, scale_percent: u16) {
         if self.monitors.is_empty() {
             self.refresh_monitors();
@@ -1177,7 +1188,6 @@ impl AppState {
     }
 
     /// Toggles always-on-top (`HWND_TOPMOST`) for a running instance window.
-    #[allow(dead_code)]
     pub fn toggle_instance_always_on_top(&mut self, id: Uuid) {
         let next_state = !self.always_on_top_instances.contains(&id);
         let Some(hwnd) = self.find_instance_hwnd(id) else {
@@ -1210,7 +1220,6 @@ impl AppState {
     }
 
     /// Toggles borderless monitor-filling fullscreen for a running instance window.
-    #[allow(dead_code)]
     pub fn toggle_instance_fullscreen(&mut self, id: Uuid) {
         let next_state = !self.fullscreen_instances.contains(&id);
         let Some(hwnd) = self.find_instance_hwnd(id) else {
@@ -1234,7 +1243,6 @@ impl AppState {
     }
 
     /// Snaps a running instance window to `region` on `monitor_idx` (or the nearest monitor).
-    #[allow(dead_code)]
     pub fn snap_instance_window(
         &mut self,
         id: Uuid,
@@ -1269,57 +1277,58 @@ impl AppState {
     }
 
     /// Advances `live_rotation_step` modulo 4 and applies `set_user_rotation` on the first online ADB device.
-    #[allow(dead_code)]
     pub fn rotate_instance_live(&mut self, _id: Uuid) {
         let next_step = next_rotation_step(self.live_rotation_step);
-        let Some((client, serial)) = self.online_adb_client("rotate display") else {
-            return;
-        };
-        match client.set_user_rotation(&serial, next_step) {
-            Ok(()) => {
-                self.live_rotation_step = next_step;
-                self.notify(
-                    StatusLevel::Success,
-                    format!("Rotated display to {}° on {serial}", u16::from(next_step) * 90),
-                );
+        self.spawn_adb_op("rotate display", move |client, serial| {
+            match client.set_user_rotation(&serial, next_step) {
+                Ok(()) => AsyncAdbResult::Rotated {
+                    step: next_step,
+                    serial,
+                },
+                Err(err) => AsyncAdbResult::Message(
+                    StatusLevel::Error,
+                    format!("Rotate failed: {err}"),
+                ),
             }
-            Err(err) => self.notify(StatusLevel::Error, format!("Rotate failed: {err}")),
-        }
+        });
     }
 
     /// Applies a live ADB display resolution and DPI override on the first online device.
-    #[allow(dead_code)]
     pub fn apply_live_display(&mut self, w: u32, h: u32, dpi: u32) {
-        let Some((client, serial)) = self.online_adb_client("apply live display settings") else {
-            return;
-        };
-        if let Err(err) = client.set_resolution(&serial, w, h) {
-            self.notify(StatusLevel::Error, format!("Set resolution failed: {err}"));
-            return;
-        }
-        if let Err(err) = client.set_density(&serial, dpi) {
-            self.notify(StatusLevel::Error, format!("Set density failed: {err}"));
-            return;
-        }
-        self.notify(
-            StatusLevel::Success,
-            format!("Applied live display {w}×{h} @ {dpi} DPI on {serial}"),
-        );
+        self.spawn_adb_op("apply live display settings", move |client, serial| {
+            if let Err(err) = client.set_resolution(&serial, w, h) {
+                return AsyncAdbResult::Message(
+                    StatusLevel::Error,
+                    format!("Set resolution failed: {err}"),
+                );
+            }
+            if let Err(err) = client.set_density(&serial, dpi) {
+                return AsyncAdbResult::Message(
+                    StatusLevel::Error,
+                    format!("Set density failed: {err}"),
+                );
+            }
+            AsyncAdbResult::Message(
+                StatusLevel::Success,
+                format!("Applied live display {w}×{h} @ {dpi} DPI on {serial}"),
+            )
+        });
     }
 
     /// Resets any live ADB display resolution and density overrides on the first online device.
-    #[allow(dead_code)]
     pub fn reset_live_display(&mut self) {
-        let Some((client, serial)) = self.online_adb_client("reset live display settings") else {
-            return;
-        };
-        match client.reset_resolution_and_density(&serial) {
-            Ok(()) => self.notify(
-                StatusLevel::Success,
-                format!("Reset live display resolution & density on {serial}"),
-            ),
-            Err(err) => self.notify(StatusLevel::Error, format!("Reset display failed: {err}")),
-        }
+        self.spawn_adb_op("reset live display settings", move |client, serial| {
+            match client.reset_resolution_and_density(&serial) {
+                Ok(()) => AsyncAdbResult::Message(
+                    StatusLevel::Success,
+                    format!("Reset live display resolution & density on {serial}"),
+                ),
+                Err(err) => AsyncAdbResult::Message(
+                    StatusLevel::Error,
+                    format!("Reset display failed: {err}"),
+                ),
+            }
+        });
     }
 
     /// Toggles Borderless Play Mode on or off for a running instance window by `pid`.
@@ -2347,6 +2356,36 @@ impl AppState {
             }
         }
 
+        if let Some(rx) = self.avd_bootstrap_rx.as_ref() {
+            match rx.try_recv() {
+                Ok((inst, res)) => {
+                    self.avd_bootstrap_rx = None;
+                    match res {
+                        Ok(avd_dir) => {
+                            self.log(format!("AVD ready at {}", avd_dir.display()));
+                            self.finish_launch_instance(&inst);
+                        }
+                        Err(err) => {
+                            self.notify(
+                                StatusLevel::Error,
+                                format!("AVD bootstrap failed for '{}': {err}", inst.name),
+                            );
+                        }
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(100));
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.avd_bootstrap_rx = None;
+                    self.notify(
+                        StatusLevel::Error,
+                        "AVD bootstrap worker disconnected unexpectedly.",
+                    );
+                }
+            }
+        }
+
         if let Some(rx) = self.async_adb_rx.as_ref() {
             match rx.try_recv() {
                 Ok(res) => {
@@ -2374,6 +2413,13 @@ impl AppState {
                             self.notify(
                                 StatusLevel::Info,
                                 format!("Deleted snapshot '{name}' on {serial}"),
+                            );
+                        }
+                        AsyncAdbResult::Rotated { step, serial } => {
+                            self.live_rotation_step = step;
+                            self.notify(
+                                StatusLevel::Success,
+                                format!("Rotated display to {}° on {serial}", u16::from(step) * 90),
                             );
                         }
                         AsyncAdbResult::Message(level, msg) => {

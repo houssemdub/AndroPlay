@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tracing::{debug, warn};
 
 /// Live background keymapper engine that polls Win32 key states at ~60 Hz and
@@ -197,6 +197,15 @@ struct MacroTrigger {
     steps: Vec<MacroStep>,
 }
 
+/// In-flight macro execution state machine for non-blocking `Wait` steps.
+#[derive(Debug, Clone)]
+struct ActiveMacro {
+    steps: Vec<MacroStep>,
+    repeat_remaining: u32,
+    step_index: usize,
+    wait_until: Option<Instant>,
+}
+
 /// Compiled WASD joystick binding with its four virtual-key codes and state tracker.
 #[derive(Debug, Clone)]
 struct WasdBinding {
@@ -215,6 +224,7 @@ struct KeymapperProcessor {
     screen_height: u32,
     edge_triggers: Vec<EdgeTrigger>,
     macro_triggers: Vec<MacroTrigger>,
+    active_macros: Vec<ActiveMacro>,
     wasd_bindings: Vec<WasdBinding>,
     prev_keys: HashMap<u16, bool>,
     gamepad_enabled: bool,
@@ -322,6 +332,7 @@ impl KeymapperProcessor {
             screen_height,
             edge_triggers,
             macro_triggers,
+            active_macros: Vec::new(),
             wasd_bindings,
             prev_keys,
             gamepad_enabled: profile.gamepad_enabled,
@@ -349,7 +360,7 @@ impl KeymapperProcessor {
         is_down: &dyn Fn(u16) -> bool,
         gamepad: Option<&GamepadSnapshot>,
         dispatcher: &dyn InputDispatcher,
-        sleep_fn: impl Fn(Duration),
+        _sleep_fn: impl Fn(Duration),
     ) -> u64 {
         let mut current_keys: HashMap<u16, bool> = HashMap::with_capacity(self.prev_keys.len());
         let mut rising_edges: HashMap<u16, bool> = HashMap::with_capacity(self.prev_keys.len());
@@ -388,16 +399,31 @@ impl KeymapperProcessor {
         }
 
         for macro_trigger in &self.macro_triggers {
-            if rising_edges.get(&macro_trigger.vk).copied().unwrap_or(false) {
-                dispatched += execute_macro(
-                    macro_trigger,
-                    self.screen_width,
-                    self.screen_height,
-                    dispatcher,
-                    &sleep_fn,
-                );
+            if rising_edges.get(&macro_trigger.vk).copied().unwrap_or(false)
+                && macro_trigger.repeat_count > 0
+                && !macro_trigger.steps.is_empty()
+            {
+                self.active_macros.push(ActiveMacro {
+                    steps: macro_trigger.steps.clone(),
+                    repeat_remaining: macro_trigger.repeat_count,
+                    step_index: 0,
+                    wait_until: None,
+                });
             }
         }
+
+        let now = Instant::now();
+        self.active_macros.retain_mut(|active| {
+            let (count, completed) = advance_active_macro(
+                active,
+                self.screen_width,
+                self.screen_height,
+                dispatcher,
+                now,
+            );
+            dispatched += count;
+            !completed
+        });
 
         let stick_active = self.gamepad_enabled
             && self.left_stick_to_wasd
@@ -496,16 +522,25 @@ fn compile_macro(macro_seq: &MacroSequence) -> Option<MacroTrigger> {
     })
 }
 
-fn execute_macro(
-    macro_trigger: &MacroTrigger,
+fn advance_active_macro(
+    active: &mut ActiveMacro,
     screen_width: u32,
     screen_height: u32,
     dispatcher: &dyn InputDispatcher,
-    sleep_fn: &impl Fn(Duration),
-) -> u64 {
+    now: Instant,
+) -> (u64, bool) {
+    if let Some(until) = active.wait_until {
+        if now < until {
+            return (0, false);
+        }
+        active.wait_until = None;
+    }
+
     let mut dispatched = 0u64;
-    for _ in 0..macro_trigger.repeat_count {
-        for step in &macro_trigger.steps {
+    while active.repeat_remaining > 0 {
+        while active.step_index < active.steps.len() {
+            let step = &active.steps[active.step_index];
+            active.step_index += 1;
             match step {
                 MacroStep::Tap { pos } => {
                     let (x, y) = norm_to_px(*pos, screen_width, screen_height);
@@ -531,17 +566,23 @@ fn execute_macro(
                     if dispatch_logged(dispatcher, &InputCommand::KeyEvent(key.clone(), true)) {
                         dispatched += 1;
                     }
-                    if dispatch_logged(dispatcher, &InputCommand::KeyEvent(key.clone(), false)) {
-                        dispatched += 1;
-                    }
+                    // Key-up (`false`) is ignored by `adb shell input keyevent`; do not count it.
+                    let _ = dispatch_logged(dispatcher, &InputCommand::KeyEvent(key.clone(), false));
                 }
                 MacroStep::Wait { ms } => {
-                    sleep_fn(Duration::from_millis(*ms as u64));
+                    active.wait_until = Some(now + Duration::from_millis(*ms as u64));
+                    return (dispatched, false);
                 }
             }
         }
+
+        active.repeat_remaining -= 1;
+        if active.repeat_remaining > 0 {
+            active.step_index = 0;
+        }
     }
-    dispatched
+
+    (dispatched, true)
 }
 
 fn norm_to_px(pos: NormPos, width: u32, height: u32) -> (u32, u32) {
@@ -689,19 +730,94 @@ mod tests {
         let count = processor.poll_once(&|vk| pressed.contains(&vk), &dispatcher, |_| {});
         assert_eq!(count, 0);
 
-        // Tick 4: press Q again and trigger F1 macro (repeat_count = 2 -> 2 taps).
+        // Tick 4: press Q again and trigger F1 macro (repeat_count = 2 -> first tap now, second after 10ms wait).
         let pressed: HashSet<u16> = [q_vk, space_vk, f1_vk].into_iter().collect();
         let count = processor.poll_once(&|vk| pressed.contains(&vk), &dispatcher, |_| {});
-        assert_eq!(count, 3);
+        assert_eq!(count, 2);
         let cmds = dispatcher.take();
         assert_eq!(
             cmds,
             vec![
                 InputCommand::TapPx(840, 1520),
                 InputCommand::TapPx(250, 1000),
-                InputCommand::TapPx(250, 1000),
             ]
         );
+
+        // Tick 5: after the 10ms wait elapses, the second repeat fires.
+        std::thread::sleep(Duration::from_millis(15));
+        let count = processor.poll_once(&|vk| pressed.contains(&vk), &dispatcher, |_| {});
+        assert_eq!(count, 1);
+        assert_eq!(dispatcher.take(), vec![InputCommand::TapPx(250, 1000)]);
+    }
+
+    #[test]
+    fn macro_wait_is_non_blocking_and_allows_wasd_polling_while_waiting() {
+        let mut profile = archero2_default_profile();
+        profile.macros.push(MacroSequence {
+            id: Uuid::new_v4(),
+            name: "DelayedCombo".to_string(),
+            trigger_key: "F1".to_string(),
+            repeat_count: 1,
+            steps: vec![
+                MacroStep::Tap {
+                    pos: NormPos::new(0.25, 0.5),
+                },
+                MacroStep::Wait { ms: 60 },
+                MacroStep::Tap {
+                    pos: NormPos::new(0.75, 0.5),
+                },
+            ],
+        });
+
+        let mut processor = KeymapperProcessor::from_profile(&profile, 1000, 1000);
+        let dispatcher = MockDispatcher::default();
+        let f1_vk = Win32SendInputHelper::key_name_to_vk("F1").unwrap();
+        let w_vk = Win32SendInputHelper::key_name_to_vk("W").unwrap();
+
+        // Tick 1: trigger F1 macro; must return immediately without sleeping 60ms.
+        let start = Instant::now();
+        let count = processor.poll_once(
+            &|vk| vk == f1_vk,
+            &dispatcher,
+            |_| panic!("sleep_fn must not be called"),
+        );
+        assert!(start.elapsed() < Duration::from_millis(40));
+        assert_eq!(count, 1);
+        assert_eq!(dispatcher.take(), vec![InputCommand::TapPx(250, 500)]);
+
+        // Tick 2: intermediate tick before 60ms elapses; WASD polling still works.
+        let count = processor.poll_once(
+            &|vk| vk == w_vk,
+            &dispatcher,
+            |_| panic!("sleep_fn must not be called"),
+        );
+        assert_eq!(count, 2);
+        assert_eq!(
+            dispatcher.take(),
+            vec![
+                InputCommand::MotionPx(MotionAction::Down, 500, 780),
+                InputCommand::MotionPx(MotionAction::Move, 500, 660),
+            ]
+        );
+
+        // Tick 3: once 60ms have elapsed, the post-wait step dispatches.
+        std::thread::sleep(Duration::from_millis(65));
+        let count = processor.poll_once(
+            &|vk| vk == w_vk,
+            &dispatcher,
+            |_| panic!("sleep_fn must not be called"),
+        );
+        assert_eq!(count, 1);
+        assert_eq!(dispatcher.take(), vec![InputCommand::TapPx(750, 500)]);
+
+        // Tick 4: macro is finished; no further dispatches.
+        let count = processor.poll_once(
+            &|vk| vk == w_vk,
+            &dispatcher,
+            |_| panic!("sleep_fn must not be called"),
+        );
+        assert_eq!(count, 0);
+        assert!(dispatcher.take().is_empty());
     }
 
     #[test]

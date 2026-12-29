@@ -10,8 +10,8 @@ pub mod snapshots;
 pub mod window_embed;
 
 pub use adb::{
-    build_graphics_tweak_commands, instance_thumbnail_path, parse_adb_devices,
-    parse_gfxinfo_stats, AdbClient, AdbDevice, GfxFrameStats,
+    build_fps_tweak_commands, build_graphics_tweak_commands, instance_thumbnail_path,
+    parse_adb_devices, parse_gfxinfo_stats, AdbClient, AdbDevice, GfxFrameStats,
 };
 pub use backend::{
     build_launch_plan, generate_avd_config_ini, InstanceManager, LaunchPlan, RunningInstance,
@@ -38,7 +38,7 @@ pub use window_embed::{
 mod tests {
     use std::path::PathBuf;
 
-    use androplay_core::{BackendKind, GpuBackend, InstanceConfig};
+    use androplay_core::{BackendKind, FpsCap, GpuBackend, InstanceConfig, NetworkMode};
 
     use super::*;
 
@@ -187,7 +187,7 @@ mod tests {
         assert!(ini.contains("hw.gpu.mode=host"));
         assert!(ini.contains("hw.gpu.blacklisted=no"));
         assert!(ini.contains("hw.gltransport=pipe"));
-        assert!(ini.contains("disk.cachePartition.size=512M"));
+        assert!(ini.contains("disk.cachePartition.size=1024M"));
     }
 
     #[test]
@@ -255,5 +255,66 @@ mod tests {
 
         let err = build_launch_plan(&instance, &discovery).unwrap_err();
         assert!(err.to_string().contains("qemu-system-x86_64.exe"));
+    }
+
+    #[test]
+    fn build_launch_plan_bridged_tap_vsync_rate_and_cold_boot() {
+        let mut instance = InstanceConfig::create_preset_gaming_portrait("BridgedTest");
+        instance.backend = BackendKind::AndroidSdk;
+        instance.network_mode = NetworkMode::BridgedTap {
+            interface_name: "TAP-Windows Adapter V9".to_string(),
+            mac_address: Some("02:11:22:33:44:55".to_string()),
+        };
+        instance.vsync = false;
+        instance.fps_cap = FpsCap::Fps120;
+        instance.cold_boot = true;
+
+        let sdk_plan = build_launch_plan(&instance, &mock_discovery()).unwrap();
+        assert!(sdk_plan
+            .args
+            .windows(2)
+            .any(|w| w == ["-wifi-tap", "TAP-Windows Adapter V9"]));
+        assert!(sdk_plan
+            .args
+            .windows(2)
+            .any(|w| w == ["-wifi-mac-address", "02:11:22:33:44:55"]));
+        assert!(!sdk_plan.args.contains(&"-netspeed".to_string()));
+        assert!(sdk_plan
+            .args
+            .windows(2)
+            .any(|w| w == ["-vsync-rate", "240"]));
+        assert!(sdk_plan.args.contains(&"-no-snapshot-load".to_string()));
+
+        // When vsync is enabled with a cap, -vsync-rate matches fps_cap; Unlimited falls back to 240.
+        instance.vsync = true;
+        instance.cold_boot = false;
+        let capped_plan = build_launch_plan(&instance, &mock_discovery()).unwrap();
+        assert!(capped_plan
+            .args
+            .windows(2)
+            .any(|w| w == ["-vsync-rate", "120"]));
+        assert!(!capped_plan.args.contains(&"-no-snapshot-load".to_string()));
+
+        instance.fps_cap = FpsCap::Unlimited;
+        let unlimited_plan = build_launch_plan(&instance, &mock_discovery()).unwrap();
+        assert!(unlimited_plan
+            .args
+            .windows(2)
+            .any(|w| w == ["-vsync-rate", "240"]));
+
+        // QEMU WHPX BridgedTap & writeback/threads drive flags.
+        instance.backend = BackendKind::QemuWhpx;
+        instance.avd_or_image_path = Some(r"D:\VMs\android-14.qcow2".to_string());
+        let qemu_plan = build_launch_plan(&instance, &mock_discovery()).unwrap();
+        assert!(qemu_plan.args.windows(2).any(|w| {
+            w == [
+                "-netdev",
+                "tap,id=net0,ifname=TAP-Windows Adapter V9,script=no,downscript=no",
+            ]
+        }));
+        assert!(qemu_plan
+            .args
+            .iter()
+            .any(|a| a.ends_with(",if=virtio,format=qcow2,cache=writeback,aio=threads")));
     }
 }

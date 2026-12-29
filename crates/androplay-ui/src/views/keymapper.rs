@@ -4,8 +4,8 @@ use androplay_input::{is_button_pressed, GamepadButton};
 use egui::{Align, Color32, CursorIcon, Layout, Margin, Pos2, RichText, Rounding, Sense, Stroke, Ui, Vec2};
 use uuid::Uuid;
 
-use crate::state::{AppState, StatusLevel, GREEN, RED};
-use crate::theme_apply::palette;
+use crate::state::{AppState, StatusLevel};
+use crate::theme_apply::{palette, semantic};
 use crate::ui_kit::{
     accent_button, card_frame, page_header, pill_badge, section_header, status_badge,
     subtle_divider,
@@ -196,6 +196,7 @@ fn render_studio_control_bar(state: &mut AppState, ui: &mut Ui) {
 
     card_frame(&state.theme, active_count.is_some()).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
+            let sem = semantic(&state.theme);
             if let Some(dispatched) = active_count {
                 if ui
                     .button("Controls: On")
@@ -204,7 +205,13 @@ fn render_studio_control_bar(state: &mut AppState, ui: &mut Ui) {
                 {
                     state.toggle_keymapper();
                 }
-                status_badge(ui, "●", &format!("Dispatched: {dispatched}"), GREEN, false);
+                status_badge(
+                    ui,
+                    "●",
+                    &format!("Dispatched: {dispatched}"),
+                    sem.running,
+                    false,
+                );
             } else {
                 if accent_button(ui, &state.theme, "Controls: Off").clicked() {
                     state.toggle_keymapper();
@@ -213,7 +220,7 @@ fn render_studio_control_bar(state: &mut AppState, ui: &mut Ui) {
             }
 
             let gp_color = if connected_gamepads > 0 {
-                GREEN
+                sem.running
             } else {
                 pal.muted
             };
@@ -294,9 +301,10 @@ fn render_profile_library_card(state: &mut AppState, ui: &mut Ui, scroll_h: f32)
         });
 
         ui.horizontal_wrapped(|ui| {
+            let sem = semantic(&state.theme);
             if state.confirm_delete_profile_id == Some(active_id) {
                 if ui
-                    .add(egui::Button::new(RichText::new("Confirm Delete").color(RED)))
+                    .add(egui::Button::new(RichText::new("Confirm Delete").color(sem.danger)))
                     .on_hover_cursor(CursorIcon::PointingHand)
                     .clicked()
                 {
@@ -426,6 +434,7 @@ fn render_xinput_gamepads_card(state: &AppState, ui: &mut Ui) {
         section_header(ui, theme, "", "Gamepads");
         ui.add_space(4.0);
 
+        let sem = semantic(theme);
         ui.horizontal_wrapped(|ui| {
             for slot in 0..4_u32 {
                 let connected = state
@@ -433,7 +442,7 @@ fn render_xinput_gamepads_card(state: &AppState, ui: &mut Ui) {
                     .iter()
                     .find(|s| s.slot == slot)
                     .is_some_and(|s| s.connected);
-                let color = if connected { GREEN } else { pal.muted };
+                let color = if connected { sem.running } else { pal.muted };
                 let glyph = if connected { "●" } else { "○" };
                 status_badge(ui, glyph, &format!("P{}", slot + 1), color, false);
             }

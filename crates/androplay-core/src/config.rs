@@ -461,6 +461,23 @@ impl Default for SavedWindowBounds {
     }
 }
 
+/// Network connectivity mode for an Android emulator instance.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum NetworkMode {
+    /// Standard user-mode NAT networking (default).
+    #[default]
+    NatDefault,
+    /// Bridged L2 TAP adapter networking on the host.
+    BridgedTap {
+        /// Host Windows network interface / TAP adapter name.
+        interface_name: String,
+        /// Optional MAC address override for the guest Wi-Fi/NIC.
+        #[serde(default)]
+        mac_address: Option<String>,
+    },
+}
+
 /// Complete configuration for a single Android emulator instance.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InstanceConfig {
@@ -494,6 +511,15 @@ pub struct InstanceConfig {
     pub vsync: bool,
     /// Host/guest GPU acceleration backend.
     pub gpu: GpuBackend,
+    /// Network connectivity mode (NAT default or bridged TAP adapter).
+    #[serde(default)]
+    pub network_mode: NetworkMode,
+    /// Automatically optimize guest networking via ADB after boot (disables cellular data & Private DNS).
+    #[serde(default = "default_true")]
+    pub auto_optimize_network: bool,
+    /// Cold-boot the instance instead of loading a quick-boot snapshot.
+    #[serde(default)]
+    pub cold_boot: bool,
     /// Advanced graphics, rendering, presentation, and spoofing options.
     #[serde(default)]
     pub graphics: AdvancedGraphicsConfig,
@@ -529,6 +555,9 @@ impl InstanceConfig {
     /// Creates a high-refresh-rate portrait gaming preset (1080x1920, 420 DPI,
     /// 6 cores, 8192 MB RAM, VulkanHost, 165 FPS, ROG Phone 8).
     pub fn create_preset_gaming_portrait(name: impl Into<String>) -> Self {
+        let mut graphics = AdvancedGraphicsConfig::default();
+        graphics.gpu_cache_size_mb = 1024;
+
         Self {
             id: Uuid::new_v4(),
             name: name.into(),
@@ -545,7 +574,10 @@ impl InstanceConfig {
             fps_cap: FpsCap::Fps165,
             vsync: false,
             gpu: GpuBackend::VulkanHost,
-            graphics: AdvancedGraphicsConfig::default(),
+            network_mode: NetworkMode::NatDefault,
+            auto_optimize_network: true,
+            cold_boot: false,
+            graphics,
             arm_translation: true,
             root_enabled: false,
             play_store: true,
@@ -857,6 +889,29 @@ mod tests {
         assert_eq!(inst.orientation, Orientation::Portrait);
         assert_eq!(inst.device_profile.manufacturer, "ASUS");
         assert_eq!(inst.device_profile.android_id.len(), 16);
+        assert_eq!(inst.graphics.gpu_cache_size_mb, 1024);
+        assert_eq!(inst.network_mode, NetworkMode::NatDefault);
+        assert!(inst.auto_optimize_network);
+        assert!(!inst.cold_boot);
+    }
+
+    #[test]
+    fn network_mode_defaults_and_toml_roundtrip() {
+        assert_eq!(NetworkMode::default(), NetworkMode::NatDefault);
+
+        let mut inst = InstanceConfig::create_preset_gaming_portrait("TapTest");
+        inst.network_mode = NetworkMode::BridgedTap {
+            interface_name: "TAP-Windows Adapter V9".to_string(),
+            mac_address: Some("02:00:00:11:22:33".to_string()),
+        };
+        inst.auto_optimize_network = false;
+        inst.cold_boot = true;
+
+        let serialized = toml::to_string_pretty(&inst).unwrap();
+        let deserialized: InstanceConfig = toml::from_str(&serialized).unwrap();
+        assert_eq!(deserialized.network_mode, inst.network_mode);
+        assert!(!deserialized.auto_optimize_network);
+        assert!(deserialized.cold_boot);
     }
 
     #[test]

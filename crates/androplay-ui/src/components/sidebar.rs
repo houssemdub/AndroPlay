@@ -16,7 +16,7 @@ pub fn render_sidebar(state: &mut AppState, ctx: &egui::Context) {
     let width = sidebar_panel_width(state.sidebar_collapsed, state.theme.sidebar_width);
     let pal = palette(&state.theme);
     let border = pal.outline.gamma_multiply(0.35);
-    let running_count = state.instance_manager.active_instances().len();
+    let running_count = state.cached_running.len();
 
     egui::SidePanel::left("nav_sidebar")
         .exact_width(width)

@@ -34,8 +34,11 @@ Edited in **Instances -> Settings** (**Performance**, **Display**, **Graphics**,
 | `ram_mb` | MB (e.g. `4096`, `8192`, `12288`) | Guest memory allocation |
 | `width` / `height` | Pixels (e.g. `1080` × `1920`) | Guest display resolution |
 | `dpi` | DPI (e.g. `420`) | Guest screen density |
-| `fps_cap` | `30`, `60`, `120`, `165`, `240`, `Unlimited` | Target frame rate cap |
+| `fps_cap` | `30`, `60`, `120`, `165`, `240`, `Unlimited` | Target frame rate cap (wired to `-vsync-rate`) |
 | `vsync` | `bool` | Single-source VSync toggle (in **Display**) |
+| `network_mode` | `NatDefault`, `BridgedTap { interface_name, mac_address }` | Guest networking mode (`-wifi-tap` / QEMU TAP or default NAT) |
+| `auto_optimize_network` | `bool` (default `true`) | Automatically disable simulated cellular & Private DNS on boot |
+| `cold_boot` | `bool` (default `false`) | Skip snapshot loading on boot (`-no-snapshot-load`) |
 | `device_profile` | `Pixel 8 Pro`, `ROG Phone 8`, `Galaxy S24 Ultra`, `Custom` | Test device screen, density, and profile preset |
 | `graphics` | `AdvancedGraphicsConfig` | Advanced GPU adapter, Vulkan/ANGLE, render scale, MSAA/AF, and frame pacing |
 | `window_bounds` | `Option<SavedWindowBounds>` | Saved window geometry, aspect-lock, scale %, borderless, and always-on-top preferences |
