@@ -162,6 +162,59 @@ impl InputDispatcher for AdbInputDispatcher {
     }
 }
 
+/// Maps common PC key names (e.g. `"Space"`, `"W"`, `"Enter"`) to Android `KEYCODE_*`
+/// names for `adb shell input keyevent`. Passes through values already prefixed with `KEYCODE_`.
+pub fn pc_key_to_android_keycode(key: &str) -> String {
+    let trimmed = key.trim();
+    if trimmed.to_ascii_uppercase().starts_with("KEYCODE_") {
+        return trimmed.to_ascii_uppercase();
+    }
+    if trimmed.len() == 1 {
+        let ch = trimmed.chars().next().unwrap_or_default();
+        if ch.is_ascii_alphabetic() {
+            return format!("KEYCODE_{}", ch.to_ascii_uppercase());
+        }
+        if ch.is_ascii_digit() {
+            return format!("KEYCODE_{ch}");
+        }
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
+        "space" => "KEYCODE_SPACE".to_string(),
+        "enter" | "return" => "KEYCODE_ENTER".to_string(),
+        "esc" | "escape" => "KEYCODE_ESCAPE".to_string(),
+        "tab" => "KEYCODE_TAB".to_string(),
+        "backspace" | "back" => "KEYCODE_DEL".to_string(),
+        "delete" | "del" => "KEYCODE_FORWARD_DEL".to_string(),
+        "shift" | "lshift" => "KEYCODE_SHIFT_LEFT".to_string(),
+        "rshift" => "KEYCODE_SHIFT_RIGHT".to_string(),
+        "ctrl" | "control" | "lctrl" => "KEYCODE_CTRL_LEFT".to_string(),
+        "rctrl" => "KEYCODE_CTRL_RIGHT".to_string(),
+        "alt" | "lalt" => "KEYCODE_ALT_LEFT".to_string(),
+        "ralt" => "KEYCODE_ALT_RIGHT".to_string(),
+        "up" => "KEYCODE_DPAD_UP".to_string(),
+        "down" => "KEYCODE_DPAD_DOWN".to_string(),
+        "left" => "KEYCODE_DPAD_LEFT".to_string(),
+        "right" => "KEYCODE_DPAD_RIGHT".to_string(),
+        "home" => "KEYCODE_MOVE_HOME".to_string(),
+        "end" => "KEYCODE_MOVE_END".to_string(),
+        "pageup" => "KEYCODE_PAGE_UP".to_string(),
+        "pagedown" => "KEYCODE_PAGE_DOWN".to_string(),
+        "f1" => "KEYCODE_F1".to_string(),
+        "f2" => "KEYCODE_F2".to_string(),
+        "f3" => "KEYCODE_F3".to_string(),
+        "f4" => "KEYCODE_F4".to_string(),
+        "f5" => "KEYCODE_F5".to_string(),
+        "f6" => "KEYCODE_F6".to_string(),
+        "f7" => "KEYCODE_F7".to_string(),
+        "f8" => "KEYCODE_F8".to_string(),
+        "f9" => "KEYCODE_F9".to_string(),
+        "f10" => "KEYCODE_F10".to_string(),
+        "f11" => "KEYCODE_F11".to_string(),
+        "f12" => "KEYCODE_F12".to_string(),
+        _ => trimmed.to_string(),
+    }
+}
+
 /// Formats the `input <subcommand> ...` argument list shared by one-shot and
 /// persistent ADB dispatchers. Returns `None` for key-up events.
 fn format_input_args(cmd: &InputCommand) -> Option<Vec<String>> {
@@ -185,7 +238,10 @@ fn format_input_args(cmd: &InputCommand) -> Option<Vec<String>> {
             if !pressed {
                 return None;
             }
-            Some(vec!["keyevent".to_string(), key.clone()])
+            Some(vec![
+                "keyevent".to_string(),
+                pc_key_to_android_keycode(key),
+            ])
         }
     }
 }
@@ -893,6 +949,15 @@ mod tests {
         assert_eq!(queue.len(), 3);
         assert!(queue.iter().any(|q| q.line.contains("UP 20 20")));
         assert!(!queue.iter().any(|q| q.line.contains("MOVE 20 20")));
+    }
+
+    #[test]
+    fn pc_key_to_android_keycode_maps_common_keys() {
+        assert_eq!(pc_key_to_android_keycode("Space"), "KEYCODE_SPACE");
+        assert_eq!(pc_key_to_android_keycode("w"), "KEYCODE_W");
+        assert_eq!(pc_key_to_android_keycode("1"), "KEYCODE_1");
+        assert_eq!(pc_key_to_android_keycode("Escape"), "KEYCODE_ESCAPE");
+        assert_eq!(pc_key_to_android_keycode("KEYCODE_HOME"), "KEYCODE_HOME");
     }
 
     #[test]

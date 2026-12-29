@@ -24,10 +24,11 @@ use androplay_store::{
     verify_sha256, DownloadProgress, RepoConfig, RepoKind, RepoSource, StoreEntry,
 };
 use androplay_vmm::{
-    compute_scaled_window_size, create_avd_if_missing, delete_avd_snapshot, discover_runtimes,
-    enumerate_monitors, find_main_window_by_pid, get_window_bounds, install_qemu_via_winget,
-    instance_thumbnail_path, list_avd_snapshots, load_avd_snapshot, resize_window_to_size,
-    run_doctor, save_avd_snapshot, set_window_always_on_top, set_window_fullscreen,
+    clone_avd_data, compute_scaled_window_size, create_avd_if_missing, delete_avd_snapshot,
+    discover_runtimes, enumerate_monitors, find_main_window_by_pid, get_window_bounds,
+    install_qemu_via_winget, instance_thumbnail_path, list_avd_snapshots, load_avd_snapshot,
+    resize_window_to_size, run_doctor, sanitize_avd_name, save_avd_snapshot,
+    set_window_always_on_top, set_window_fullscreen,
     set_windows_gpu_preference, snap_window_to_region, toggle_borderless_window, AdbClient,
     AdbDevice, DoctorReport, GfxFrameStats, InstanceManager, MonitorInfo, RuntimeDiscovery,
     SnapshotInfo, SnapRegion, WindowRect,
@@ -183,6 +184,22 @@ impl LogFilter {
             }
         }
     }
+}
+
+/// Result emitted by background ADB snapshot or package-launch operations.
+pub enum AsyncAdbResult {
+    /// Refreshed AVD snapshot list from `serial`.
+    Snapshots(Vec<SnapshotInfo>, String),
+    /// Snapshot save completed with optional refreshed snapshot list.
+    SnapshotSaved {
+        name: String,
+        serial: String,
+        list: Option<Vec<SnapshotInfo>>,
+    },
+    /// Snapshot delete completed.
+    SnapshotDeleted { name: String, serial: String },
+    /// General status notification.
+    Message(StatusLevel, String),
 }
 
 /// Snapshot pushed periodically from the background telemetry & ADB poller thread.
@@ -352,6 +369,12 @@ pub struct AppState {
     pub gfx_tweaks_rx: Option<Receiver<Result<String, String>>>,
     /// Channel receiving background `screencap` thumbnail capture results.
     pub thumbnail_capture_rx: Option<Receiver<(Uuid, Result<(), String>)>>,
+    /// Channel receiving background `refresh_doctor` probe results.
+    pub doctor_rx: Option<Receiver<(HostHardwareInfo, RuntimeDiscovery, DoctorReport)>>,
+    /// Channel receiving background AVD disk clone results.
+    pub avd_clone_rx: Option<Receiver<(InstanceConfig, String, Result<PathBuf, String>)>>,
+    /// Channel receiving background ADB snapshot/launch results.
+    pub async_adb_rx: Option<Receiver<AsyncAdbResult>>,
     /// Configured application store repositories.
     pub repo_config: RepoConfig,
     /// Path to `repos.toml` on disk.
@@ -585,6 +608,9 @@ impl AppState {
             gfx_stats_rx: None,
             gfx_tweaks_rx: None,
             thumbnail_capture_rx: None,
+            doctor_rx: None,
+            avd_clone_rx: None,
+            async_adb_rx: None,
             repo_config,
             repos_path,
             store_entries,
@@ -806,26 +832,61 @@ impl AppState {
         );
     }
 
-    /// Re-probes host hardware and runtimes, updates `doctor_report`, and logs a summary.
+    /// Re-probes host hardware and runtimes in a background thread and updates `doctor_report`.
     pub fn refresh_doctor(&mut self) {
-        self.host_info = probe_host_hardware();
-        self.runtimes = discover_runtimes();
-        let _ = self.telemetry_wake_tx.send(self.runtimes.adb_path.clone());
-        self.doctor_report = run_doctor(&self.host_info, &self.runtimes);
-        let level = if self.doctor_report.failed > 0 {
-            StatusLevel::Error
-        } else if self.doctor_report.warned > 0 {
-            StatusLevel::Warning
-        } else {
-            StatusLevel::Success
-        };
-        self.notify(
-            level,
-            format!(
-                "Doctor: {} passed · {} warn · {} fail",
-                self.doctor_report.passed, self.doctor_report.warned, self.doctor_report.failed
-            ),
-        );
+        if self.doctor_rx.is_some() {
+            self.notify(StatusLevel::Info, "System Doctor check already in progress...");
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.doctor_rx = Some(rx);
+        self.notify(StatusLevel::Info, "Running System Doctor checks...");
+        std::thread::Builder::new()
+            .name("androplay-doctor".to_string())
+            .spawn(move || {
+                let host = probe_host_hardware();
+                let runtimes = discover_runtimes();
+                let report = run_doctor(&host, &runtimes);
+                let _ = tx.send((host, runtimes, report));
+            })
+            .ok();
+    }
+
+    /// Clones an `InstanceConfig` (and its AVD disk data in the background for `AndroidSdk`).
+    pub fn clone_instance_async(&mut self, inst: &InstanceConfig) {
+        let clone_name = format!("{} Copy", inst.name);
+        let cloned = inst.clone_instance(clone_name.clone());
+
+        if inst.backend == BackendKind::AndroidSdk {
+            if self.avd_clone_rx.is_some() {
+                self.notify(StatusLevel::Info, "AVD clone already in progress...");
+                return;
+            }
+            let src_avd = inst
+                .avd_or_image_path
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&inst.name)
+                .to_string();
+            let dst_avd = sanitize_avd_name(&clone_name);
+            let orig_name = inst.name.clone();
+            let (tx, rx) = mpsc::channel();
+            self.avd_clone_rx = Some(rx);
+            self.notify(
+                StatusLevel::Info,
+                format!("Cloning '{orig_name}' AVD data in background..."),
+            );
+            std::thread::Builder::new()
+                .name("androplay-avd-clone".to_string())
+                .spawn(move || {
+                    let res = clone_avd_data(&src_avd, &dst_avd).map_err(|e| e.to_string());
+                    let _ = tx.send((cloned, dst_avd, res));
+                })
+                .ok();
+            return;
+        }
+
+        self.add_instance(cloned);
     }
 
     /// Toggles Background Efficiency Mode on or off for a running instance.
@@ -1292,25 +1353,72 @@ impl AppState {
         }
     }
 
-    /// Refreshes the AVD snapshot list from the first online ADB device.
-    pub fn refresh_snapshots(&mut self) {
-        let Some((client, serial)) = self.online_adb_client("refresh AVD snapshots") else {
-            return;
-        };
-        match list_avd_snapshots(&client, &serial) {
-            Ok(list) => {
-                let count = list.len();
-                self.snapshots = list;
-                self.notify(
-                    StatusLevel::Info,
-                    format!("Loaded {count} snapshot(s) from {serial}"),
-                );
-            }
-            Err(err) => self.notify(
-                StatusLevel::Error,
-                format!("Failed to list snapshots: {err}"),
-            ),
+    fn spawn_adb_op<F>(&mut self, action: &str, f: F) -> bool
+    where
+        F: FnOnce(AdbClient, String) -> AsyncAdbResult + Send + 'static,
+    {
+        if self.async_adb_rx.is_some() {
+            self.notify(StatusLevel::Info, "Another ADB operation is already in progress...");
+            return false;
         }
+        let client = match AdbClient::from_discovery(&self.runtimes) {
+            Ok(c) => c,
+            Err(err) => {
+                self.notify(StatusLevel::Error, format!("Cannot {action}: {err}"));
+                return false;
+            }
+        };
+        let cached_serial = self
+            .adb_devices
+            .iter()
+            .find(|d| d.state == "device")
+            .map(|d| d.serial.clone());
+        let action_owned = action.to_string();
+        let (tx, rx) = mpsc::channel();
+        self.async_adb_rx = Some(rx);
+        std::thread::Builder::new()
+            .name("androplay-adb-op".to_string())
+            .spawn(move || {
+                let serial = match cached_serial {
+                    Some(s) => s,
+                    None => match client.devices() {
+                        Ok(devices) => match devices.into_iter().find(|d| d.state == "device") {
+                            Some(d) => d.serial,
+                            None => {
+                                let _ = tx.send(AsyncAdbResult::Message(
+                                    StatusLevel::Warning,
+                                    format!("No online ADB device found to {action_owned}."),
+                                ));
+                                return;
+                            }
+                        },
+                        Err(err) => {
+                            let _ = tx.send(AsyncAdbResult::Message(
+                                StatusLevel::Error,
+                                format!("ADB devices check failed: {err}"),
+                            ));
+                            return;
+                        }
+                    },
+                };
+                let result = f(client, serial);
+                let _ = tx.send(result);
+            })
+            .ok();
+        true
+    }
+
+    /// Refreshes the AVD snapshot list from the first online ADB device in the background.
+    pub fn refresh_snapshots(&mut self) {
+        self.spawn_adb_op("refresh AVD snapshots", |client, serial| {
+            match list_avd_snapshots(&client, &serial) {
+                Ok(list) => AsyncAdbResult::Snapshots(list, serial),
+                Err(err) => AsyncAdbResult::Message(
+                    StatusLevel::Error,
+                    format!("Failed to list snapshots: {err}"),
+                ),
+            }
+        });
     }
 
     /// Saves a named AVD snapshot on the first online ADB device using `new_snapshot_name`.
@@ -1320,62 +1428,54 @@ impl AppState {
             self.notify(StatusLevel::Warning, "Enter a snapshot name first.");
             return;
         }
-        let Some((client, serial)) = self.online_adb_client("save AVD snapshot") else {
-            return;
-        };
-        match save_avd_snapshot(&client, &serial, &name) {
-            Ok(_) => {
-                self.new_snapshot_name.clear();
-                self.notify(
-                    StatusLevel::Success,
-                    format!("Saved snapshot '{name}' on {serial}"),
-                );
-                if let Ok(list) = list_avd_snapshots(&client, &serial) {
-                    self.snapshots = list;
+        if self.spawn_adb_op("save AVD snapshot", move |client, serial| {
+            match save_avd_snapshot(&client, &serial, &name) {
+                Ok(_) => {
+                    let list = list_avd_snapshots(&client, &serial).ok();
+                    AsyncAdbResult::SnapshotSaved { name, serial, list }
                 }
+                Err(err) => AsyncAdbResult::Message(
+                    StatusLevel::Error,
+                    format!("Failed to save snapshot '{name}': {err}"),
+                ),
             }
-            Err(err) => self.notify(
-                StatusLevel::Error,
-                format!("Failed to save snapshot '{name}': {err}"),
-            ),
+        }) {
+            self.new_snapshot_name.clear();
         }
     }
 
     /// Loads a named AVD snapshot on the first online ADB device.
     pub fn load_snapshot(&mut self, name: &str) {
-        let Some((client, serial)) = self.online_adb_client("load AVD snapshot") else {
-            return;
-        };
-        match load_avd_snapshot(&client, &serial, name) {
-            Ok(_) => self.notify(
-                StatusLevel::Success,
-                format!("Loaded snapshot '{name}' on {serial}"),
-            ),
-            Err(err) => self.notify(
-                StatusLevel::Error,
-                format!("Failed to load snapshot '{name}': {err}"),
-            ),
-        }
+        let name_owned = name.to_string();
+        self.spawn_adb_op("load AVD snapshot", move |client, serial| {
+            match load_avd_snapshot(&client, &serial, &name_owned) {
+                Ok(_) => AsyncAdbResult::Message(
+                    StatusLevel::Success,
+                    format!("Loaded snapshot '{name_owned}' on {serial}"),
+                ),
+                Err(err) => AsyncAdbResult::Message(
+                    StatusLevel::Error,
+                    format!("Failed to load snapshot '{name_owned}': {err}"),
+                ),
+            }
+        });
     }
 
     /// Deletes a named AVD snapshot from the first online ADB device.
     pub fn delete_snapshot(&mut self, name: &str) {
-        let Some((client, serial)) = self.online_adb_client("delete AVD snapshot") else {
-            return;
-        };
-        match delete_avd_snapshot(&client, &serial, name) {
-            Ok(_) => {
-                self.snapshots.retain(|s| s.name != name);
-                self.notify(
-                    StatusLevel::Info,
-                    format!("Deleted snapshot '{name}' on {serial}"),
-                );
+        let name_owned = name.to_string();
+        self.spawn_adb_op("delete AVD snapshot", move |client, serial| {
+            match delete_avd_snapshot(&client, &serial, &name_owned) {
+                Ok(_) => AsyncAdbResult::SnapshotDeleted {
+                    name: name_owned,
+                    serial,
+                },
+                Err(err) => AsyncAdbResult::Message(
+                    StatusLevel::Error,
+                    format!("Failed to delete snapshot '{name_owned}': {err}"),
+                ),
             }
-            Err(err) => self.notify(
-                StatusLevel::Error,
-                format!("Failed to delete snapshot '{name}': {err}"),
-            ),
-        }
+        });
     }
 
     /// Starts a background thread to silently install QEMU via `winget`.
@@ -1734,30 +1834,29 @@ impl AppState {
                 name
             });
 
-        let Some((client, serial)) = self.online_adb_client("launch package") else {
-            if let Some(name) = matched_profile_name {
-                self.log(format!(
-                    "Auto-loaded input profile '{name}' for package {pkg}"
-                ));
-            }
-            return;
-        };
-
-        match client.launch_package(&serial, &pkg) {
-            Ok(out) => {
-                let msg = match matched_profile_name {
-                    Some(name) => format!(
-                        "Launched {pkg} on {serial} (auto-loaded profile '{name}'): {out}"
-                    ),
-                    None => format!("Launched {pkg} on {serial}: {out}"),
-                };
-                self.notify(StatusLevel::Success, msg);
-            }
-            Err(err) => self.notify(
-                StatusLevel::Error,
-                format!("Failed to launch {pkg}: {err}"),
-            ),
+        if let Some(name) = matched_profile_name.as_deref() {
+            self.log(format!(
+                "Auto-loaded input profile '{name}' for package {pkg}"
+            ));
         }
+
+        self.spawn_adb_op("launch package", move |client, serial| {
+            match client.launch_package(&serial, &pkg) {
+                Ok(out) => {
+                    let msg = match matched_profile_name {
+                        Some(name) => format!(
+                            "Launched {pkg} on {serial} (auto-loaded profile '{name}'): {out}"
+                        ),
+                        None => format!("Launched {pkg} on {serial}: {out}"),
+                    };
+                    AsyncAdbResult::Message(StatusLevel::Success, msg)
+                }
+                Err(err) => AsyncAdbResult::Message(
+                    StatusLevel::Error,
+                    format!("Failed to launch {pkg}: {err}"),
+                ),
+            }
+        });
     }
 
     /// Launches a specific Android `package_name` via ADB on the first online device.
@@ -2173,6 +2272,123 @@ impl AppState {
                     self.notify(
                         StatusLevel::Error,
                         "Screen thumbnail worker disconnected unexpectedly.",
+                    );
+                }
+            }
+        }
+
+        if let Some(rx) = self.doctor_rx.as_ref() {
+            match rx.try_recv() {
+                Ok((host, runtimes, report)) => {
+                    self.doctor_rx = None;
+                    self.host_info = host;
+                    self.runtimes = runtimes;
+                    let _ = self.telemetry_wake_tx.send(self.runtimes.adb_path.clone());
+                    self.doctor_report = report;
+                    let level = if self.doctor_report.failed > 0 {
+                        StatusLevel::Error
+                    } else if self.doctor_report.warned > 0 {
+                        StatusLevel::Warning
+                    } else {
+                        StatusLevel::Success
+                    };
+                    self.notify(
+                        level,
+                        format!(
+                            "Doctor: {} passed · {} warn · {} fail",
+                            self.doctor_report.passed,
+                            self.doctor_report.warned,
+                            self.doctor_report.failed
+                        ),
+                    );
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(120));
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.doctor_rx = None;
+                    self.notify(
+                        StatusLevel::Error,
+                        "System Doctor worker disconnected unexpectedly.",
+                    );
+                }
+            }
+        }
+
+        if let Some(rx) = self.avd_clone_rx.as_ref() {
+            match rx.try_recv() {
+                Ok((mut cloned, dst_avd, res)) => {
+                    self.avd_clone_rx = None;
+                    match res {
+                        Ok(dst_dir) => {
+                            cloned.avd_or_image_path = Some(dst_avd);
+                            self.add_instance(cloned);
+                            self.notify(
+                                StatusLevel::Success,
+                                format!("Cloned AVD userdata to {}", dst_dir.display()),
+                            );
+                        }
+                        Err(err) => {
+                            self.log(format!("AVD disk clone skipped ({err}); cloned config only"));
+                            self.add_instance(cloned);
+                        }
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(150));
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.avd_clone_rx = None;
+                    self.notify(
+                        StatusLevel::Error,
+                        "AVD clone worker disconnected unexpectedly.",
+                    );
+                }
+            }
+        }
+
+        if let Some(rx) = self.async_adb_rx.as_ref() {
+            match rx.try_recv() {
+                Ok(res) => {
+                    self.async_adb_rx = None;
+                    match res {
+                        AsyncAdbResult::Snapshots(list, serial) => {
+                            let count = list.len();
+                            self.snapshots = list;
+                            self.notify(
+                                StatusLevel::Info,
+                                format!("Loaded {count} snapshot(s) from {serial}"),
+                            );
+                        }
+                        AsyncAdbResult::SnapshotSaved { name, serial, list } => {
+                            if let Some(l) = list {
+                                self.snapshots = l;
+                            }
+                            self.notify(
+                                StatusLevel::Success,
+                                format!("Saved snapshot '{name}' on {serial}"),
+                            );
+                        }
+                        AsyncAdbResult::SnapshotDeleted { name, serial } => {
+                            self.snapshots.retain(|s| s.name != name);
+                            self.notify(
+                                StatusLevel::Info,
+                                format!("Deleted snapshot '{name}' on {serial}"),
+                            );
+                        }
+                        AsyncAdbResult::Message(level, msg) => {
+                            self.notify(level, msg);
+                        }
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(100));
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.async_adb_rx = None;
+                    self.notify(
+                        StatusLevel::Error,
+                        "ADB operation worker disconnected unexpectedly.",
                     );
                 }
             }

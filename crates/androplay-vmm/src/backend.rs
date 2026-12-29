@@ -520,6 +520,12 @@ fn build_android_sdk_plan(
             "0".to_string()
         },
     ));
+    match instance.graphics.angle_backend {
+        AngleBackend::D3d11 => env.push(("ANGLE_DEFAULT_PLATFORM".to_string(), "d3d11".to_string())),
+        AngleBackend::D3d9 => env.push(("ANGLE_DEFAULT_PLATFORM".to_string(), "d3d9".to_string())),
+        AngleBackend::Vulkan => env.push(("ANGLE_DEFAULT_PLATFORM".to_string(), "vulkan".to_string())),
+        AngleBackend::Auto | AngleBackend::SwiftShader => {}
+    }
 
     let adapter_note = match instance.graphics.gpu_adapter_index {
         Some(idx) => format!("adapter #{idx}"),
