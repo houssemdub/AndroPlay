@@ -3,6 +3,8 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::{Child, Command};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use androplay_core::{
     apply_process_tuning, find_descendant_pids, performance_cores_affinity_mask,
@@ -62,6 +64,13 @@ struct ManagedProcess {
     info: RunningInstance,
     #[allow(dead_code)]
     job_object: Option<JobObjectGuard>,
+    alive_flag: Arc<AtomicBool>,
+}
+
+impl Drop for ManagedProcess {
+    fn drop(&mut self) {
+        self.alive_flag.store(false, Ordering::Release);
+    }
 }
 
 /// Manages spawned emulator child processes and applies host process tuning.
@@ -156,19 +165,30 @@ impl InstanceManager {
 
         // Emulators like Android SDK `emulator.exe` spawn child QEMU processes asynchronously
         // after initial launch; re-apply tuning shortly after spawn so child VMs inherit priority/affinity.
-        let instance_id = instance.id;
-        let _ = std::thread::Builder::new()
-            .name("androplay-postlaunch-tune".to_string())
-            .spawn(move || {
-                for delay_ms in [1500u64, 2500u64] {
-                    std::thread::sleep(std::time::Duration::from_millis(delay_ms));
-                    if apply_tuning_to_pid_tree_raw(instance_id, pid, affinity_mask, high_priority)
-                        == 0
-                    {
-                        break;
+        let alive_flag = Arc::new(AtomicBool::new(true));
+        if instance.backend != BackendKind::WsaAdb {
+            let instance_id = instance.id;
+            let flag_clone = Arc::clone(&alive_flag);
+            let _ = std::thread::Builder::new()
+                .name("androplay-postlaunch-tune".to_string())
+                .spawn(move || {
+                    for delay_ms in [1500u64, 2500u64] {
+                        std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                        if !flag_clone.load(Ordering::Acquire) {
+                            break;
+                        }
+                        if apply_tuning_to_pid_tree_raw(
+                            instance_id,
+                            pid,
+                            affinity_mask,
+                            high_priority,
+                        ) == 0
+                        {
+                            break;
+                        }
                     }
-                }
-            });
+                });
+        }
 
         let job_object = match JobObjectGuard::new_for_instance(None, false) {
             Ok(guard) => {
@@ -209,6 +229,7 @@ impl InstanceManager {
                 child,
                 info: info.clone(),
                 job_object,
+                alive_flag,
             },
         );
 
@@ -221,6 +242,17 @@ impl InstanceManager {
         let Some(mut managed) = self.processes.remove(&instance_id) else {
             bail!("instance {instance_id} is not running");
         };
+        managed.alive_flag.store(false, Ordering::Release);
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let _ = Command::new("taskkill")
+                .args(["/F", "/T", "/PID", &managed.info.pid.to_string()])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+        }
 
         if let Err(err) = managed.child.kill() {
             if err.kind() != std::io::ErrorKind::InvalidInput {
@@ -533,33 +565,37 @@ fn build_qemu_whpx_plan(
         "qcow2"
     };
 
+    let gl_gpu = instance.graphics.vulkan_enabled
+        || matches!(instance.gpu, GpuBackend::VirtioGpu | GpuBackend::VulkanHost);
+
     let mut args = vec![
         "-accel".to_string(),
         "whpx".to_string(),
+        "-cpu".to_string(),
+        "host".to_string(),
         "-smp".to_string(),
         instance.cpu_cores.to_string(),
         "-m".to_string(),
         instance.ram_mb.to_string(),
         "-vga".to_string(),
-        "virtio".to_string(),
+        if gl_gpu { "none" } else { "virtio" }.to_string(),
         "-display".to_string(),
         "sdl,gl=on".to_string(),
     ];
 
-    if instance.graphics.vulkan_enabled
-        || matches!(instance.gpu, GpuBackend::VirtioGpu | GpuBackend::VulkanHost)
-    {
+    if gl_gpu {
         args.push("-device".to_string());
         args.push("virtio-gpu-gl-pci".to_string());
     }
 
+    let escaped_disk = disk_image.replace(',', ",,");
     args.extend([
         "-netdev".to_string(),
         "user,id=net0".to_string(),
         "-device".to_string(),
         "virtio-net-pci,netdev=net0".to_string(),
         "-drive".to_string(),
-        format!("file={disk_image},if=virtio,format={format}"),
+        format!("file={escaped_disk},if=virtio,format={format}"),
     ]);
 
     let adapter_note = match instance.graphics.gpu_adapter_index {

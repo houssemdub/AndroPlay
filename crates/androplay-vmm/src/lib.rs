@@ -109,9 +109,14 @@ mod tests {
             PathBuf::from(r"C:\Program Files\qemu\qemu-system-x86_64.exe")
         );
         assert!(plan.args.windows(2).any(|w| w == ["-accel", "whpx"]));
+        assert!(plan.args.windows(2).any(|w| w == ["-cpu", "host"]));
         assert!(plan.args.windows(2).any(|w| w == ["-smp", "6"]));
         assert!(plan.args.windows(2).any(|w| w == ["-m", "8192"]));
-        assert!(plan.args.windows(2).any(|w| w == ["-vga", "virtio"]));
+        assert!(plan.args.windows(2).any(|w| w == ["-vga", "none"]));
+        assert!(plan
+            .args
+            .windows(2)
+            .any(|w| w == ["-device", "virtio-gpu-gl-pci"]));
         assert!(plan.args.windows(2).any(|w| w == ["-display", "sdl,gl=on"]));
         assert!(plan
             .args

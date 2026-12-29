@@ -5,7 +5,7 @@ use crate::dispatcher::{
     ContinuousJoystickTracker, InputCommand, InputDispatcher, MultiTargetDispatcher,
     PersistentAdbShellDispatcher, WasdStateTracker, Win32SendInputHelper,
 };
-use crate::gamepad::{is_button_pressed, poll_xinput_slot, GamepadSnapshot};
+use crate::gamepad::{is_button_pressed, poll_all_xinput, GamepadSnapshot};
 use crate::profile::{
     GameInputProfile, GamepadButton, KeyBindNode, MacroSequence, MacroStep, NormPos,
 };
@@ -70,7 +70,7 @@ impl KeymapperEngine {
 
         let mut processor = KeymapperProcessor::from_profile(&profile, screen_width, screen_height);
         let poll_hz = profile.polling_hz.clamp(30, 120);
-        let poll_interval = Duration::from_millis((1000 / poll_hz) as u64);
+        let poll_interval = Duration::from_nanos(1_000_000_000 / poll_hz as u64);
         let gamepad_enabled = profile.gamepad_enabled;
         let stick_deadzone = profile.stick_deadzone;
 
@@ -92,7 +92,9 @@ impl KeymapperEngine {
                 let mut next_tick = std::time::Instant::now() + poll_interval;
                 while running_clone.load(Ordering::Acquire) {
                     let gamepad_snap = if gamepad_enabled {
-                        Some(poll_xinput_slot(0, stick_deadzone))
+                        poll_all_xinput(stick_deadzone)
+                            .into_iter()
+                            .find(|snap| snap.connected)
                     } else {
                         None
                     };
@@ -114,6 +116,10 @@ impl KeymapperEngine {
                     } else {
                         next_tick = now + poll_interval;
                     }
+                }
+                let released = processor.release_active_touches(&dispatcher);
+                if released > 0 {
+                    count_clone.fetch_add(released, Ordering::Relaxed);
                 }
                 debug!("keymapper engine stopped");
             })?;
@@ -440,6 +446,35 @@ impl KeymapperProcessor {
         }
 
         self.prev_keys = current_keys;
+        dispatched
+    }
+
+    /// Releases any active WASD / virtual joystick touches so stopping the keymapper
+    /// never leaves a virtual finger stuck down on the device.
+    pub fn release_active_touches(&mut self, dispatcher: &dyn InputDispatcher) -> u64 {
+        let mut dispatched = 0u64;
+        for wasd in &mut self.wasd_bindings {
+            for key_name in [
+                wasd.tracker.up_key.clone(),
+                wasd.tracker.down_key.clone(),
+                wasd.tracker.left_key.clone(),
+                wasd.tracker.right_key.clone(),
+            ] {
+                wasd.tracker.handle_key(&key_name, false);
+            }
+            let center = wasd
+                .tracker
+                .center
+                .to_pixels(self.screen_width, self.screen_height);
+            for cmd in wasd.continuous.update(center, None) {
+                if let Err(err) = dispatcher.dispatch(&cmd) {
+                    warn!(error = %err, "failed to release WASD joystick touch on stop");
+                } else {
+                    dispatched += 1;
+                }
+            }
+        }
+        self.prev_keys.clear();
         dispatched
     }
 }

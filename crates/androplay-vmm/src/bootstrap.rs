@@ -51,18 +51,31 @@ pub fn sanitize_avd_name(name: &str) -> String {
     }
 }
 
+fn hide_console_window(command: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = command;
+}
+
 /// Installs QEMU silently via `winget` and returns the command output on success.
 pub fn install_qemu_via_winget() -> Result<String> {
-    let output = Command::new("winget")
-        .args([
-            "install",
-            "--id",
-            WINGET_QEMU_ID,
-            "-e",
-            "--accept-package-agreements",
-            "--accept-source-agreements",
-            "--silent",
-        ])
+    let mut cmd = Command::new("winget");
+    cmd.args([
+        "install",
+        "--id",
+        WINGET_QEMU_ID,
+        "-e",
+        "--accept-package-agreements",
+        "--accept-source-agreements",
+        "--silent",
+    ]);
+    hide_console_window(&mut cmd);
+    let output = cmd
         .output()
         .context("failed to execute winget to install QEMU")?;
 
@@ -112,19 +125,21 @@ pub fn create_avd_if_missing(
             "no Android system image found under SDK system-images directory",
         )?;
 
-        let mut child = Command::new(avdmanager)
-            .args([
-                "create",
-                "avd",
-                "-n",
-                &avd_name,
-                "-k",
-                &system_image,
-                "--force",
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+        let mut cmd = Command::new(avdmanager);
+        cmd.args([
+            "create",
+            "avd",
+            "-n",
+            &avd_name,
+            "-k",
+            &system_image,
+            "--force",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+        hide_console_window(&mut cmd);
+        let mut child = cmd
             .spawn()
             .with_context(|| format!("failed to spawn {}", avdmanager.display()))?;
 
@@ -340,15 +355,17 @@ pub fn create_linked_clone_qcow2(
     let exe = qemu_img_exe
         .context("qemu-img.exe not found; install QEMU to create linked qcow2 clones")?;
 
-    let output = Command::new(exe)
-        .arg("create")
+    let mut cmd = Command::new(exe);
+    cmd.arg("create")
         .arg("-f")
         .arg("qcow2")
         .arg("-F")
         .arg("qcow2")
         .arg("-b")
         .arg(base_qcow2)
-        .arg(overlay_qcow2)
+        .arg(overlay_qcow2);
+    hide_console_window(&mut cmd);
+    let output = cmd
         .output()
         .with_context(|| format!("failed to execute {}", exe.display()))?;
 

@@ -207,6 +207,7 @@ struct PersistentQueueInner {
 struct PersistentQueueState {
     inner: Mutex<PersistentQueueInner>,
     cv: Condvar,
+    active_child: Mutex<Option<Child>>,
 }
 
 fn enqueue_input_command(queue: &mut VecDeque<QueuedInput>, item: QueuedInput, max_len: usize) {
@@ -228,6 +229,11 @@ fn enqueue_input_command(queue: &mut VecDeque<QueuedInput>, item: QueuedInput, m
             queue.remove(idx);
         } else if item.coalesceable {
             return;
+        } else if let Some(idx) = queue
+            .iter()
+            .position(|entry| !entry.line.starts_with("input motionevent UP "))
+        {
+            queue.remove(idx);
         } else {
             queue.pop_front();
         }
@@ -268,7 +274,16 @@ fn spawn_adb_shell(
 }
 
 fn run_persistent_adb_worker(adb_path: PathBuf, serial: String, state: Arc<PersistentQueueState>) {
-    let mut shell: Option<(Child, BufWriter<ChildStdin>)> = None;
+    let mut writer_opt: Option<BufWriter<ChildStdin>> = None;
+
+    let kill_active_child = |state: &PersistentQueueState| {
+        if let Ok(mut child_guard) = state.active_child.lock() {
+            if let Some(mut child) = child_guard.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    };
 
     loop {
         let item = {
@@ -287,28 +302,37 @@ fn run_persistent_adb_worker(adb_path: PathBuf, serial: String, state: Arc<Persi
         };
 
         let mut written = false;
-        if let Some((child, writer)) = shell.as_mut() {
-            let alive = matches!(child.try_wait(), Ok(None));
+        if let Some(writer) = writer_opt.as_mut() {
+            let alive = state
+                .active_child
+                .lock()
+                .ok()
+                .and_then(|mut g| g.as_mut().map(|c| matches!(c.try_wait(), Ok(None))))
+                .unwrap_or(false);
             if alive && writer.write_all(item.line.as_bytes()).is_ok() && writer.flush().is_ok() {
                 written = true;
-            } else if let Some((mut old_child, _)) = shell.take() {
-                let _ = old_child.kill();
-                let _ = old_child.wait();
+            } else {
+                writer_opt = None;
+                kill_active_child(&state);
             }
         }
 
         if !written {
             match spawn_adb_shell(&adb_path, &serial) {
-                Ok((mut child, mut writer)) => {
+                Ok((child, mut writer)) => {
+                    {
+                        let mut child_guard =
+                            state.active_child.lock().unwrap_or_else(|e| e.into_inner());
+                        *child_guard = Some(child);
+                    }
                     if let Err(err) = writer
                         .write_all(item.line.as_bytes())
                         .and_then(|_| writer.flush())
                     {
                         warn!(serial = %serial, error = %err, "failed to write to persistent adb shell");
-                        let _ = child.kill();
-                        let _ = child.wait();
+                        kill_active_child(&state);
                     } else {
-                        shell = Some((child, writer));
+                        writer_opt = Some(writer);
                     }
                 }
                 Err(err) => {
@@ -318,10 +342,8 @@ fn run_persistent_adb_worker(adb_path: PathBuf, serial: String, state: Arc<Persi
         }
     }
 
-    if let Some((mut child, _)) = shell.take() {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
+    drop(writer_opt);
+    kill_active_child(&state);
 }
 
 /// Low-latency persistent `adb -s <serial> shell` dispatcher that keeps a single
@@ -346,6 +368,7 @@ impl PersistentAdbShellDispatcher {
             state: Arc::new(PersistentQueueState {
                 inner: Mutex::new(PersistentQueueInner::default()),
                 cv: Condvar::new(),
+                active_child: Mutex::new(None),
             }),
             worker: Mutex::new(None),
         }
@@ -405,7 +428,15 @@ impl Drop for PersistentAdbShellDispatcher {
         {
             let mut guard = self.state.inner.lock().unwrap_or_else(|e| e.into_inner());
             guard.closed = true;
+            guard.queue.retain(|item| !item.coalesceable);
             self.state.cv.notify_all();
+        }
+        // Kill any stalled adb child process so a blocked write_all/flush unblocks immediately.
+        if let Ok(mut child_guard) = self.state.active_child.lock() {
+            if let Some(mut child) = child_guard.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
         }
         if let Ok(mut worker_guard) = self.worker.lock() {
             if let Some(handle) = worker_guard.take() {

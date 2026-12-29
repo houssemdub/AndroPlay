@@ -133,9 +133,10 @@ impl AdbClient {
 
     /// Launches an Android application package using its default launcher activity.
     pub fn launch_package(&self, serial: &str, package_name: &str) -> Result<String> {
+        let pkg = validate_android_package_name(package_name)?;
         self.shell(
             serial,
-            &format!("monkey -p {package_name} -c android.intent.category.LAUNCHER 1"),
+            &format!("monkey -p {pkg} -c android.intent.category.LAUNCHER 1"),
         )
     }
 
@@ -276,10 +277,7 @@ impl AdbClient {
 
     /// Queries frame-timing telemetry for `package` via `dumpsys gfxinfo <package>`.
     pub fn query_gfxinfo(&self, serial: &str, package: &str) -> Result<GfxFrameStats> {
-        let pkg = package.trim();
-        if pkg.is_empty() {
-            bail!("package name cannot be empty for dumpsys gfxinfo");
-        }
+        let pkg = validate_android_package_name(package)?;
         let output = self.shell(serial, &format!("dumpsys gfxinfo {pkg}"))?;
         Ok(parse_gfxinfo_stats(&output))
     }
@@ -360,6 +358,19 @@ impl AdbClient {
     }
 }
 
+/// Validates an Android application package identifier before interpolating it into `adb shell`.
+pub fn validate_android_package_name(package_name: &str) -> Result<&str> {
+    let pkg = package_name.trim();
+    if pkg.is_empty()
+        || !pkg
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_')
+    {
+        bail!("invalid Android package name: '{package_name}'");
+    }
+    Ok(pkg)
+}
+
 /// Escapes text for safe use with `adb shell input text`.
 ///
 /// Wraps the payload in POSIX single quotes (escaping `'` as `'\''`) and converts spaces to `%s`
@@ -369,6 +380,7 @@ pub fn escape_adb_input_text(text: &str) -> String {
     escaped.push('\'');
     for ch in text.chars() {
         match ch {
+            '\r' | '\n' | '\0' => {}
             ' ' => escaped.push_str("%s"),
             '\'' => escaped.push_str("'\\''"),
             _ => escaped.push(ch),
@@ -402,7 +414,7 @@ pub fn find_node_center(xml: &str, needle: &str) -> Option<(u32, u32)> {
         let y1: u32 = y1.parse().ok()?;
         let x2: u32 = x2.parse().ok()?;
         let y2: u32 = y2.parse().ok()?;
-        return Some(((x1 + x2) / 2, (y1 + y2) / 2));
+        return Some((x1.saturating_add(x2) / 2, y1.saturating_add(y2) / 2));
     }
     None
 }
@@ -715,5 +727,16 @@ Number Missed Vsync: 10
 
         let err2 = client.set_user_rotation("emulator-5554", 255).unwrap_err();
         assert!(err2.to_string().contains("must be 0..=3"));
+    }
+
+    #[test]
+    fn validate_android_package_name_rejects_shell_metacharacters() {
+        assert_eq!(
+            validate_android_package_name("com.xq.archeroii").unwrap(),
+            "com.xq.archeroii"
+        );
+        assert!(validate_android_package_name("").is_err());
+        assert!(validate_android_package_name("com.foo; rm -rf /").is_err());
+        assert!(validate_android_package_name("com.foo && id").is_err());
     }
 }

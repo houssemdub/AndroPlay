@@ -164,7 +164,7 @@ pub fn load_cached_entries(repo_id: Uuid) -> Result<Option<Vec<StoreEntry>>> {
     Ok(Some(entries))
 }
 
-/// Saves `StoreEntry` items for `repo_id` into the local cache directory.
+/// Saves `StoreEntry` items for `repo_id` into the local cache directory atomically.
 pub fn save_cached_entries(repo_id: Uuid, entries: &[StoreEntry]) -> Result<()> {
     let path = cache_path_for(repo_id);
     if let Some(parent) = path.parent() {
@@ -172,25 +172,45 @@ pub fn save_cached_entries(repo_id: Uuid, entries: &[StoreEntry]) -> Result<()> 
             .with_context(|| format!("failed to create cache directory {}", parent.display()))?;
     }
     let json = serde_json::to_string(entries).context("failed to serialize cached entries")?;
-    fs::write(&path, json)
-        .with_context(|| format!("failed to write cache file {}", path.display()))?;
+    let tmp_path = path.with_extension("json.tmp");
+    fs::write(&tmp_path, json)
+        .with_context(|| format!("failed to write temp cache file {}", tmp_path.display()))?;
+    fs::rename(&tmp_path, &path).with_context(|| {
+        let _ = fs::remove_file(&tmp_path);
+        format!("failed to rename cache file {}", path.display())
+    })?;
     Ok(())
 }
 
-    /// Fetches, parses, and caches entries from a remote `RepoSource`.
-    pub fn fetch_repo_entries(repo: &RepoSource) -> Result<Vec<StoreEntry>> {
-        const MAX_INDEX_BYTES: u64 = 256 * 1024 * 1024;
-        debug!(repo = %repo.name, url = %repo.url, "fetching repository index");
-        let response = ureq::get(&repo.url)
-            .set("User-Agent", USER_AGENT)
-            .call()
-            .with_context(|| format!("HTTP request failed for {}", repo.url))?;
-        let mut body = String::new();
-        response
-            .into_reader()
-            .take(MAX_INDEX_BYTES)
-            .read_to_string(&mut body)
-            .with_context(|| format!("failed to read response body from {}", repo.url))?;
+/// Fetches, parses, and caches entries from a remote `RepoSource`.
+pub fn fetch_repo_entries(repo: &RepoSource) -> Result<Vec<StoreEntry>> {
+    const MAX_INDEX_BYTES: u64 = 256 * 1024 * 1024;
+    if !(repo.url.starts_with("https://") || repo.url.starts_with("http://")) {
+        bail!("unsupported repository URL scheme: {}", repo.url);
+    }
+    debug!(repo = %repo.name, url = %repo.url, "fetching repository index");
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(15))
+        .timeout_read(std::time::Duration::from_secs(30))
+        .timeout_write(std::time::Duration::from_secs(30))
+        .build();
+    let response = agent
+        .get(&repo.url)
+        .set("User-Agent", USER_AGENT)
+        .call()
+        .with_context(|| format!("HTTP request failed for {}", repo.url))?;
+    let mut body = String::new();
+    response
+        .into_reader()
+        .take(MAX_INDEX_BYTES + 1)
+        .read_to_string(&mut body)
+        .with_context(|| format!("failed to read response body from {}", repo.url))?;
+    if body.len() as u64 > MAX_INDEX_BYTES {
+        bail!(
+            "repository index from {} exceeds maximum size ({MAX_INDEX_BYTES} bytes)",
+            repo.url
+        );
+    }
 
     let entries = match repo.kind {
         RepoKind::FDroidIndex => parse_fdroid_index(&body, &repo.name, &repo.url)?,

@@ -10,6 +10,8 @@ All notable changes to **AndroPlay** are documented in this file.
   - Implemented `performance_cores_affinity_mask` (`GetLogicalProcessorInformationEx` / `RelationProcessorCore`) and wired `CpuAffinityMode::PerformanceCoresOnly` in `androplay-vmm`, plus a post-launch re-tuning pass (`1.5s` / `4.0s`) in `InstanceManager::launch_instance` so child `qemu-system-x86_64.exe` processes inherit `HIGH_PRIORITY_CLASS` and P-core affinity.
   - Removed the unrecognized `-feature HWDecoder` flag from `build_android_sdk_plan`.
   - Moved `capture_running_thumbnail` (`adb exec-out screencap -p`) off the UI thread onto a background worker channel (`thumbnail_capture_rx`).
+  - Hardened `KeymapperEngine` & `PersistentAdbShellDispatcher`: released active WASD touches on stop, polled all XInput slots (`0..4`), used nanosecond tick intervals, preserved `MotionAction::Up` under queue backpressure, and killed stalled `adb` child processes in `Drop`.
+  - Hardened `androplay-vmm` & `androplay-store`: terminated descendant VM processes on `stop_instance`, guarded post-launch tuning against PID reuse, fixed duplicate QEMU WHPX GPU devices (`-vga none` + `-cpu host` + comma-escaped `-drive`), validated Android package names in `AdbClient`, added `CREATE_NO_WINDOW` in `bootstrap.rs`, added HTTP timeouts/URL validation/atomic writes/zip-bomb & zip-slip guards in `androplay-store`, and used UUID-scoped XAPK temp directories.
 
 ### Added (`2026-12-27`)
 - **Auto-Update Suite & About Section (`androplay-core`, `androplay-cli`, `androplay-ui`)** — `2026-12-27 20:08`

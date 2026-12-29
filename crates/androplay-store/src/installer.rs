@@ -4,16 +4,34 @@ use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use androplay_vmm::AdbClient;
 use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
 use tracing::{debug, info};
+use uuid::Uuid;
 use zip::ZipArchive;
 
 const USER_AGENT: &str = "AndroPlay/0.1";
 const CHUNK_SIZE: usize = 64 * 1024;
+const MAX_XAPK_ENTRY_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB per entry
+const MAX_XAPK_TOTAL_BYTES: u64 = 8 * 1024 * 1024 * 1024; // 8 GiB total
+
+fn build_http_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(15))
+        .timeout_read(Duration::from_secs(30))
+        .timeout_write(Duration::from_secs(30))
+        .build()
+}
+
+fn validate_http_url(url: &str) -> Result<()> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        bail!("unsupported URL scheme (expected http:// or https://): {url}");
+    }
+    Ok(())
+}
 
 /// Progress snapshot emitted during a streaming file download.
 #[derive(Debug, Clone, Copy)]
@@ -48,6 +66,7 @@ where
     if cancel.load(Ordering::Relaxed) {
         bail!("download cancelled before start");
     }
+    validate_http_url(url)?;
 
     if let Some(parent) = dest_path.parent() {
         fs::create_dir_all(parent).with_context(|| {
@@ -55,8 +74,17 @@ where
         })?;
     }
 
+    let part_path = dest_path.with_extension(format!(
+        "{}.part",
+        dest_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("tmp")
+    ));
+
     debug!(url = %url, dest = %dest_path.display(), "starting download");
-    let response = ureq::get(url)
+    let response = build_http_agent()
+        .get(url)
         .set("User-Agent", USER_AGENT)
         .call()
         .with_context(|| format!("failed to GET {url}"))?;
@@ -66,8 +94,8 @@ where
         .and_then(|v| v.parse::<u64>().ok());
 
     let mut reader = response.into_reader();
-    let file = File::create(dest_path)
-        .with_context(|| format!("failed to create destination file {}", dest_path.display()))?;
+    let file = File::create(&part_path)
+        .with_context(|| format!("failed to create temp file {}", part_path.display()))?;
     let mut writer = BufWriter::with_capacity(CHUNK_SIZE, file);
 
     let start = Instant::now();
@@ -77,7 +105,7 @@ where
     loop {
         if cancel.load(Ordering::Relaxed) {
             drop(writer);
-            let _ = fs::remove_file(dest_path);
+            let _ = fs::remove_file(&part_path);
             bail!("download cancelled");
         }
 
@@ -86,16 +114,16 @@ where
             Ok(n) => n,
             Err(err) => {
                 drop(writer);
-                let _ = fs::remove_file(dest_path);
+                let _ = fs::remove_file(&part_path);
                 return Err(err).with_context(|| format!("error reading stream from {url}"));
             }
         };
 
         if let Err(err) = writer.write_all(&buf[..n]) {
             drop(writer);
-            let _ = fs::remove_file(dest_path);
+            let _ = fs::remove_file(&part_path);
             return Err(err)
-                .with_context(|| format!("error writing to {}", dest_path.display()));
+                .with_context(|| format!("error writing to {}", part_path.display()));
         }
 
         downloaded_bytes += n as u64;
@@ -109,15 +137,31 @@ where
         });
     }
 
-    writer
-        .flush()
-        .with_context(|| format!("failed to flush {}", dest_path.display()))?;
+    if let Err(err) = writer.flush() {
+        drop(writer);
+        let _ = fs::remove_file(&part_path);
+        return Err(err).with_context(|| format!("failed to flush {}", part_path.display()));
+    }
+    drop(writer);
+    fs::rename(&part_path, dest_path).with_context(|| {
+        let _ = fs::remove_file(&part_path);
+        format!(
+            "failed to move {} into {}",
+            part_path.display(),
+            dest_path.display()
+        )
+    })?;
     info!(bytes = downloaded_bytes, dest = %dest_path.display(), "download complete");
     Ok(dest_path.to_path_buf())
 }
 
 /// Verifies that the SHA-256 digest of `path` matches `expected_hex` (case-insensitive).
 pub fn verify_sha256(path: &Path, expected_hex: &str) -> Result<()> {
+    let expected_norm = expected_hex.trim().to_ascii_lowercase();
+    if expected_norm.len() != 64 || !expected_norm.bytes().all(|b| b.is_ascii_hexdigit()) {
+        bail!("invalid expected SHA-256 hex digest: '{expected_hex}'");
+    }
+
     let mut file = File::open(path)
         .with_context(|| format!("failed to open {} for SHA-256 verification", path.display()))?;
     let mut hasher = Sha256::new();
@@ -135,7 +179,6 @@ pub fn verify_sha256(path: &Path, expected_hex: &str) -> Result<()> {
 
     let digest = hasher.finalize();
     let actual_hex = format!("{digest:x}");
-    let expected_norm = expected_hex.trim().to_ascii_lowercase();
 
     if actual_hex != expected_norm {
         bail!(
@@ -163,13 +206,17 @@ pub fn extract_xapk_bundle(bundle_path: &Path, extract_dir: &Path) -> Result<Ext
 
     let mut apks = Vec::new();
     let mut obb_files = Vec::new();
+    let mut total_extracted: u64 = 0;
 
     for idx in 0..archive.len() {
         let mut entry = archive
             .by_index(idx)
             .with_context(|| format!("failed to read zip entry #{idx}"))?;
         let Some(rel_path) = entry.enclosed_name() else {
-            continue;
+            bail!(
+                "unsafe archive entry path in {} at index #{idx}",
+                bundle_path.display()
+            );
         };
 
         let out_path = extract_dir.join(&rel_path);
@@ -184,8 +231,23 @@ pub fn extract_xapk_bundle(bundle_path: &Path, extract_dir: &Path) -> Result<Ext
 
         let mut out_file = File::create(&out_path)
             .with_context(|| format!("failed to create extracted file {}", out_path.display()))?;
-        io::copy(&mut entry, &mut out_file)
+        let copied = io::copy(&mut entry.by_ref().take(MAX_XAPK_ENTRY_BYTES + 1), &mut out_file)
             .with_context(|| format!("failed to extract {}", rel_path.display()))?;
+        if copied > MAX_XAPK_ENTRY_BYTES {
+            bail!(
+                "archive entry {} exceeds maximum allowed size ({} bytes)",
+                rel_path.display(),
+                MAX_XAPK_ENTRY_BYTES
+            );
+        }
+        total_extracted = total_extracted.saturating_add(copied);
+        if total_extracted > MAX_XAPK_TOTAL_BYTES {
+            bail!(
+                "extracted bundle {} exceeds maximum total size ({} bytes)",
+                bundle_path.display(),
+                MAX_XAPK_TOTAL_BYTES
+            );
+        }
 
         let rel_norm = rel_path.to_string_lossy().replace('\\', "/");
         let lower_norm = rel_norm.to_ascii_lowercase();
@@ -224,11 +286,11 @@ pub fn install_bundle_via_adb(
     match ext.as_str() {
         "apk" => client.install_apk(serial, bundle_path),
         "xapk" | "apkm" | "zip" => {
-            let temp_dir =
-                std::env::temp_dir().join(format!("androplay_xapk_{}", std::process::id()));
-            if temp_dir.exists() {
-                let _ = fs::remove_dir_all(&temp_dir);
-            }
+            let temp_dir = std::env::temp_dir().join(format!(
+                "androplay_xapk_{}_{}",
+                std::process::id(),
+                Uuid::new_v4()
+            ));
             let _guard = TempDirGuard(temp_dir.clone());
 
             let extracted = extract_xapk_bundle(bundle_path, &temp_dir)?;
