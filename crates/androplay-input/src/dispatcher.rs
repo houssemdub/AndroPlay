@@ -2,12 +2,14 @@
 
 use crate::profile::{KeyBindNode, NormPos};
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use std::io::{BufWriter, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
 use thiserror::Error;
-use tracing::debug;
+use tracing::{debug, warn};
 
 /// Errors returned by [`InputDispatcher`] implementations.
 #[derive(Debug, Error)]
@@ -188,14 +190,150 @@ fn format_input_args(cmd: &InputCommand) -> Option<Vec<String>> {
     }
 }
 
+const MAX_QUEUED_INPUT_COMMANDS: usize = 64;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct QueuedInput {
+    line: String,
+    coalesceable: bool,
+}
+
+#[derive(Default)]
+struct PersistentQueueInner {
+    queue: VecDeque<QueuedInput>,
+    closed: bool,
+}
+
+struct PersistentQueueState {
+    inner: Mutex<PersistentQueueInner>,
+    cv: Condvar,
+}
+
+fn enqueue_input_command(queue: &mut VecDeque<QueuedInput>, item: QueuedInput, max_len: usize) {
+    if max_len == 0 {
+        return;
+    }
+
+    if item.coalesceable {
+        if let Some(last) = queue.back_mut() {
+            if last.coalesceable {
+                *last = item;
+                return;
+            }
+        }
+    }
+
+    if queue.len() >= max_len {
+        if let Some(idx) = queue.iter().position(|entry| entry.coalesceable) {
+            queue.remove(idx);
+        } else if item.coalesceable {
+            return;
+        } else {
+            queue.pop_front();
+        }
+    }
+
+    queue.push_back(item);
+}
+
+fn spawn_adb_shell(
+    adb_path: &PathBuf,
+    serial: &str,
+) -> Result<(Child, BufWriter<ChildStdin>), InputError> {
+    let mut command = Command::new(adb_path);
+    if !serial.trim().is_empty() {
+        command.arg("-s").arg(serial);
+    }
+    command
+        .arg("shell")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let mut child = command.spawn()?;
+    let stdin = child.stdin.take().ok_or_else(|| {
+        InputError::ProcessIo(std::io::Error::new(
+            std::io::ErrorKind::BrokenPipe,
+            "failed to open stdin for persistent adb shell",
+        ))
+    })?;
+    Ok((child, BufWriter::new(stdin)))
+}
+
+fn run_persistent_adb_worker(adb_path: PathBuf, serial: String, state: Arc<PersistentQueueState>) {
+    let mut shell: Option<(Child, BufWriter<ChildStdin>)> = None;
+
+    loop {
+        let item = {
+            let mut guard = state.inner.lock().unwrap_or_else(|e| e.into_inner());
+            while guard.queue.is_empty() && !guard.closed {
+                guard = state.cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+            }
+            if guard.closed && guard.queue.is_empty() {
+                break;
+            }
+            guard.queue.pop_front()
+        };
+
+        let Some(item) = item else {
+            continue;
+        };
+
+        let mut written = false;
+        if let Some((child, writer)) = shell.as_mut() {
+            let alive = matches!(child.try_wait(), Ok(None));
+            if alive && writer.write_all(item.line.as_bytes()).is_ok() && writer.flush().is_ok() {
+                written = true;
+            } else if let Some((mut old_child, _)) = shell.take() {
+                let _ = old_child.kill();
+                let _ = old_child.wait();
+            }
+        }
+
+        if !written {
+            match spawn_adb_shell(&adb_path, &serial) {
+                Ok((mut child, mut writer)) => {
+                    if let Err(err) = writer
+                        .write_all(item.line.as_bytes())
+                        .and_then(|_| writer.flush())
+                    {
+                        warn!(serial = %serial, error = %err, "failed to write to persistent adb shell");
+                        let _ = child.kill();
+                        let _ = child.wait();
+                    } else {
+                        shell = Some((child, writer));
+                    }
+                }
+                Err(err) => {
+                    warn!(serial = %serial, error = %err, "failed to spawn persistent adb shell");
+                }
+            }
+        }
+    }
+
+    if let Some((mut child, _)) = shell.take() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
 /// Low-latency persistent `adb -s <serial> shell` dispatcher that keeps a single
-/// shell process open and streams `input ...\n` commands over stdin, automatically
-/// respawning the shell if a write fails.
+/// shell process open and streams `input ...\n` commands over stdin from a
+/// non-blocking background worker thread so guest `adbd` stalls never freeze the
+/// keymapper polling loop.
 pub struct PersistentAdbShellDispatcher {
     adb_path: PathBuf,
     serial: String,
     dry_run: bool,
-    child: Mutex<Option<(Child, BufWriter<ChildStdin>)>>,
+    state: Arc<PersistentQueueState>,
+    worker: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl PersistentAdbShellDispatcher {
@@ -205,7 +343,11 @@ impl PersistentAdbShellDispatcher {
             adb_path: adb_path.into(),
             serial: serial.into(),
             dry_run: false,
-            child: Mutex::new(None),
+            state: Arc::new(PersistentQueueState {
+                inner: Mutex::new(PersistentQueueInner::default()),
+                cv: Condvar::new(),
+            }),
+            worker: Mutex::new(None),
         }
     }
 
@@ -215,32 +357,18 @@ impl PersistentAdbShellDispatcher {
         self
     }
 
-    fn spawn_shell(&self) -> Result<(Child, BufWriter<ChildStdin>), InputError> {
-        let mut command = Command::new(&self.adb_path);
-        if !self.serial.trim().is_empty() {
-            command.arg("-s").arg(&self.serial);
+    fn ensure_worker(&self) -> Result<(), InputError> {
+        let mut worker_guard = self.worker.lock().unwrap_or_else(|e| e.into_inner());
+        if worker_guard.is_none() {
+            let adb_path = self.adb_path.clone();
+            let serial = self.serial.clone();
+            let state = Arc::clone(&self.state);
+            let handle = thread::Builder::new()
+                .name("androplay-adb-input".to_string())
+                .spawn(move || run_persistent_adb_worker(adb_path, serial, state))?;
+            *worker_guard = Some(handle);
         }
-        command
-            .arg("shell")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
-
-        let mut child = command.spawn()?;
-        let stdin = child.stdin.take().ok_or_else(|| {
-            InputError::ProcessIo(std::io::Error::new(
-                std::io::ErrorKind::BrokenPipe,
-                "failed to open stdin for persistent adb shell",
-            ))
-        })?;
-        Ok((child, BufWriter::new(stdin)))
+        Ok(())
     }
 }
 
@@ -256,40 +384,32 @@ impl InputDispatcher for PersistentAdbShellDispatcher {
             return Ok(());
         }
 
-        let mut guard = self.child.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((child, writer)) = guard.as_mut() {
-            let alive = matches!(child.try_wait(), Ok(None));
-            if alive && writer.write_all(line.as_bytes()).is_ok() && writer.flush().is_ok() {
-                return Ok(());
-            }
-            // Write failed or child exited; tear down old child before respawning.
-            if let Some((mut old_child, _)) = guard.take() {
-                let _ = old_child.kill();
-                let _ = old_child.wait();
-            }
-        }
+        self.ensure_worker()?;
 
-        let (mut child, mut writer) = self.spawn_shell()?;
-        if let Err(err) = writer
-            .write_all(line.as_bytes())
-            .and_then(|_| writer.flush())
-        {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(InputError::ProcessIo(err));
+        let coalesceable = matches!(cmd, InputCommand::MotionPx(MotionAction::Move, _, _));
+        let mut guard = self.state.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.closed {
+            enqueue_input_command(
+                &mut guard.queue,
+                QueuedInput { line, coalesceable },
+                MAX_QUEUED_INPUT_COMMANDS,
+            );
+            self.state.cv.notify_one();
         }
-
-        *guard = Some((child, writer));
         Ok(())
     }
 }
 
 impl Drop for PersistentAdbShellDispatcher {
     fn drop(&mut self) {
-        if let Ok(mut guard) = self.child.lock() {
-            if let Some((mut child, _)) = guard.take() {
-                let _ = child.kill();
-                let _ = child.wait();
+        {
+            let mut guard = self.state.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.closed = true;
+            self.state.cv.notify_all();
+        }
+        if let Ok(mut worker_guard) = self.worker.lock() {
+            if let Some(handle) = worker_guard.take() {
+                let _ = handle.join();
             }
         }
     }
@@ -686,6 +806,62 @@ mod tests {
         persistent.dispatch(&down).expect("dry-run persistent down");
         persistent.dispatch(&mv).expect("dry-run persistent move");
         persistent.dispatch(&up).expect("dry-run persistent up");
+    }
+
+    #[test]
+    fn enqueue_input_command_coalesces_moves_and_preserves_up_events() {
+        let mut queue = VecDeque::new();
+
+        // Consecutive Move events coalesce in place.
+        enqueue_input_command(
+            &mut queue,
+            QueuedInput {
+                line: "input motionevent MOVE 10 10\n".to_string(),
+                coalesceable: true,
+            },
+            4,
+        );
+        enqueue_input_command(
+            &mut queue,
+            QueuedInput {
+                line: "input motionevent MOVE 20 20\n".to_string(),
+                coalesceable: true,
+            },
+            4,
+        );
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue[0].line, "input motionevent MOVE 20 20\n");
+
+        // Fill up to capacity with a Down and Tap, then verify Up evicts Move rather than dropping Up.
+        enqueue_input_command(
+            &mut queue,
+            QueuedInput {
+                line: "input motionevent DOWN 20 20\n".to_string(),
+                coalesceable: false,
+            },
+            3,
+        );
+        enqueue_input_command(
+            &mut queue,
+            QueuedInput {
+                line: "input tap 50 50\n".to_string(),
+                coalesceable: false,
+            },
+            3,
+        );
+        assert_eq!(queue.len(), 3);
+
+        enqueue_input_command(
+            &mut queue,
+            QueuedInput {
+                line: "input motionevent UP 20 20\n".to_string(),
+                coalesceable: false,
+            },
+            3,
+        );
+        assert_eq!(queue.len(), 3);
+        assert!(queue.iter().any(|q| q.line.contains("UP 20 20")));
+        assert!(!queue.iter().any(|q| q.line.contains("MOVE 20 20")));
     }
 
     #[test]

@@ -348,6 +348,94 @@ fn probe_windows_capabilities() -> (Vec<GpuAdapterInfo>, Vec<String>, u32, bool)
     (Vec::new(), Vec::new(), 60, false)
 }
 
+/// Computes a bitmask of logical processors belonging to the highest-efficiency-class
+/// cores when a CPU is hybrid (i.e. has cores with differing `EfficiencyClass`).
+/// Returns `None` if `cores` is empty, has no non-zero masks, or all cores share the
+/// same efficiency class.
+pub fn compute_p_core_mask(cores: &[(u8, u64)]) -> Option<u64> {
+    let mut min_eff = u8::MAX;
+    let mut max_eff = u8::MIN;
+    let mut max_mask = 0u64;
+
+    for &(eff, mask) in cores {
+        if mask == 0 {
+            continue;
+        }
+        min_eff = min_eff.min(eff);
+        if eff > max_eff {
+            max_eff = eff;
+            max_mask = mask;
+        } else if eff == max_eff {
+            max_mask |= mask;
+        }
+    }
+
+    if min_eff >= max_eff || max_mask == 0 {
+        None
+    } else {
+        Some(max_mask)
+    }
+}
+
+/// Returns a Windows processor affinity bitmask selecting only Performance cores (P-cores)
+/// on hybrid CPUs (e.g. Intel 12th/13th/14th+ Gen), or `None` on uniform CPUs or
+/// non-Windows platforms.
+#[cfg(windows)]
+pub fn performance_cores_affinity_mask() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{
+        GetLogicalProcessorInformationEx, RelationProcessorCore,
+        SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
+    };
+
+    let mut buffer_len: u32 = 0;
+    unsafe {
+        GetLogicalProcessorInformationEx(RelationProcessorCore, std::ptr::null_mut(), &mut buffer_len);
+    }
+    if buffer_len == 0 {
+        return None;
+    }
+
+    let mut buffer = vec![0u8; buffer_len as usize];
+    let ok = unsafe {
+        GetLogicalProcessorInformationEx(
+            RelationProcessorCore,
+            buffer.as_mut_ptr() as *mut SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
+            &mut buffer_len,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+
+    let mut cores = Vec::new();
+    let mut offset = 0usize;
+    while offset + std::mem::size_of::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>() <= buffer_len as usize
+    {
+        let info = unsafe {
+            &*(buffer.as_ptr().add(offset) as *const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)
+        };
+        if info.Size == 0 || offset + info.Size as usize > buffer_len as usize {
+            break;
+        }
+        if info.Relationship == RelationProcessorCore {
+            let proc_rel = unsafe { &info.Anonymous.Processor };
+            // Only consider processor group 0 (up to 64 logical CPUs) for SetProcessAffinityMask.
+            if proc_rel.GroupCount > 0 && proc_rel.GroupMask[0].Group == 0 {
+                cores.push((proc_rel.EfficiencyClass, proc_rel.GroupMask[0].Mask as u64));
+            }
+        }
+        offset += info.Size as usize;
+    }
+
+    compute_p_core_mask(&cores)
+}
+
+/// Returns `None` on non-Windows platforms.
+#[cfg(not(windows))]
+pub fn performance_cores_affinity_mask() -> Option<u64> {
+    None
+}
+
 /// Applies CPU affinity mask and process priority class to a running Windows process.
 #[cfg(windows)]
 pub fn apply_process_tuning(
@@ -775,5 +863,25 @@ mod tests {
         let self_pid = std::process::id();
         let descendants = find_descendant_pids(self_pid);
         assert!(!descendants.contains(&self_pid));
+    }
+
+    #[test]
+    fn compute_p_core_mask_distinguishes_hybrid_vs_uniform_topologies() {
+        // Uniform CPU: all cores have efficiency class 0 -> returns None.
+        let uniform = vec![(0, 0b0011), (0, 0b1100)];
+        assert_eq!(compute_p_core_mask(&uniform), None);
+
+        // Hybrid CPU: efficiency class 1 (P-cores) + efficiency class 0 (E-cores).
+        let hybrid = vec![
+            (1, 0b0000_0011),
+            (1, 0b0000_1100),
+            (0, 0b0001_0000),
+            (0, 0b0010_0000),
+        ];
+        assert_eq!(compute_p_core_mask(&hybrid), Some(0b0000_1111));
+
+        // Empty or zero-mask entries -> None.
+        assert_eq!(compute_p_core_mask(&[]), None);
+        assert_eq!(compute_p_core_mask(&[(1, 0)]), None);
     }
 }

@@ -89,6 +89,7 @@ impl KeymapperEngine {
                     gamepad_enabled,
                     "keymapper engine started"
                 );
+                let mut next_tick = std::time::Instant::now() + poll_interval;
                 while running_clone.load(Ordering::Acquire) {
                     let gamepad_snap = if gamepad_enabled {
                         Some(poll_xinput_slot(0, stick_deadzone))
@@ -106,7 +107,13 @@ impl KeymapperEngine {
                     if count > 0 {
                         count_clone.fetch_add(count, Ordering::Relaxed);
                     }
-                    thread::sleep(poll_interval);
+                    let now = std::time::Instant::now();
+                    if let Some(remaining) = next_tick.checked_duration_since(now) {
+                        thread::sleep(remaining);
+                        next_tick += poll_interval;
+                    } else {
+                        next_tick = now + poll_interval;
+                    }
                 }
                 debug!("keymapper engine stopped");
             })?;

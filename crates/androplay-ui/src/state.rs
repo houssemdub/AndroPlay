@@ -350,6 +350,8 @@ pub struct AppState {
     pub gfx_stats_rx: Option<Receiver<Result<GfxFrameStats, String>>>,
     /// Channel receiving background `apply_graphics_tweaks` results.
     pub gfx_tweaks_rx: Option<Receiver<Result<String, String>>>,
+    /// Channel receiving background `screencap` thumbnail capture results.
+    pub thumbnail_capture_rx: Option<Receiver<(Uuid, Result<(), String>)>>,
     /// Configured application store repositories.
     pub repo_config: RepoConfig,
     /// Path to `repos.toml` on disk.
@@ -582,6 +584,7 @@ impl AppState {
             gfx_stats_package: "com.xq.archeroii".to_string(),
             gfx_stats_rx: None,
             gfx_tweaks_rx: None,
+            thumbnail_capture_rx: None,
             repo_config,
             repos_path,
             store_entries,
@@ -757,20 +760,25 @@ impl AppState {
             return;
         };
 
+        if self.thumbnail_capture_rx.is_some() {
+            self.notify(StatusLevel::Info, "Thumbnail capture already in progress...");
+            return;
+        }
+
         let client = AdbClient::new(adb_path);
         let dest = instance_thumbnail_path(id);
-        match client.capture_screenshot_png(&serial, &dest) {
-            Ok(()) => {
-                self.thumbnails.remove(&id);
-                self.notify(StatusLevel::Success, "Captured screen thumbnail.");
-            }
-            Err(err) => {
-                self.notify(
-                    StatusLevel::Error,
-                    format!("Failed to capture screen thumbnail: {err}"),
-                );
-            }
-        }
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("androplay-screencap".to_string())
+            .spawn(move || {
+                let res = client
+                    .capture_screenshot_png(&serial, &dest)
+                    .map_err(|err| err.to_string());
+                let _ = tx.send((id, res));
+            })
+            .ok();
+        self.thumbnail_capture_rx = Some(rx);
+        self.notify(StatusLevel::Info, "Capturing screen thumbnail...");
     }
 
     /// Appends a new [`InstanceConfig`] and selects it.
@@ -2138,6 +2146,33 @@ impl AppState {
                     self.notify(
                         StatusLevel::Error,
                         "ADB graphics tweaks worker disconnected unexpectedly.",
+                    );
+                }
+            }
+        }
+
+        if let Some(rx) = self.thumbnail_capture_rx.as_ref() {
+            match rx.try_recv() {
+                Ok((id, Ok(()))) => {
+                    self.thumbnail_capture_rx = None;
+                    self.thumbnails.remove(&id);
+                    self.notify(StatusLevel::Success, "Captured screen thumbnail.");
+                }
+                Ok((_, Err(err))) => {
+                    self.thumbnail_capture_rx = None;
+                    self.notify(
+                        StatusLevel::Error,
+                        format!("Failed to capture screen thumbnail: {err}"),
+                    );
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(120));
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.thumbnail_capture_rx = None;
+                    self.notify(
+                        StatusLevel::Error,
+                        "Screen thumbnail worker disconnected unexpectedly.",
                     );
                 }
             }

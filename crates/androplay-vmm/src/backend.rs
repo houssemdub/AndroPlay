@@ -5,8 +5,9 @@ use std::path::PathBuf;
 use std::process::{Child, Command};
 
 use androplay_core::{
-    apply_process_tuning, find_descendant_pids, set_background_efficiency, AngleBackend,
-    BackendKind, CpuAffinityMode, GlEsVersion, GpuBackend, InstanceConfig, JobObjectGuard,
+    apply_process_tuning, find_descendant_pids, performance_cores_affinity_mask,
+    set_background_efficiency, AngleBackend, BackendKind, CpuAffinityMode, GlEsVersion, GpuBackend,
+    InstanceConfig, JobObjectGuard,
 };
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
@@ -140,16 +141,34 @@ impl InstanceManager {
         })?;
 
         let pid = child.id();
-        let tuned = apply_tuning_to_pid_tree(instance.id, pid, instance);
+        let affinity_mask = instance_affinity_mask(instance);
+        let high_priority = instance.high_priority;
+        let tuned = apply_tuning_to_pid_tree_raw(instance.id, pid, affinity_mask, high_priority);
         if tuned > 0 {
             info!(
                 instance_id = %instance.id,
                 pid,
                 tuned_processes = tuned,
-                high_priority = instance.high_priority,
+                high_priority,
                 "spawned instance and applied process tuning"
             );
         }
+
+        // Emulators like Android SDK `emulator.exe` spawn child QEMU processes asynchronously
+        // after initial launch; re-apply tuning shortly after spawn so child VMs inherit priority/affinity.
+        let instance_id = instance.id;
+        let _ = std::thread::Builder::new()
+            .name("androplay-postlaunch-tune".to_string())
+            .spawn(move || {
+                for delay_ms in [1500u64, 2500u64] {
+                    std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                    if apply_tuning_to_pid_tree_raw(instance_id, pid, affinity_mask, high_priority)
+                        == 0
+                    {
+                        break;
+                    }
+                }
+            });
 
         let job_object = match JobObjectGuard::new_for_instance(None, false) {
             Ok(guard) => {
@@ -300,18 +319,32 @@ impl InstanceManager {
 fn instance_affinity_mask(instance: &InstanceConfig) -> Option<u64> {
     match instance.cpu_affinity {
         CpuAffinityMode::CustomMask(mask) => Some(mask),
-        CpuAffinityMode::Auto | CpuAffinityMode::PerformanceCoresOnly => None,
+        CpuAffinityMode::PerformanceCoresOnly => performance_cores_affinity_mask(),
+        CpuAffinityMode::Auto => None,
     }
 }
 
 fn apply_tuning_to_pid_tree(instance_id: Uuid, root_pid: u32, instance: &InstanceConfig) -> usize {
-    let affinity_mask = instance_affinity_mask(instance);
+    apply_tuning_to_pid_tree_raw(
+        instance_id,
+        root_pid,
+        instance_affinity_mask(instance),
+        instance.high_priority,
+    )
+}
+
+fn apply_tuning_to_pid_tree_raw(
+    instance_id: Uuid,
+    root_pid: u32,
+    affinity_mask: Option<u64>,
+    high_priority: bool,
+) -> usize {
     let mut pids = vec![root_pid];
     pids.extend(find_descendant_pids(root_pid));
 
     let mut tuned = 0usize;
     for target_pid in pids {
-        if let Err(err) = apply_process_tuning(target_pid, affinity_mask, instance.high_priority) {
+        if let Err(err) = apply_process_tuning(target_pid, affinity_mask, high_priority) {
             warn!(
                 instance_id = %instance_id,
                 pid = target_pid,
@@ -417,10 +450,6 @@ fn build_android_sdk_plan(
     if instance.graphics.gl_es_version != GlEsVersion::Auto || use_vulkan {
         args.push("-feature".to_string());
         args.push("GLESDynamicVersion".to_string());
-    }
-    if instance.graphics.hw_video_decode {
-        args.push("-feature".to_string());
-        args.push("HWDecoder".to_string());
     }
 
     args.push("-netspeed".to_string());

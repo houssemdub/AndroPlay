@@ -203,7 +203,7 @@ mod tests {
         assert!(plan.args.windows(2).any(|w| w == ["-feature", "Vulkan"]));
         assert!(plan.args.windows(2).any(|w| w == ["-feature", "GLDirectMem"]));
         assert!(plan.args.windows(2).any(|w| w == ["-feature", "GLESDynamicVersion"]));
-        assert!(plan.args.windows(2).any(|w| w == ["-feature", "HWDecoder"]));
+        assert!(!plan.args.contains(&"HWDecoder".to_string()));
         assert!(plan
             .env
             .iter()
