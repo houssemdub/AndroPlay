@@ -1,0 +1,30 @@
+//! Centralized platform layer: every `unsafe` Win32 FFI call in AndroPlay lives in this crate.
+
+pub mod error;
+pub mod gpu_tuning;
+pub mod hardware;
+pub mod input;
+pub mod process;
+pub mod shell;
+pub mod theme;
+pub mod window_embed;
+
+pub use error::{PlatformError, Result};
+
+pub use gpu_tuning::{format_gpu_preference_value, set_windows_gpu_preference};
+pub use hardware::{
+    apply_process_tuning, compute_p_core_mask, enumerate_tap_adapters, estimate_admission,
+    find_descendant_pids, parse_netsh_interfaces, performance_cores_affinity_mask,
+    probe_host_hardware, set_background_efficiency, AdmissionEstimate, GpuAdapterInfo,
+    HostHardwareInfo, JobObjectGuard,
+};
+pub use input::{is_vk_down, key_name_to_vk, send_vk, xinput_get_state, XInputRaw};
+pub use process::{apply_no_window, no_window_command, CREATE_NO_WINDOW};
+pub use shell::{open_url, validate_web_url};
+pub use theme::detect_windows_dark_mode;
+pub use window_embed::{
+    arrange_windows_grid, compute_aspect_fitted_size, compute_grid_rects,
+    compute_scaled_window_size, compute_snap_rect, enumerate_monitors, find_main_window_by_pid,
+    get_window_bounds, resize_window_to_size, set_window_always_on_top, set_window_fullscreen,
+    snap_window_to_region, toggle_borderless_window, MonitorInfo, SnapRegion, WindowRect,
+};

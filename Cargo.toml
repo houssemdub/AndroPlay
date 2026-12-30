@@ -2,6 +2,11 @@
 resolver = "2"
 members = [
     "crates/androplay-core",
+    "crates/androplay-platform",
+    "crates/androplay-adb",
+    "crates/androplay-app",
+    "crates/androplay-bootstrap",
+    "crates/androplay-updater",
     "crates/androplay-vmm",
     "crates/androplay-input",
     "crates/androplay-store",
@@ -36,7 +41,7 @@ ureq = { version = "2.12", features = ["json"] }
 zip = { version = "2.2", default-features = false, features = ["deflate"] }
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
-    "Win32_Security_Cryptography",
+    "Win32_Security",
     "Win32_System_Memory",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
@@ -46,5 +51,6 @@ windows-sys = { version = "0.59", features = [
     "Win32_Graphics_Gdi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Input_XboxController",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }

@@ -5,13 +5,22 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 
+[lib]
+name = "androplay_ui"
+path = "src/lib.rs"
+
 [[bin]]
 name = "androplay"
 path = "src/main.rs"
 
 [dependencies]
+androplay-app = { path = "../androplay-app" }
 androplay-core = { path = "../androplay-core" }
 androplay-vmm = { path = "../androplay-vmm" }
+androplay-bootstrap = { path = "../androplay-bootstrap" }
+androplay-adb = { path = "../androplay-adb" }
+androplay-platform = { path = "../androplay-platform" }
+androplay-updater = { path = "../androplay-updater" }
 androplay-input = { path = "../androplay-input" }
 androplay-store = { path = "../androplay-store" }
 eframe = { workspace = true }

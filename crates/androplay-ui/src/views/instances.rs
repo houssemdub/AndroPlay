@@ -1,18 +1,21 @@
 //! Instances list, side inspector, and unified per-instance settings view.
 
+use androplay_adb::GfxFrameStats;
 use androplay_core::{
-    enumerate_tap_adapters, format_last_used, AngleBackend, AstcMode, BackendKind, CpuAffinityMode,
-    DeviceProfile, FpsCap, GlEsVersion, GpuAdapterInfo, GpuBackend, GpuPowerMode, InstanceConfig,
-    NetworkMode, Orientation, TextureCompressionMode,
+    format_last_used, AngleBackend, AstcMode, BackendKind, CpuAffinityMode, DeviceProfile, FpsCap,
+    GlEsVersion, GpuBackend, GpuPowerMode, InstanceConfig, NetworkMode, Orientation,
+    TextureCompressionMode,
 };
-use androplay_vmm::{build_launch_plan, GfxFrameStats, LaunchPlan, SnapRegion};
+use androplay_platform::SnapRegion;
+use androplay_platform::{enumerate_tap_adapters, GpuAdapterInfo};
+use androplay_vmm::{build_launch_plan, LaunchPlan};
 use egui::{
     Align, Color32, FontFamily, FontId, Frame, Layout, Margin, RichText, Rounding, Sense, Stroke,
     Ui, Vec2,
 };
 
 use crate::state::{
-    preset_bliss_qemu, preset_landscape_16_9, AppState, InstanceSettingsTab, InspectorTab,
+    preset_bliss_qemu, preset_landscape_16_9, AppState, InspectorTab, InstanceSettingsTab,
     StatusLevel,
 };
 use crate::theme_apply::{palette, semantic, SemanticColors};
@@ -147,10 +150,7 @@ fn render_instances_header(state: &mut AppState, ui: &mut Ui) {
 
             ui.add_space(8.0);
             if !state.instance_search.is_empty()
-                && ui
-                    .small_button("×")
-                    .on_hover_text("Clear search")
-                    .clicked()
+                && ui.small_button("×").on_hover_text("Clear search").clicked()
             {
                 state.instance_search.clear();
             }
@@ -273,12 +273,9 @@ fn render_instances_list_pane(state: &mut AppState, ui: &mut Ui) {
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new(format!(
-                                    "No instances match '{}'.",
-                                    query.trim()
-                                ))
-                                .size(13.0)
-                                .color(pal.muted),
+                                RichText::new(format!("No instances match '{}'.", query.trim()))
+                                    .size(13.0)
+                                    .color(pal.muted),
                             );
                             if ui.button("Clear search").clicked() {
                                 state.instance_search.clear();
@@ -596,9 +593,12 @@ fn render_side_inspector(state: &mut AppState, ui: &mut Ui) {
                             .color(pal.text),
                     );
                     ui.label(
-                        RichText::new(format!("Last used: {}", format_last_used(inst.last_used_at)))
-                            .size(12.0)
-                            .color(pal.muted),
+                        RichText::new(format!(
+                            "Last used: {}",
+                            format_last_used(inst.last_used_at)
+                        ))
+                        .size(12.0)
+                        .color(pal.muted),
                     );
 
                     ui.add_space(12.0);
@@ -1076,13 +1076,8 @@ fn render_instance_settings_view(state: &mut AppState, ui: &mut Ui) {
                     draft.name.as_str()
                 };
                 ui.add(
-                    egui::Label::new(
-                        RichText::new(title)
-                            .size(20.0)
-                            .color(pal.text)
-                            .strong(),
-                    )
-                    .truncate(),
+                    egui::Label::new(RichText::new(title).size(20.0).color(pal.text).strong())
+                        .truncate(),
                 );
             });
             ui.add_space(10.0);
@@ -1175,7 +1170,10 @@ fn render_instance_settings_view(state: &mut AppState, ui: &mut Ui) {
             state.settings_draft = None;
             state.show_instance_settings = false;
             state.save_config();
-            state.notify(StatusLevel::Success, format!("Saved settings for '{name}'."));
+            state.notify(
+                StatusLevel::Success,
+                format!("Saved settings for '{name}'."),
+            );
         }
         SettingsAction::PinWindowsGpu => {
             state.settings_draft = Some(draft);
@@ -1241,11 +1239,9 @@ fn render_settings_performance(state: &mut AppState, ui: &mut Ui, draft: &mut In
     if active_preset == PerformancePreset::Custom {
         ui.add_space(4.0);
         ui.label(
-            RichText::new(
-                "Custom mode: tune CPU cores, memory, or Advanced core pinning below.",
-            )
-            .size(12.0)
-            .color(pal.muted),
+            RichText::new("Custom mode: tune CPU cores, memory, or Advanced core pinning below.")
+                .size(12.0)
+                .color(pal.muted),
         );
     }
 
@@ -1659,7 +1655,10 @@ fn render_settings_graphics(
         .map(|a| compact_gpu_label(&a.name))
         .unwrap_or_else(|| "discrete GPU".to_string());
     ui.add_space(8.0);
-    if ui.button(format!("Always use the {preferred_gpu}")).clicked() {
+    if ui
+        .button(format!("Always use the {preferred_gpu}"))
+        .clicked()
+    {
         action = SettingsAction::PinWindowsGpu;
     }
 
@@ -1810,11 +1809,7 @@ fn render_settings_graphics(
                 if ui
                     .add_enabled(
                         !applying,
-                        egui::Button::new(if applying {
-                            "Applying..."
-                        } else {
-                            "Apply now"
-                        }),
+                        egui::Button::new(if applying { "Applying..." } else { "Apply now" }),
                     )
                     .clicked()
                 {
@@ -1855,7 +1850,12 @@ fn render_settings_graphics(
 fn render_settings_device(state: &AppState, ui: &mut Ui, draft: &mut InstanceConfig) {
     let pal = palette(&state.theme);
 
-    ui.label(RichText::new("Instance").size(13.0).color(pal.text).strong());
+    ui.label(
+        RichText::new("Instance")
+            .size(13.0)
+            .color(pal.text)
+            .strong(),
+    );
     ui.add_space(4.0);
     egui::Grid::new("settings_instance_identity_grid")
         .num_columns(2)
@@ -1943,9 +1943,7 @@ fn render_settings_device(state: &AppState, ui: &mut Ui, draft: &mut InstanceCon
         .spacing([16.0, 8.0])
         .show(ui, |ui| {
             ui.label(RichText::new("Screen size").color(pal.muted));
-            ui.label(
-                RichText::new(format!("{} × {}", draft.width, draft.height)).color(pal.text),
-            );
+            ui.label(RichText::new(format!("{} × {}", draft.width, draft.height)).color(pal.text));
             ui.end_row();
 
             ui.label(RichText::new("DPI").color(pal.muted));
@@ -2057,7 +2055,10 @@ fn instance_row_style(
     hovered: bool,
 ) -> (Color32, Stroke) {
     if selected {
-        (pal.raised, Stroke::new(1.0_f32, pal.focus.gamma_multiply(0.6)))
+        (
+            pal.raised,
+            Stroke::new(1.0_f32, pal.focus.gamma_multiply(0.6)),
+        )
     } else if hovered {
         (pal.raised.gamma_multiply(0.65), Stroke::NONE)
     } else {

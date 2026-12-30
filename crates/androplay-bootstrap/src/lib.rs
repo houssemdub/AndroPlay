@@ -8,10 +8,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use androplay_core::InstanceConfig;
-use anyhow::{bail, Context, Result};
+pub mod error;
 
-use crate::backend::generate_avd_config_ini;
-use crate::discovery::{default_avd_root, RuntimeDiscovery};
+pub use error::{BootstrapError, Result};
+
+use error::ResultExt;
+
+use androplay_vmm::{default_avd_root, generate_avd_config_ini, RuntimeDiscovery};
 
 const WINGET_QEMU_ID: &str = "SoftwareFreedomConservancy.QEMU";
 
@@ -52,14 +55,7 @@ pub fn sanitize_avd_name(name: &str) -> String {
 }
 
 fn hide_console_window(command: &mut Command) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    #[cfg(not(windows))]
-    let _ = command;
+    androplay_platform::apply_no_window(command);
 }
 
 /// Installs QEMU silently via `winget` and returns the command output on success.
@@ -84,7 +80,10 @@ pub fn install_qemu_via_winget() -> Result<String> {
 
     if !output.status.success() {
         let details = if !stderr.is_empty() { stderr } else { stdout };
-        bail!("winget install failed ({}): {}", output.status, details);
+        return Err(BootstrapError::CommandFailed(format!(
+            "winget install failed ({}): {}",
+            output.status, details
+        )));
     }
 
     Ok(if stdout.is_empty() {
@@ -116,14 +115,14 @@ pub fn create_avd_if_missing(
     let avd_dir = avd_root.join(format!("{avd_name}.avd"));
 
     if !avd_dir.exists() {
-        let avdmanager = discovery.avdmanager_path.as_ref().context(
-            "avdmanager.bat not found; install Android SDK command-line tools first",
-        )?;
+        let avdmanager = discovery
+            .avdmanager_path
+            .as_ref()
+            .context("avdmanager.bat not found; install Android SDK command-line tools first")?;
 
         let sdk_roots = candidate_sdk_roots(discovery);
-        let system_image = find_installed_system_image(&sdk_roots).context(
-            "no Android system image found under SDK system-images directory",
-        )?;
+        let system_image = find_installed_system_image(&sdk_roots)
+            .context("no Android system image found under SDK system-images directory")?;
 
         let mut cmd = Command::new(avdmanager);
         cmd.args([
@@ -153,7 +152,7 @@ pub fn create_avd_if_missing(
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             let stdout = String::from_utf8_lossy(&output.stdout);
-            bail!(
+            return Err(BootstrapError::CommandFailed(format!(
                 "avdmanager create avd failed ({}): {}{}",
                 output.status,
                 stderr.trim(),
@@ -162,7 +161,7 @@ pub fn create_avd_if_missing(
                 } else {
                     ""
                 }
-            );
+            )));
         }
 
         fs::create_dir_all(&avd_dir)
@@ -183,12 +182,8 @@ pub fn create_avd_if_missing(
         overrides
     };
 
-    fs::write(&config_path, final_ini).with_context(|| {
-        format!(
-            "failed to write config.ini in {}",
-            avd_dir.display()
-        )
-    })?;
+    fs::write(&config_path, final_ini)
+        .with_context(|| format!("failed to write config.ini in {}", avd_dir.display()))?;
 
     Ok(avd_dir)
 }
@@ -213,10 +208,16 @@ fn clone_avd_data_in_root(
     let dst_dir = avd_root.join(format!("{dst_name}.avd"));
 
     if !src_dir.is_dir() {
-        bail!("source AVD directory not found: {}", src_dir.display());
+        return Err(BootstrapError::InvalidState(format!(
+            "source AVD directory not found: {}",
+            src_dir.display()
+        )));
     }
     if dst_dir.exists() {
-        bail!("target AVD directory already exists: {}", dst_dir.display());
+        return Err(BootstrapError::InvalidState(format!(
+            "target AVD directory already exists: {}",
+            dst_dir.display()
+        )));
     }
 
     copy_dir_skipping_locks(&src_dir, &dst_dir)?;
@@ -338,7 +339,10 @@ pub fn create_linked_clone_qcow2(
     qemu_img_exe: Option<&Path>,
 ) -> Result<()> {
     if !base_qcow2.exists() {
-        bail!("base qcow2 image not found: {}", base_qcow2.display());
+        return Err(BootstrapError::InvalidState(format!(
+            "base qcow2 image not found: {}",
+            base_qcow2.display()
+        )));
     }
 
     if let Some(parent) = overlay_qcow2.parent() {
@@ -377,11 +381,10 @@ pub fn create_linked_clone_qcow2(
         } else {
             stdout.trim()
         };
-        bail!(
+        return Err(BootstrapError::CommandFailed(format!(
             "qemu-img create failed ({}): {}",
-            output.status,
-            detail
-        );
+            output.status, detail
+        )));
     }
 
     Ok(())
@@ -470,7 +473,10 @@ mod tests {
 
     #[test]
     fn sanitize_avd_name_replaces_disallowed_characters() {
-        assert_eq!(sanitize_avd_name("Pixel 8 Pro (API 34)"), "Pixel_8_Pro__API_34_");
+        assert_eq!(
+            sanitize_avd_name("Pixel 8 Pro (API 34)"),
+            "Pixel_8_Pro__API_34_"
+        );
         assert_eq!(sanitize_avd_name("  My-Game.AVD_01 "), "My-Game.AVD_01");
         assert_eq!(sanitize_avd_name("   "), "AndroPlay_AVD");
         assert_eq!(sanitize_avd_name("..."), "AndroPlay_AVD");
@@ -487,8 +493,11 @@ mod tests {
         fs::create_dir_all(&abi_dir).unwrap();
         fs::write(abi_dir.join("system.img"), b"").unwrap();
 
-        let pkg = find_installed_system_image(&[temp_dir.clone()]);
-        assert_eq!(pkg.as_deref(), Some("system-images;android-34;google_apis;x86_64"));
+        let pkg = find_installed_system_image(std::slice::from_ref(&temp_dir));
+        assert_eq!(
+            pkg.as_deref(),
+            Some("system-images;android-34;google_apis;x86_64")
+        );
 
         let _ = fs::remove_dir_all(&temp_dir);
     }
@@ -529,7 +538,11 @@ disk.dataPartition.size=6442450944";
         fs::create_dir_all(&src_dir).unwrap();
         fs::write(src_dir.join("userdata-qemu.img"), b"user-data").unwrap();
         fs::write(src_dir.join("hardware-qemu.ini.lock"), b"lock").unwrap();
-        fs::write(src_dir.join("config.ini"), "AvdId=Base_AVD\nhw.cpu.ncore=6\n").unwrap();
+        fs::write(
+            src_dir.join("config.ini"),
+            "AvdId=Base_AVD\nhw.cpu.ncore=6\n",
+        )
+        .unwrap();
         fs::write(
             tmp.join("Base_AVD.ini"),
             format!(

@@ -1,38 +1,16 @@
 //! Virtual machine manager, runtime discovery, launch planning, and ADB bridge for AndroPlay.
 
-pub mod adb;
 pub mod backend;
-pub mod bootstrap;
 pub mod discovery;
 pub mod doctor;
-pub mod gpu_tuning;
-pub mod snapshots;
-pub mod window_embed;
+pub mod error;
 
-pub use adb::{
-    build_fps_tweak_commands, build_graphics_tweak_commands, instance_thumbnail_path,
-    parse_adb_devices, parse_gfxinfo_stats, AdbClient, AdbDevice, GfxFrameStats,
-};
 pub use backend::{
     build_launch_plan, generate_avd_config_ini, InstanceManager, LaunchPlan, RunningInstance,
 };
-pub use bootstrap::{
-    androplay_sdk_dir, clone_avd_data, create_avd_if_missing, create_linked_clone_qcow2,
-    install_qemu_via_winget, merge_config_ini, sanitize_avd_name,
-};
-pub use discovery::{discover_runtimes, RuntimeDiscovery};
+pub use discovery::{default_avd_root, discover_runtimes, RuntimeDiscovery};
 pub use doctor::{run_doctor, CheckStatus, DoctorCheck, DoctorReport};
-pub use gpu_tuning::{format_gpu_preference_value, set_windows_gpu_preference};
-pub use snapshots::{
-    delete_avd_snapshot, list_avd_snapshots, load_avd_snapshot, parse_avd_snapshot_list,
-    save_avd_snapshot, SnapshotInfo,
-};
-pub use window_embed::{
-    arrange_windows_grid, compute_aspect_fitted_size, compute_grid_rects,
-    compute_scaled_window_size, compute_snap_rect, enumerate_monitors, find_main_window_by_pid,
-    get_window_bounds, resize_window_to_size, set_window_always_on_top, set_window_fullscreen,
-    snap_window_to_region, toggle_borderless_window, MonitorInfo, SnapRegion, WindowRect,
-};
+pub use error::{Result, VmmError};
 
 #[cfg(test)]
 mod tests {
@@ -52,7 +30,9 @@ mod tests {
             avdmanager_path: Some(PathBuf::from(
                 r"C:\Android\Sdk\cmdline-tools\latest\bin\avdmanager.bat",
             )),
-            qemu_path: Some(PathBuf::from(r"C:\Program Files\qemu\qemu-system-x86_64.exe")),
+            qemu_path: Some(PathBuf::from(
+                r"C:\Program Files\qemu\qemu-system-x86_64.exe",
+            )),
             crosvm_path: Some(PathBuf::from(
                 r"C:\Program Files\Google\Play Games\current\emulator\crosvm.exe",
             )),
@@ -72,7 +52,10 @@ mod tests {
             plan.program,
             PathBuf::from(r"C:\Android\Sdk\emulator\emulator.exe")
         );
-        assert!(plan.args.windows(2).any(|w| w == ["-avd", "Pixel_8_Pro_API_34"]));
+        assert!(plan
+            .args
+            .windows(2)
+            .any(|w| w == ["-avd", "Pixel_8_Pro_API_34"]));
         assert!(plan.args.windows(2).any(|w| w == ["-cores", "6"]));
         assert!(plan.args.windows(2).any(|w| w == ["-memory", "8192"]));
         assert!(plan.args.windows(2).any(|w| w == ["-gpu", "host"]));
@@ -167,10 +150,7 @@ mod tests {
             .args
             .windows(2)
             .any(|w| w == ["--gpu", "backend=gfxstream"]));
-        assert!(plan
-            .args
-            .iter()
-            .any(|a| a.contains("crosvm_userdata.img")));
+        assert!(plan.args.iter().any(|a| a.contains("crosvm_userdata.img")));
     }
 
     #[test]
@@ -206,8 +186,14 @@ mod tests {
 
         let plan = build_launch_plan(&instance, &mock_discovery()).unwrap();
         assert!(plan.args.windows(2).any(|w| w == ["-feature", "Vulkan"]));
-        assert!(plan.args.windows(2).any(|w| w == ["-feature", "GLDirectMem"]));
-        assert!(plan.args.windows(2).any(|w| w == ["-feature", "GLESDynamicVersion"]));
+        assert!(plan
+            .args
+            .windows(2)
+            .any(|w| w == ["-feature", "GLDirectMem"]));
+        assert!(plan
+            .args
+            .windows(2)
+            .any(|w| w == ["-feature", "GLESDynamicVersion"]));
         assert!(!plan.args.contains(&"HWDecoder".to_string()));
         assert!(plan
             .env

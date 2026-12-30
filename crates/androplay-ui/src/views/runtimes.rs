@@ -4,9 +4,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use androplay_core::{
-    AppearanceMode, HostHardwareInfo, ReleaseInfo, UpdateDownloadProgress, APP_VERSION,
-};
+use androplay_core::AppearanceMode;
+use androplay_platform::HostHardwareInfo;
+use androplay_updater::{ReleaseInfo, UpdateDownloadProgress, APP_VERSION};
 use androplay_vmm::{CheckStatus, DoctorReport};
 use egui::{Color32, FontFamily, FontId, Layout, RichText, TextEdit, Ui};
 
@@ -126,18 +126,10 @@ fn render_appearance_card(state: &mut AppState, ui: &mut Ui) {
                 ui.ctx()
                     .send_viewport_cmd(egui::ViewportCommand::Maximized(true));
             }
-            if segmented_pill(
-                ui,
-                &theme,
-                state.manager_fullscreen,
-                "Fullscreen (F11)",
-            )
-            .clicked()
-            {
+            if segmented_pill(ui, &theme, state.manager_fullscreen, "Fullscreen (F11)").clicked() {
                 state.manager_fullscreen = !state.manager_fullscreen;
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(
-                    state.manager_fullscreen,
-                ));
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::Fullscreen(state.manager_fullscreen));
             }
         });
 
@@ -241,7 +233,12 @@ fn render_about_and_updates_card(state: &mut AppState, ui: &mut Ui) {
             }
 
             ui.vertical(|ui| {
-                ui.label(RichText::new("AndroPlay").size(15.0).strong().color(primary));
+                ui.label(
+                    RichText::new("AndroPlay")
+                        .size(15.0)
+                        .strong()
+                        .color(primary),
+                );
                 ui.label(
                     RichText::new(format!("Version v{APP_VERSION}"))
                         .size(12.5)
@@ -273,7 +270,9 @@ fn render_about_and_updates_card(state: &mut AppState, ui: &mut Ui) {
             match &state.update_status {
                 UpdateCheckState::Idle => pill_badge(ui, "Not checked", muted, false),
                 UpdateCheckState::Checking => pill_badge(ui, "Checking...", sem.focus, true),
-                UpdateCheckState::UpToDate { .. } => pill_badge(ui, "Up to date", sem.running, true),
+                UpdateCheckState::UpToDate { .. } => {
+                    pill_badge(ui, "Up to date", sem.running, true)
+                }
                 UpdateCheckState::Available(rel) => {
                     pill_badge(ui, &format!("v{} available", rel.version), sem.warn, true);
                 }
@@ -442,7 +441,10 @@ pub fn render_update_prompt_modal(state: &mut AppState, ctx: &egui::Context) {
                 }
 
                 if ui
-                    .add_enabled(!state.update_downloading, egui::Button::new("Skip this version"))
+                    .add_enabled(
+                        !state.update_downloading,
+                        egui::Button::new("Skip this version"),
+                    )
                     .clicked()
                 {
                     action = Some(ModalAction::Skip);
@@ -748,10 +750,7 @@ fn render_runtime_health_matrix(state: &mut AppState, ui: &mut Ui) {
                 StatusLevel::Info,
                 format!("Opened folder for {}", path.display()),
             ),
-            Err(err) => state.notify(
-                StatusLevel::Error,
-                format!("Failed to open folder: {err}"),
-            ),
+            Err(err) => state.notify(StatusLevel::Error, format!("Failed to open folder: {err}")),
         }
     }
 }
@@ -765,10 +764,11 @@ fn render_terminal_log_console(state: &mut AppState, ui: &mut Ui) {
     let mut copy_all_clicked = false;
     let mut clear_clicked = false;
 
-    let filtered: Vec<String> = filter_logs(&state.activity_log, state.log_filter, &state.log_search)
-        .into_iter()
-        .cloned()
-        .collect();
+    let filtered: Vec<String> =
+        filter_logs(&state.activity_log, state.log_filter, &state.log_search)
+            .into_iter()
+            .cloned()
+            .collect();
 
     card_frame(&theme, false).show(ui, |ui| {
         ui.horizontal(|ui| {
@@ -1010,15 +1010,24 @@ mod tests {
                 ("Issues found", sem.danger)
             );
 
-            assert_eq!(check_status_badge(CheckStatus::Pass, sem), ("Pass", sem.running));
-            assert_eq!(check_status_badge(CheckStatus::Warn, sem), ("Warn", sem.warn));
-            assert_eq!(check_status_badge(CheckStatus::Fail, sem), ("Fail", sem.danger));
+            assert_eq!(
+                check_status_badge(CheckStatus::Pass, sem),
+                ("Pass", sem.running)
+            );
+            assert_eq!(
+                check_status_badge(CheckStatus::Warn, sem),
+                ("Warn", sem.warn)
+            );
+            assert_eq!(
+                check_status_badge(CheckStatus::Fail, sem),
+                ("Fail", sem.danger)
+            );
         }
     }
 
     #[test]
     fn discrete_gpu_button_label_uses_detected_gpu() {
-        use androplay_core::GpuAdapterInfo;
+        use androplay_platform::GpuAdapterInfo;
 
         let mut hw = HostHardwareInfo {
             cpu_brand: "Test CPU".to_string(),
@@ -1042,9 +1051,6 @@ mod tests {
             is_software: false,
             is_discrete: true,
         });
-        assert_eq!(
-            discrete_gpu_button_label(&hw),
-            "Always use RTX 3080"
-        );
+        assert_eq!(discrete_gpu_button_label(&hw), "Always use RTX 3080");
     }
 }

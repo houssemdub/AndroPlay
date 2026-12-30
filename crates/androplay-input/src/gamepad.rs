@@ -85,45 +85,9 @@ pub fn is_button_pressed(mask: u16, btn: GamepadButton) -> bool {
     (mask & button_bitmask(btn)) != 0
 }
 
-#[cfg(windows)]
-fn resolve_xinput_get_state() -> Option<
-    unsafe extern "system" fn(
-        u32,
-        *mut windows_sys::Win32::UI::Input::XboxController::XINPUT_STATE,
-    ) -> u32,
-> {
-    use std::sync::OnceLock;
-    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
-    use windows_sys::Win32::UI::Input::XboxController::XINPUT_STATE;
-
-    type XInputGetStateFn = unsafe extern "system" fn(u32, *mut XINPUT_STATE) -> u32;
-    static XINPUT_FN: OnceLock<Option<XInputGetStateFn>> = OnceLock::new();
-
-    *XINPUT_FN.get_or_init(|| {
-        for dll in [b"xinput1_4.dll\0".as_ptr(), b"xinput9_1_0.dll\0".as_ptr()] {
-            // SAFETY: `dll` is a static NUL-terminated ASCII string.
-            let module = unsafe { LoadLibraryA(dll) };
-            if !module.is_null() {
-                // SAFETY: `XInputGetState` is a static NUL-terminated ASCII symbol name.
-                if let Some(proc_addr) =
-                    unsafe { GetProcAddress(module, b"XInputGetState\0".as_ptr()) }
-                {
-                    // SAFETY: `XInputGetState` has signature `extern "system" fn(u32, *mut XINPUT_STATE) -> u32`.
-                    let func: XInputGetStateFn = unsafe { std::mem::transmute(proc_addr) };
-                    return Some(func);
-                }
-            }
-        }
-        None
-    })
-}
-
 /// Polls a single XInput controller `slot` (`0..4`) and applies `deadzone` to
 /// both thumbsticks.
-#[cfg(windows)]
 pub fn poll_xinput_slot(slot: u32, deadzone: f32) -> GamepadSnapshot {
-    use windows_sys::Win32::UI::Input::XboxController::XINPUT_STATE;
-
     let mut snap = GamepadSnapshot {
         slot,
         ..Default::default()
@@ -132,31 +96,23 @@ pub fn poll_xinput_slot(slot: u32, deadzone: f32) -> GamepadSnapshot {
         return snap;
     }
 
-    let Some(xinput_get_state) = resolve_xinput_get_state() else {
+    let Some(gp) = androplay_platform::xinput_get_state(slot) else {
         return snap;
     };
 
-    let mut state: XINPUT_STATE = unsafe { std::mem::zeroed() };
-    // SAFETY: `state` is valid and properly aligned for `XINPUT_STATE`.
-    let status = unsafe { xinput_get_state(slot, &mut state) };
-    if status != 0 {
-        return snap;
-    }
-
-    let gp = state.Gamepad;
-    let raw_lx = (gp.sThumbLX as f32 / 32767.0).clamp(-1.0, 1.0);
-    let raw_ly = (gp.sThumbLY as f32 / 32767.0).clamp(-1.0, 1.0);
-    let raw_rx = (gp.sThumbRX as f32 / 32767.0).clamp(-1.0, 1.0);
-    let raw_ry = (gp.sThumbRY as f32 / 32767.0).clamp(-1.0, 1.0);
+    let raw_lx = (gp.thumb_lx as f32 / 32767.0).clamp(-1.0, 1.0);
+    let raw_ly = (gp.thumb_ly as f32 / 32767.0).clamp(-1.0, 1.0);
+    let raw_rx = (gp.thumb_rx as f32 / 32767.0).clamp(-1.0, 1.0);
+    let raw_ry = (gp.thumb_ry as f32 / 32767.0).clamp(-1.0, 1.0);
 
     let (left_x, left_y) = apply_radial_deadzone(raw_lx, raw_ly, deadzone);
     let (right_x, right_y) = apply_radial_deadzone(raw_rx, raw_ry, deadzone);
 
-    let mut mask = gp.wButtons & !(GAMEPAD_MASK_LT | GAMEPAD_MASK_RT);
-    if gp.bLeftTrigger > TRIGGER_THRESHOLD {
+    let mut mask = gp.buttons & !(GAMEPAD_MASK_LT | GAMEPAD_MASK_RT);
+    if gp.left_trigger > TRIGGER_THRESHOLD {
         mask |= GAMEPAD_MASK_LT;
     }
-    if gp.bRightTrigger > TRIGGER_THRESHOLD {
+    if gp.right_trigger > TRIGGER_THRESHOLD {
         mask |= GAMEPAD_MASK_RT;
     }
 
@@ -166,18 +122,9 @@ pub fn poll_xinput_slot(slot: u32, deadzone: f32) -> GamepadSnapshot {
     snap.left_y = left_y;
     snap.right_x = right_x;
     snap.right_y = right_y;
-    snap.left_trigger = gp.bLeftTrigger as f32 / 255.0;
-    snap.right_trigger = gp.bRightTrigger as f32 / 255.0;
+    snap.left_trigger = gp.left_trigger as f32 / 255.0;
+    snap.right_trigger = gp.right_trigger as f32 / 255.0;
     snap
-}
-
-/// Non-Windows stub for [`poll_xinput_slot`]; always returns a disconnected snapshot.
-#[cfg(not(windows))]
-pub fn poll_xinput_slot(slot: u32, _deadzone: f32) -> GamepadSnapshot {
-    GamepadSnapshot {
-        slot,
-        ..Default::default()
-    }
 }
 
 /// Polls all four XInput controller slots (`0..4`) with the given `deadzone`.

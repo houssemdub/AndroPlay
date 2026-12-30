@@ -168,12 +168,55 @@ dependencies = [
 ]
 
 [[package]]
-name = "androplay-cli"
+name = "androplay-adb"
 version = "0.1.0"
 dependencies = [
  "androplay-core",
+ "androplay-platform",
+ "chrono",
+ "serde",
+ "thiserror 2.0.24",
+ "uuid",
+]
+
+[[package]]
+name = "androplay-app"
+version = "0.1.0"
+dependencies = [
+ "androplay-adb",
+ "androplay-core",
  "androplay-input",
+ "androplay-platform",
  "androplay-store",
+ "androplay-updater",
+ "androplay-vmm",
+ "anyhow",
+ "uuid",
+]
+
+[[package]]
+name = "androplay-bootstrap"
+version = "0.1.0"
+dependencies = [
+ "androplay-core",
+ "androplay-platform",
+ "androplay-vmm",
+ "thiserror 2.0.24",
+ "uuid",
+]
+
+[[package]]
+name = "androplay-cli"
+version = "0.1.0"
+dependencies = [
+ "androplay-adb",
+ "androplay-app",
+ "androplay-bootstrap",
+ "androplay-core",
+ "androplay-input",
+ "androplay-platform",
+ "androplay-store",
+ "androplay-updater",
  "androplay-vmm",
  "anyhow",
  "clap",
@@ -188,24 +231,20 @@ dependencies = [
 name = "androplay-core"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "chrono",
  "serde",
  "serde_json",
- "sha2",
- "sysinfo",
  "thiserror 2.0.24",
  "toml",
  "tracing",
- "ureq",
  "uuid",
- "windows-sys 0.59.0",
 ]
 
 [[package]]
 name = "androplay-input"
 version = "0.1.0"
 dependencies = [
+ "androplay-platform",
  "anyhow",
  "serde",
  "serde_json",
@@ -213,6 +252,17 @@ dependencies = [
  "toml",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "androplay-platform"
+version = "0.1.0"
+dependencies = [
+ "androplay-core",
+ "serde",
+ "sysinfo",
+ "thiserror 2.0.24",
+ "tracing",
  "windows-sys 0.59.0",
 ]
 
@@ -220,9 +270,8 @@ dependencies = [
 name = "androplay-store"
 version = "0.1.0"
 dependencies = [
+ "androplay-adb",
  "androplay-core",
- "androplay-vmm",
- "anyhow",
  "serde",
  "serde_json",
  "sha2",
@@ -238,9 +287,14 @@ dependencies = [
 name = "androplay-ui"
 version = "0.1.0"
 dependencies = [
+ "androplay-adb",
+ "androplay-app",
+ "androplay-bootstrap",
  "androplay-core",
  "androplay-input",
+ "androplay-platform",
  "androplay-store",
+ "androplay-updater",
  "androplay-vmm",
  "anyhow",
  "chrono",
@@ -258,11 +312,25 @@ dependencies = [
 ]
 
 [[package]]
-name = "androplay-vmm"
+name = "androplay-updater"
 version = "0.1.0"
 dependencies = [
  "androplay-core",
- "anyhow",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.24",
+ "ureq",
+ "uuid",
+]
+
+[[package]]
+name = "androplay-vmm"
+version = "0.1.0"
+dependencies = [
+ "androplay-adb",
+ "androplay-core",
+ "androplay-platform",
  "chrono",
  "serde",
  "serde_json",
@@ -270,7 +338,6 @@ dependencies = [
  "thiserror 2.0.24",
  "tracing",
  "uuid",
- "windows-sys 0.59.0",
 ]
 
 [[package]]

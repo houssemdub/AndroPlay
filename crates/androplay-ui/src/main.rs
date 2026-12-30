@@ -2,17 +2,10 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod app;
-mod components;
-mod keymapper_view;
-mod state;
-mod theme_apply;
-mod ui_kit;
-mod views;
-
 use std::sync::Arc;
 
-use app::AndroPlayApp;
+use androplay_ui::app::AndroPlayApp;
+use androplay_ui::ui_kit;
 use eframe::egui;
 
 fn main() -> eframe::Result<()> {

@@ -167,20 +167,7 @@ fn sleep_interruptible(duration: Duration, running: &AtomicBool) {
     }
 }
 
-/// Queries whether the Win32 virtual-key `vk` is currently held down.
-#[cfg(windows)]
-fn is_vk_down(vk: u16) -> bool {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-    // SAFETY: `GetAsyncKeyState` is thread-safe and takes any `i32` virtual-key code.
-    let state = unsafe { GetAsyncKeyState(vk as i32) };
-    (state as u16 & 0x8000) != 0
-}
-
-/// Non-Windows stub for key polling; always returns `false`.
-#[cfg(not(windows))]
-fn is_vk_down(_vk: u16) -> bool {
-    false
-}
+use androplay_platform::is_vk_down;
 
 /// Compiled tap or swipe trigger bound to a Win32 virtual-key code.
 #[derive(Debug, Clone)]
@@ -282,7 +269,13 @@ impl KeymapperProcessor {
                     right,
                     ..
                 } => {
-                    if let (Some(up_vk), Some(down_vk), Some(left_vk), Some(right_vk), Some(tracker)) = (
+                    if let (
+                        Some(up_vk),
+                        Some(down_vk),
+                        Some(left_vk),
+                        Some(right_vk),
+                        Some(tracker),
+                    ) = (
                         Win32SendInputHelper::key_name_to_vk(up),
                         Win32SendInputHelper::key_name_to_vk(down),
                         Win32SendInputHelper::key_name_to_vk(left),
@@ -399,7 +392,10 @@ impl KeymapperProcessor {
         }
 
         for macro_trigger in &self.macro_triggers {
-            if rising_edges.get(&macro_trigger.vk).copied().unwrap_or(false)
+            if rising_edges
+                .get(&macro_trigger.vk)
+                .copied()
+                .unwrap_or(false)
                 && macro_trigger.repeat_count > 0
                 && !macro_trigger.steps.is_empty()
             {
@@ -567,7 +563,8 @@ fn advance_active_macro(
                         dispatched += 1;
                     }
                     // Key-up (`false`) is ignored by `adb shell input keyevent`; do not count it.
-                    let _ = dispatch_logged(dispatcher, &InputCommand::KeyEvent(key.clone(), false));
+                    let _ =
+                        dispatch_logged(dispatcher, &InputCommand::KeyEvent(key.clone(), false));
                 }
                 MacroStep::Wait { ms } => {
                     active.wait_until = Some(now + Duration::from_millis(*ms as u64));
@@ -776,21 +773,17 @@ mod tests {
 
         // Tick 1: trigger F1 macro; must return immediately without sleeping 60ms.
         let start = Instant::now();
-        let count = processor.poll_once(
-            &|vk| vk == f1_vk,
-            &dispatcher,
-            |_| panic!("sleep_fn must not be called"),
-        );
+        let count = processor.poll_once(&|vk| vk == f1_vk, &dispatcher, |_| {
+            panic!("sleep_fn must not be called")
+        });
         assert!(start.elapsed() < Duration::from_millis(40));
         assert_eq!(count, 1);
         assert_eq!(dispatcher.take(), vec![InputCommand::TapPx(250, 500)]);
 
         // Tick 2: intermediate tick before 60ms elapses; WASD polling still works.
-        let count = processor.poll_once(
-            &|vk| vk == w_vk,
-            &dispatcher,
-            |_| panic!("sleep_fn must not be called"),
-        );
+        let count = processor.poll_once(&|vk| vk == w_vk, &dispatcher, |_| {
+            panic!("sleep_fn must not be called")
+        });
         assert_eq!(count, 2);
         assert_eq!(
             dispatcher.take(),
@@ -802,20 +795,16 @@ mod tests {
 
         // Tick 3: once 60ms have elapsed, the post-wait step dispatches.
         std::thread::sleep(Duration::from_millis(65));
-        let count = processor.poll_once(
-            &|vk| vk == w_vk,
-            &dispatcher,
-            |_| panic!("sleep_fn must not be called"),
-        );
+        let count = processor.poll_once(&|vk| vk == w_vk, &dispatcher, |_| {
+            panic!("sleep_fn must not be called")
+        });
         assert_eq!(count, 1);
         assert_eq!(dispatcher.take(), vec![InputCommand::TapPx(750, 500)]);
 
         // Tick 4: macro is finished; no further dispatches.
-        let count = processor.poll_once(
-            &|vk| vk == w_vk,
-            &dispatcher,
-            |_| panic!("sleep_fn must not be called"),
-        );
+        let count = processor.poll_once(&|vk| vk == w_vk, &dispatcher, |_| {
+            panic!("sleep_fn must not be called")
+        });
         assert_eq!(count, 0);
         assert!(dispatcher.take().is_empty());
     }

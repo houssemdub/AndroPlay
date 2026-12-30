@@ -30,12 +30,17 @@
 ## Workspace Crates
 | Crate | Purpose |
 | :--- | :--- |
-| `androplay-core` | Configs, `FleetSpec`, `AdvancedGraphicsConfig`, DXGI/hardware probe, Admission Control, Windows Job Objects & CPU tuning |
-| `androplay-vmm` | Runtime discovery, `LaunchPlan` builders, `InstanceManager`, `AdbClient`, `doctor`, `snapshots`, `gpu_tuning`, `window_embed`, `bootstrap` |
+| `androplay-core` | Pure domain & config types (`AppConfig`, `InstanceConfig`, `AdvancedGraphicsConfig`, `FleetSpec`, `ThemeConfig`, `AppearanceMode`) |
+| `androplay-platform` | Centralized Win32 FFI (DXGI/hardware probe, Admission Control, Job Objects, CPU affinity, `window_embed`, `gpu_tuning`, registry dark mode, XInput/`SendInput`, `no_window_command`, `open_url`) |
+| `androplay-adb` | `AdbClient` (`devices`, `install_apk`, `capture_screenshot_png`, `query_gfxinfo`, live display/graphics tweaks) and AVD `snapshots` |
+| `androplay-updater` | GitHub release check, SHA-256 verification, and MSI installer launch |
+| `androplay-bootstrap` | `winget` QEMU installation, AVD creation/cloning, and QCOW2 linked clones |
+| `androplay-vmm` | Runtime discovery, `LaunchPlan` builders, `InstanceManager`, and `doctor` |
 | `androplay-input` | Normalized keymap profiles, `ProfileLibrary`, WASD/ZQSD & XInput gamepad engine, `PersistentAdbShellDispatcher`, multi-target Sync-Input |
 | `androplay-store` | F-Droid / GitHub / JSON repo indexing, SHA-256 verification, XAPK extraction, and ADB app installer |
-| `androplay-ui` | Native GPU-accelerated `eframe`/`egui` Windows desktop UI (`androplay.exe`) |
-| `androplay-cli` | Scriptable CLI (`androplay-cli.exe`) with `--json`, `doctor`, `ps`, `stop`, `snapshot`, `up`/`down`, and `store` |
+| `androplay-app` | Shared, UI/CLI-agnostic application services (`adb_target`, `doctor`, `instances`, `keymapper`, `store`, `update`) |
+| `androplay-ui` | Native GPU-accelerated `eframe`/`egui` Windows desktop UI (`androplay.exe`) + `androplay_ui` library |
+| `androplay-cli` | Scriptable CLI (`androplay-cli.exe`) + `androplay_cli` library with `--json`, `doctor`, `ps`, `stop`, `snapshot`, `up`/`down`, and `store` |
 
 ## Quick Start
 ```powershell

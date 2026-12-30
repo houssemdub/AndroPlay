@@ -7,14 +7,12 @@ authors.workspace = true
 
 [dependencies]
 androplay-core = { path = "../androplay-core" }
+androplay-adb = { path = "../androplay-adb" }
+androplay-platform = { path = "../androplay-platform" }
 serde = { workspace = true }
 serde_json = { workspace = true }
-anyhow = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
 chrono = { workspace = true }
 sysinfo = { workspace = true }
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true }

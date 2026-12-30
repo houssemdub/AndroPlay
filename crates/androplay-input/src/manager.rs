@@ -158,11 +158,8 @@ mod tests {
     use crate::profile::blank_portrait_preset;
 
     fn temp_profiles_dir(label: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "androplay_input_test_{}_{}",
-            label,
-            Uuid::new_v4()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("androplay_input_test_{}_{}", label, Uuid::new_v4()));
         let _ = fs::remove_dir_all(&dir);
         dir
     }
@@ -180,9 +177,7 @@ mod tests {
         let reloaded = ProfileLibrary::load_or_init(dir.clone()).expect("reload should succeed");
         assert_eq!(reloaded.profiles.len(), 3);
         assert_eq!(
-            reloaded
-                .find_by_package("com.xq.archeroii")
-                .map(|p| p.id),
+            reloaded.find_by_package("com.xq.archeroii").map(|p| p.id),
             lib.find_by_package("com.xq.archeroii").map(|p| p.id)
         );
 
@@ -200,7 +195,8 @@ mod tests {
         assert!(saved_path.exists());
         assert_eq!(lib.profiles.len(), 4);
         assert_eq!(
-            lib.find_by_package("com.example.rpg").map(|p| p.name.as_str()),
+            lib.find_by_package("com.example.rpg")
+                .map(|p| p.name.as_str()),
             Some("Custom RPG")
         );
 
@@ -214,7 +210,8 @@ mod tests {
         assert_eq!(lib.profiles.len(), 5);
 
         // Delete original profile
-        lib.delete_profile(custom.id).expect("delete should succeed");
+        lib.delete_profile(custom.id)
+            .expect("delete should succeed");
         assert!(!saved_path.exists());
         assert_eq!(lib.profiles.len(), 4);
         assert!(matches!(

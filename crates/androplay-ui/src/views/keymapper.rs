@@ -1,7 +1,9 @@
 //! 3-Column Controls, Profile Manager & Gamepad Studio view.
 
 use androplay_input::{is_button_pressed, GamepadButton};
-use egui::{Align, Color32, CursorIcon, Layout, Margin, Pos2, RichText, Rounding, Sense, Stroke, Ui, Vec2};
+use egui::{
+    Align, Color32, CursorIcon, Layout, Margin, Pos2, RichText, Rounding, Sense, Stroke, Ui, Vec2,
+};
 use uuid::Uuid;
 
 use crate::state::{AppState, StatusLevel};
@@ -124,11 +126,11 @@ fn render_studio_columns(
                         .show(ui, |ui| {
                             let bg_texture =
                                 selected_instance_id.and_then(|id| state.thumbnails.get(&id));
-                            if let Some(msg) = state.keymapper.render_canvas_pane(
-                                ui,
-                                &state.theme,
-                                bg_texture,
-                            ) {
+                            if let Some(msg) =
+                                state
+                                    .keymapper
+                                    .render_canvas_pane(ui, &state.theme, bg_texture)
+                            {
                                 let (is_error, sync_library) =
                                     state.keymapper.take_last_feedback_meta();
                                 if sync_library {
@@ -304,7 +306,9 @@ fn render_profile_library_card(state: &mut AppState, ui: &mut Ui, scroll_h: f32)
             let sem = semantic(&state.theme);
             if state.confirm_delete_profile_id == Some(active_id) {
                 if ui
-                    .add(egui::Button::new(RichText::new("Confirm Delete").color(sem.danger)))
+                    .add(egui::Button::new(
+                        RichText::new("Confirm Delete").color(sem.danger),
+                    ))
                     .on_hover_cursor(CursorIcon::PointingHand)
                     .clicked()
                 {
@@ -543,15 +547,30 @@ fn draw_stick_crosshair(
     painter.circle_stroke(
         center,
         radius,
-        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(muted.r(), muted.g(), muted.b(), 100)),
+        Stroke::new(
+            1.0_f32,
+            Color32::from_rgba_unmultiplied(muted.r(), muted.g(), muted.b(), 100),
+        ),
     );
     painter.line_segment(
-        [Pos2::new(center.x - radius, center.y), Pos2::new(center.x + radius, center.y)],
-        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(muted.r(), muted.g(), muted.b(), 60)),
+        [
+            Pos2::new(center.x - radius, center.y),
+            Pos2::new(center.x + radius, center.y),
+        ],
+        Stroke::new(
+            1.0_f32,
+            Color32::from_rgba_unmultiplied(muted.r(), muted.g(), muted.b(), 60),
+        ),
     );
     painter.line_segment(
-        [Pos2::new(center.x, center.y - radius), Pos2::new(center.x, center.y + radius)],
-        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(muted.r(), muted.g(), muted.b(), 60)),
+        [
+            Pos2::new(center.x, center.y - radius),
+            Pos2::new(center.x, center.y + radius),
+        ],
+        Stroke::new(
+            1.0_f32,
+            Color32::from_rgba_unmultiplied(muted.r(), muted.g(), muted.b(), 60),
+        ),
     );
 
     let dot = Pos2::new(
@@ -574,7 +593,8 @@ mod tests {
 
     #[test]
     fn studio_columns_adapt_and_enable_hscroll_on_narrow_viewports() {
-        let (left_wide, center_wide, right_wide, hscroll_wide) = compute_studio_column_widths(1020.0);
+        let (left_wide, center_wide, right_wide, hscroll_wide) =
+            compute_studio_column_widths(1020.0);
         assert_eq!((left_wide, right_wide, hscroll_wide), (230.0, 290.0, false));
         assert_eq!(center_wide, 480.0);
 
@@ -584,6 +604,9 @@ mod tests {
 
         let (left_narrow, center_narrow, right_narrow, hscroll_narrow) =
             compute_studio_column_widths(700.0);
-        assert_eq!((left_narrow, center_narrow, right_narrow, hscroll_narrow), (200.0, 240.0, 290.0, true));
+        assert_eq!(
+            (left_narrow, center_narrow, right_narrow, hscroll_narrow),
+            (200.0, 240.0, 290.0, true)
+        );
     }
 }

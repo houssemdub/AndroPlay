@@ -5,12 +5,16 @@ use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::{bail, Context, Result};
+pub mod error;
+
+pub use error::{Result, UpdaterError};
+
+use error::ResultExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::config::AppConfig;
+use androplay_core::AppConfig;
 
 /// Current AndroPlay application version from Cargo package metadata.
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -59,6 +63,7 @@ pub struct ReleaseInfo {
 }
 
 /// Result of comparing the running application version against the latest release.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UpdateCheckResult {
     /// Running version is already up to date (or newer than the latest release).
@@ -273,7 +278,9 @@ pub fn updates_staging_dir() -> PathBuf {
 pub fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<()> {
     let expected = expected_hex.trim().to_ascii_lowercase();
     if expected.len() != 64 || !expected.chars().all(|c| c.is_ascii_hexdigit()) {
-        bail!("invalid expected SHA-256 hex digest: '{expected_hex}'");
+        return Err(UpdaterError::Verification(format!(
+            "invalid expected SHA-256 hex digest: '{expected_hex}'"
+        )));
     }
 
     let mut file = File::open(path)
@@ -292,10 +299,10 @@ pub fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<()> {
 
     let actual = format_sha256_hex(&hasher.finalize());
     if actual != expected {
-        bail!(
+        return Err(UpdaterError::Verification(format!(
             "SHA-256 mismatch for {}: expected {expected}, got {actual}",
             path.display()
-        );
+        )));
     }
     Ok(())
 }
@@ -385,7 +392,10 @@ pub fn download_and_verify_update(
                 .timeout(Duration::from_secs(CHECK_TIMEOUT_SECS))
                 .call()
                 .with_context(|| {
-                    format!("failed to download checksums from {}", sums_asset.download_url)
+                    format!(
+                        "failed to download checksums from {}",
+                        sums_asset.download_url
+                    )
                 })?;
             let sums_text = sums_resp
                 .into_string()
@@ -409,7 +419,10 @@ pub fn download_and_verify_update(
 /// the downloaded update.
 pub fn launch_msi_installer(msi_path: &Path) -> Result<()> {
     if !msi_path.exists() {
-        bail!("MSI installer not found at {}", msi_path.display());
+        return Err(UpdaterError::MissingMetadata(format!(
+            "MSI installer not found at {}",
+            msi_path.display()
+        )));
     }
 
     #[cfg(windows)]
@@ -426,7 +439,9 @@ pub fn launch_msi_installer(msi_path: &Path) -> Result<()> {
 
     #[cfg(not(windows))]
     {
-        bail!("MSI installer launch is only supported on Windows");
+        return Err(UpdaterError::Unsupported(
+            "MSI installer launch is only supported on Windows".to_string(),
+        ));
     }
 }
 

@@ -38,7 +38,7 @@ impl RuntimeDiscovery {
 }
 
 /// Returns `%USERPROFILE%\.android\avd` when `USERPROFILE` is set.
-pub(crate) fn default_avd_root() -> Option<PathBuf> {
+pub fn default_avd_root() -> Option<PathBuf> {
     env::var_os("USERPROFILE").map(|profile| PathBuf::from(profile).join(".android").join("avd"))
 }
 
@@ -128,7 +128,9 @@ fn discover_runtimes_with_local_app_data(local_app_data: Option<&Path>) -> Runti
         r"C:\Program Files\Google\Play Games\current\emulator\adb.exe",
     ));
 
-    let qemu_candidates = vec![PathBuf::from(r"C:\Program Files\qemu\qemu-system-x86_64.exe")];
+    let qemu_candidates = vec![PathBuf::from(
+        r"C:\Program Files\qemu\qemu-system-x86_64.exe",
+    )];
 
     let adb_path = find_executable("adb.exe", &adb_candidates);
     let android_emulator_path = find_executable("emulator.exe", &emulator_candidates);
@@ -188,8 +190,10 @@ mod tests {
     fn detect_wsa_matches_case_insensitively() {
         let temp_dir = env::temp_dir().join(format!("androplay_wsa_test_{}", uuid::Uuid::new_v4()));
         let packages = temp_dir.join("Packages");
-        fs::create_dir_all(packages.join("MicrosoftCorporationII.WindowsSubsystemForAndroid_8wekyb3d8bbwe"))
-            .unwrap();
+        fs::create_dir_all(
+            packages.join("MicrosoftCorporationII.WindowsSubsystemForAndroid_8wekyb3d8bbwe"),
+        )
+        .unwrap();
 
         assert!(detect_wsa_in_packages(&packages));
         assert!(!detect_wsa_in_packages(&temp_dir.join("Missing")));
@@ -204,7 +208,10 @@ mod tests {
         let fake_exe = temp_dir.join("custom_tool_not_on_path.exe");
         fs::write(&fake_exe, b"").unwrap();
 
-        let found = find_executable("nonexistent_androplay_tool_xyz.exe", &[fake_exe.clone()]);
+        let found = find_executable(
+            "nonexistent_androplay_tool_xyz.exe",
+            std::slice::from_ref(&fake_exe),
+        );
         assert_eq!(found, Some(fake_exe));
 
         let _ = fs::remove_dir_all(&temp_dir);
@@ -244,7 +251,8 @@ mod tests {
 
     #[test]
     fn discover_runtimes_finds_standalone_crosvm_in_androplay_dir() {
-        let temp_dir = env::temp_dir().join(format!("androplay_crosvm_disc_{}", uuid::Uuid::new_v4()));
+        let temp_dir =
+            env::temp_dir().join(format!("androplay_crosvm_disc_{}", uuid::Uuid::new_v4()));
         let androplay_dir = temp_dir.join("AndroPlay");
         fs::create_dir_all(&androplay_dir).unwrap();
         let crosvm = androplay_dir.join("crosvm.exe");

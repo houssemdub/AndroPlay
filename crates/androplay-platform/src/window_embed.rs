@@ -1,8 +1,8 @@
 //! Win32 window discovery, borderless styling, monitor enumeration, and window snapping.
 
-use anyhow::Result;
 #[cfg(not(windows))]
-use anyhow::bail;
+use crate::error::bail;
+use crate::error::Result;
 
 /// Screen-space rectangle used for positioning emulator windows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -218,7 +218,7 @@ pub fn find_main_window_by_pid(pid: u32) -> Option<isize> {
         if let Some(hwnd) = find_visible_window_for_exact_pid(pid) {
             return Some(hwnd);
         }
-        for child_pid in androplay_core::find_descendant_pids(pid) {
+        for child_pid in crate::hardware::find_descendant_pids(pid) {
             if let Some(hwnd) = find_visible_window_for_exact_pid(child_pid) {
                 return Some(hwnd);
             }
@@ -276,11 +276,11 @@ fn find_visible_window_for_exact_pid(pid: u32) -> Option<isize> {
 pub fn toggle_borderless_window(hwnd_raw: isize, borderless: bool) -> Result<()> {
     #[cfg(windows)]
     {
-        use anyhow::bail;
+        use crate::error::bail;
         use windows_sys::Win32::Foundation::HWND;
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GetWindowLongW, SetWindowLongW, SetWindowPos, GWL_STYLE, SWP_FRAMECHANGED,
-            SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_CAPTION, WS_THICKFRAME,
+            GetWindowLongW, SetWindowLongW, SetWindowPos, GWL_STYLE, SWP_FRAMECHANGED, SWP_NOMOVE,
+            SWP_NOSIZE, SWP_NOZORDER, WS_CAPTION, WS_THICKFRAME,
         };
 
         if hwnd_raw == 0 {
@@ -392,7 +392,12 @@ fn monitor_info_for_handle(
 
     let mut info: MONITORINFOEXW = unsafe { std::mem::zeroed() };
     info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
-    let ok = unsafe { GetMonitorInfoW(hmonitor, (&mut info as *mut MONITORINFOEXW) as *mut MONITORINFO) };
+    let ok = unsafe {
+        GetMonitorInfoW(
+            hmonitor,
+            (&mut info as *mut MONITORINFOEXW) as *mut MONITORINFO,
+        )
+    };
     if ok == 0 {
         return None;
     }
@@ -453,7 +458,7 @@ pub fn enumerate_monitors() -> Vec<MonitorInfo> {
 pub fn get_window_bounds(hwnd: isize) -> Result<WindowRect> {
     #[cfg(windows)]
     {
-        use anyhow::bail;
+        use crate::error::bail;
         use windows_sys::Win32::Foundation::{HWND, RECT};
         use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
 
@@ -486,7 +491,7 @@ pub fn resize_window_to_size(
 ) -> Result<(u32, u32)> {
     #[cfg(windows)]
     {
-        use anyhow::bail;
+        use crate::error::bail;
         use windows_sys::Win32::Foundation::HWND;
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             SetWindowPos, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
@@ -523,7 +528,7 @@ pub fn resize_window_to_size(
 pub fn set_window_always_on_top(hwnd: isize, enabled: bool) -> Result<()> {
     #[cfg(windows)]
     {
-        use anyhow::bail;
+        use crate::error::bail;
         use windows_sys::Win32::Foundation::HWND;
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             SetWindowPos, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
@@ -532,7 +537,11 @@ pub fn set_window_always_on_top(hwnd: isize, enabled: bool) -> Result<()> {
         if hwnd == 0 {
             bail!("invalid null HWND");
         }
-        let insert_after = if enabled { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        let insert_after = if enabled {
+            HWND_TOPMOST
+        } else {
+            HWND_NOTOPMOST
+        };
         let ok = unsafe {
             SetWindowPos(
                 hwnd as HWND,
@@ -561,7 +570,7 @@ pub fn set_window_always_on_top(hwnd: isize, enabled: bool) -> Result<()> {
 pub fn set_window_fullscreen(hwnd: isize, enabled: bool) -> Result<()> {
     #[cfg(windows)]
     {
-        use anyhow::{bail, Context};
+        use crate::error::{bail, ResultExt};
         use windows_sys::Win32::Foundation::HWND;
         use windows_sys::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
         use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -637,7 +646,7 @@ pub fn snap_window_to_region(
 ) -> Result<WindowRect> {
     #[cfg(windows)]
     {
-        use anyhow::{bail, Context};
+        use crate::error::{bail, ResultExt};
         use windows_sys::Win32::Foundation::HWND;
         use windows_sys::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
         use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -697,10 +706,7 @@ mod tests {
     use super::*;
 
     fn rects_overlap(a: WindowRect, b: WindowRect) -> bool {
-        a.x < b.x + b.width
-            && a.x + a.width > b.x
-            && a.y < b.y + b.height
-            && a.y + a.height > b.y
+        a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y
     }
 
     #[test]
@@ -770,10 +776,7 @@ mod tests {
             (585, 1040)
         );
         // Scale below 25% is clamped to 25%.
-        assert_eq!(
-            compute_scaled_window_size(1920, 1080, 10, work),
-            (480, 270)
-        );
+        assert_eq!(compute_scaled_window_size(1920, 1080, 10, work), (480, 270));
         // Scale above 200% is clamped to 200% and then clamped to work_rect.
         assert_eq!(
             compute_scaled_window_size(1920, 1080, 300, work),
@@ -827,7 +830,9 @@ mod tests {
     fn enumerate_monitors_returns_non_empty_on_windows() {
         let monitors = enumerate_monitors();
         assert!(!monitors.is_empty());
-        assert!(monitors.iter().all(|m| m.work_rect.width > 0 && m.work_rect.height > 0));
+        assert!(monitors
+            .iter()
+            .all(|m| m.work_rect.width > 0 && m.work_rect.height > 0));
         assert!(monitors.iter().any(|m| m.is_primary));
     }
 }

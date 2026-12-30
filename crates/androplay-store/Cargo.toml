@@ -7,11 +7,10 @@ authors.workspace = true
 
 [dependencies]
 androplay-core = { path = "../androplay-core" }
-androplay-vmm = { path = "../androplay-vmm" }
+androplay-adb = { path = "../androplay-adb" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
-anyhow = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }

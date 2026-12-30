@@ -2,13 +2,20 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use androplay_core::{AdvancedGraphicsConfig, FpsCap};
-use anyhow::{bail, Context, Result};
-use serde::{Deserialize, Serialize};
+pub mod error;
+pub mod snapshots;
 
-use crate::discovery::RuntimeDiscovery;
+use error::ResultExt;
+pub use error::{AdbError, Result};
+
+pub use snapshots::{
+    delete_avd_snapshot, list_avd_snapshots, load_avd_snapshot, parse_avd_snapshot_list,
+    save_avd_snapshot, SnapshotInfo,
+};
+
+use serde::{Deserialize, Serialize};
 
 /// Metadata for a connected Android device reported by `adb devices -l`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,10 +62,8 @@ impl AdbClient {
     }
 
     /// Creates an `AdbClient` from discovered host runtimes.
-    pub fn from_discovery(discovery: &RuntimeDiscovery) -> Result<Self> {
-        let path = discovery
-            .adb_path
-            .clone()
+    pub fn from_optional_path(adb_path: Option<PathBuf>) -> Result<Self> {
+        let path = adb_path
             .context("adb.exe was not found in PATH or standard installation directories")?;
         Ok(Self::new(path))
     }
@@ -85,9 +90,16 @@ impl AdbClient {
     /// Installs a split-APK set onto the target device (`adb -s <serial> install-multiple -r <apks...>`).
     pub fn install_multiple_apks(&self, serial: &str, apk_paths: &[PathBuf]) -> Result<String> {
         if apk_paths.is_empty() {
-            bail!("no APK files provided for install-multiple");
+            return Err(AdbError::InvalidInput(
+                "no APK files provided for install-multiple".to_string(),
+            ));
         }
-        let mut args = vec!["-s".to_string(), serial.to_string(), "install-multiple".to_string(), "-r".to_string()];
+        let mut args = vec![
+            "-s".to_string(),
+            serial.to_string(),
+            "install-multiple".to_string(),
+            "-r".to_string(),
+        ];
         for path in apk_paths {
             let s = path.to_str().context("APK path contains invalid UTF-8")?;
             args.push(s.to_string());
@@ -117,10 +129,15 @@ impl AdbClient {
     /// Locks auto-rotation off and sets the guest display rotation (`0..=3`, i.e. 0°/90°/180°/270°).
     pub fn set_user_rotation(&self, serial: &str, rotation: u8) -> Result<()> {
         if rotation > 3 {
-            bail!("invalid Android user_rotation {rotation}: must be 0..=3");
+            return Err(AdbError::InvalidInput(format!(
+                "invalid Android user_rotation {rotation}: must be 0..=3"
+            )));
         }
         self.shell(serial, "settings put system accelerometer_rotation 0")?;
-        self.shell(serial, &format!("settings put system user_rotation {rotation}"))?;
+        self.shell(
+            serial,
+            &format!("settings put system user_rotation {rotation}"),
+        )?;
         Ok(())
     }
 
@@ -185,7 +202,9 @@ impl AdbClient {
         }
 
         let Some((ex, ey)) = email_coords else {
-            bail!("timed out waiting for Google Sign-In email field on {serial}");
+            return Err(AdbError::DeviceError(format!(
+                "timed out waiting for Google Sign-In email field on {serial}"
+            )));
         };
 
         self.shell(serial, &format!("input tap {ex} {ey}"))?;
@@ -248,7 +267,10 @@ impl AdbClient {
     }
 
     fn dump_ui_xml(&self, serial: &str) -> Result<String> {
-        self.shell(serial, "uiautomator dump /sdcard/ap_ui.xml >/dev/null && cat /sdcard/ap_ui.xml")
+        self.shell(
+            serial,
+            "uiautomator dump /sdcard/ap_ui.xml >/dev/null && cat /sdcard/ap_ui.xml",
+        )
     }
 
     /// Disables simulated HSPA cellular data and Private DNS overhead so guest traffic
@@ -286,14 +308,8 @@ impl AdbClient {
     /// and writes the bytes atomically to `dest_path`, creating parent directories as needed.
     pub fn capture_screenshot_png(&self, serial: &str, dest_path: &Path) -> Result<()> {
         let args = ["-s", serial, "exec-out", "screencap", "-p"];
-        let mut command = Command::new(&self.adb_path);
+        let mut command = androplay_platform::no_window_command(&self.adb_path);
         command.args(args);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
         let output = command.output().with_context(|| {
             format!(
                 "failed to execute {} with args {:?}",
@@ -304,14 +320,16 @@ impl AdbClient {
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            bail!(
+            return Err(AdbError::CommandFailed(format!(
                 "adb screencap failed on {serial} (exit {:?}): {}",
                 output.status.code(),
                 stderr
-            );
+            )));
         }
         if output.stdout.is_empty() {
-            bail!("adb screencap returned empty PNG payload for {serial}");
+            return Err(AdbError::DeviceError(format!(
+                "adb screencap returned empty PNG payload for {serial}"
+            )));
         }
 
         write_bytes_atomically(dest_path, &output.stdout)
@@ -324,34 +342,26 @@ impl AdbClient {
 
     /// Executes an arbitrary ADB command with the given arguments and returns trimmed stdout.
     pub fn run_adb(&self, args: &[&str]) -> Result<String> {
-        let mut command = Command::new(&self.adb_path);
+        let mut command = androplay_platform::no_window_command(&self.adb_path);
         command.args(args);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
-        let output = command
-            .output()
-            .with_context(|| {
-                format!(
-                    "failed to execute {} with args {:?}",
-                    self.adb_path.display(),
-                    args
-                )
-            })?;
+        let output = command.output().with_context(|| {
+            format!(
+                "failed to execute {} with args {:?}",
+                self.adb_path.display(),
+                args
+            )
+        })?;
 
         let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
 
         if !output.status.success() {
-            bail!(
+            return Err(AdbError::CommandFailed(format!(
                 "adb command {:?} failed (exit {:?}): {}",
                 args,
                 output.status.code(),
                 if stderr.is_empty() { &stdout } else { &stderr }
-            );
+            )));
         }
 
         Ok(stdout)
@@ -366,7 +376,9 @@ pub fn validate_android_package_name(package_name: &str) -> Result<&str> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_')
     {
-        bail!("invalid Android package name: '{package_name}'");
+        return Err(AdbError::InvalidInput(format!(
+            "invalid Android package name: '{package_name}'"
+        )));
     }
     Ok(pkg)
 }
@@ -404,7 +416,10 @@ pub fn find_node_center(xml: &str, needle: &str) -> Option<(u32, u32)> {
             continue;
         };
         let bounds_str = &rest[..end_quote];
-        let Some((p1, p2)) = bounds_str.strip_prefix('[')?.strip_suffix(']')?.split_once("][")
+        let Some((p1, p2)) = bounds_str
+            .strip_prefix('[')?
+            .strip_suffix(']')?
+            .split_once("][")
         else {
             continue;
         };
@@ -424,9 +439,7 @@ pub fn parse_adb_devices(output: &str) -> Vec<AdbDevice> {
     let mut devices = Vec::new();
     for line in output.lines() {
         let trimmed = line.trim();
-        if trimmed.is_empty()
-            || trimmed.starts_with("List of devices")
-            || trimmed.starts_with('*')
+        if trimmed.is_empty() || trimmed.starts_with("List of devices") || trimmed.starts_with('*')
         {
             continue;
         }
@@ -491,7 +504,11 @@ pub fn build_graphics_tweak_commands(cfg: &AdvancedGraphicsConfig) -> Vec<String
     vec![
         format!(
             "setprop debug.hwui.renderer {}",
-            if cfg.vulkan_enabled { "skiavk" } else { "skiagl" }
+            if cfg.vulkan_enabled {
+                "skiavk"
+            } else {
+                "skiagl"
+            }
         ),
         format!(
             "setprop debug.egl.force_msaa {}",
@@ -605,10 +622,7 @@ emulator-5554          device product:sdk_gphone64_x86_64 model:Pixel_8_Pro devi
             escape_adb_input_text("player.one+test@example.com"),
             "'player.one+test@example.com'"
         );
-        assert_eq!(
-            escape_adb_input_text("hello world"),
-            "'hello%sworld'"
-        );
+        assert_eq!(escape_adb_input_text("hello world"), "'hello%sworld'");
     }
 
     #[test]
@@ -666,11 +680,13 @@ Number Missed Vsync: 10
 
     #[test]
     fn build_graphics_tweak_commands_reflects_advanced_config() {
-        let mut cfg = AdvancedGraphicsConfig::default();
-        cfg.vulkan_enabled = true;
-        cfg.msaa_samples = 4;
-        cfg.low_latency_present = true;
-        cfg.triple_buffering = true;
+        let mut cfg = AdvancedGraphicsConfig {
+            vulkan_enabled: true,
+            msaa_samples: 4,
+            low_latency_present: true,
+            triple_buffering: true,
+            ..Default::default()
+        };
 
         let cmds = build_graphics_tweak_commands(&cfg);
         assert_eq!(

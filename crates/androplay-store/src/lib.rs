@@ -1,7 +1,10 @@
 //! Application repository indexing, caching, downloading, and ADB installation for AndroPlay.
 
+pub mod error;
 pub mod installer;
 pub mod repo;
+
+pub use error::{Result, StoreError};
 
 pub use installer::{
     download_file_with_progress, extract_xapk_bundle, install_bundle_via_adb, verify_sha256,

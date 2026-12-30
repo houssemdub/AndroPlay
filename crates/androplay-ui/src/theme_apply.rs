@@ -3,7 +3,8 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use androplay_core::{detect_windows_dark_mode, AppearanceMode, ThemeConfig};
+use androplay_core::{AppearanceMode, ThemeConfig};
+use androplay_platform::detect_windows_dark_mode;
 use egui::{
     Color32, FontData, FontDefinitions, FontFamily, FontId, Margin, Rounding, Stroke, Style,
     TextStyle, Vec2, Visuals,
@@ -32,10 +33,8 @@ pub fn widget_radius(theme: &ThemeConfig) -> f32 {
 /// Attempts to load native Windows proportional and monospace fonts from disk,
 /// prepending them to `FontDefinitions::default()` without panicking if missing.
 pub fn install_native_fonts(ctx: &egui::Context) {
-    let fonts = build_native_font_definitions(
-        PROPORTIONAL_FONT_CANDIDATES,
-        MONOSPACE_FONT_CANDIDATES,
-    );
+    let fonts =
+        build_native_font_definitions(PROPORTIONAL_FONT_CANDIDATES, MONOSPACE_FONT_CANDIDATES);
     ctx.set_fonts(fonts);
 }
 
@@ -353,8 +352,14 @@ mod tests {
         assert!(dark_vis.slider_trailing_fill);
         assert_eq!(dark_vis.window_fill, Color32::from_rgb(0x1B, 0x1C, 0x1F));
         assert_eq!(dark_vis.panel_fill, Color32::from_rgb(0x25, 0x27, 0x2B));
-        assert_eq!(dark_vis.selection.bg_fill, dark_pal.focus.gamma_multiply(0.35));
-        assert_eq!(dark_vis.selection.stroke, Stroke::new(1.0_f32, dark_pal.focus));
+        assert_eq!(
+            dark_vis.selection.bg_fill,
+            dark_pal.focus.gamma_multiply(0.35)
+        );
+        assert_eq!(
+            dark_vis.selection.stroke,
+            Stroke::new(1.0_f32, dark_pal.focus)
+        );
         assert_eq!(dark_vis.menu_rounding, Rounding::same(4.0));
         assert_eq!(
             dark_vis.widgets.inactive.bg_fill,
@@ -458,7 +463,10 @@ mod tests {
         let pal = palette(&theme);
         let vis = build_visuals(&theme);
         assert_eq!(vis.widgets.active.bg_fill, pal.raised);
-        assert_eq!(vis.widgets.active.bg_stroke, Stroke::new(1.5_f32, pal.focus));
+        assert_eq!(
+            vis.widgets.active.bg_stroke,
+            Stroke::new(1.5_f32, pal.focus)
+        );
         assert_eq!(vis.widgets.active.fg_stroke, Stroke::new(1.0_f32, pal.text));
         assert!(wcag_contrast(pal.text, pal.raised) >= 4.5);
 

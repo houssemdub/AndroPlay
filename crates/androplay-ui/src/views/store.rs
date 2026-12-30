@@ -156,8 +156,7 @@ fn render_local_and_url_install_bar(state: &mut AppState, ui: &mut Ui) {
             ui.add_space(8.0);
             ui.label("Direct URL:");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let can_install_url =
-                    !is_installing && !state.store_direct_url.trim().is_empty();
+                let can_install_url = !is_installing && !state.store_direct_url.trim().is_empty();
                 let url_disabled_tip = if is_installing {
                     "Download already in progress."
                 } else {
@@ -224,15 +223,12 @@ fn render_download_progress_card(state: &mut AppState, ui: &mut Ui) {
                     _ => (0.0, format!("{downloaded_mb:.2} MB / ? MB")),
                 };
 
-                let bar = ProgressBar::new(frac)
-                    .show_percentage()
-                    .animate(true);
+                let bar = ProgressBar::new(frac).show_percentage().animate(true);
                 ui.add(bar);
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new(size_text)
-                            .font(FontId::new(11.5, FontFamily::Monospace)),
+                        RichText::new(size_text).font(FontId::new(11.5, FontFamily::Monospace)),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
@@ -256,8 +252,8 @@ fn render_catalog_list(state: &mut AppState, ui: &mut Ui) {
     let muted = rgba_to_color32(theme.text_muted);
     let primary = rgba_to_color32(theme.text_primary);
     let is_installing = state.store_install_rx.is_some();
-    let has_install_target = !state.cached_running.is_empty()
-        || state.adb_devices.iter().any(|d| d.state == "device");
+    let has_install_target =
+        !state.cached_running.is_empty() || state.adb_devices.iter().any(|d| d.state == "device");
     let can_install = !is_installing && has_install_target;
     let install_disabled_tip = if is_installing {
         "Download already in progress."

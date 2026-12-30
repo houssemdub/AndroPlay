@@ -1,9 +1,9 @@
 //! Android emulator AVD snapshot management via ADB `emu avd snapshot` commands.
 
-use anyhow::{bail, Result};
+use crate::error::{AdbError, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::adb::AdbClient;
+use crate::AdbClient;
 
 /// Metadata for an Android Virtual Device (AVD) snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,7 +41,9 @@ pub fn delete_avd_snapshot(adb: &AdbClient, serial: &str, name: &str) -> Result<
 fn validate_snapshot_name(name: &str) -> Result<&str> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
-        bail!("snapshot name cannot be empty");
+        return Err(AdbError::InvalidInput(
+            "snapshot name cannot be empty".to_string(),
+        ));
     }
     Ok(trimmed)
 }

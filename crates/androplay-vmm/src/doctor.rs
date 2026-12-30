@@ -5,7 +5,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use androplay_core::HostHardwareInfo;
+use androplay_platform::HostHardwareInfo;
 use serde::{Deserialize, Serialize};
 use sysinfo::Disks;
 
@@ -178,7 +178,9 @@ fn check_disk_space(target_path: &Path, disks: &Disks) -> DoctorCheck {
                 "Could not determine free disk space for {}.",
                 target_path.display()
             ),
-            fix_hint: Some("Ensure at least 15 GB of free space is available on %LOCALAPPDATA%.".to_string()),
+            fix_hint: Some(
+                "Ensure at least 15 GB of free space is available on %LOCALAPPDATA%.".to_string(),
+            ),
         };
     };
 
@@ -200,7 +202,9 @@ fn check_disk_space(target_path: &Path, disks: &Disks) -> DoctorCheck {
             title: "Free Disk Space".to_string(),
             status: CheckStatus::Warn,
             detail: format!("{avail_gb:.1} GB free on {mount} (5-15 GB)"),
-            fix_hint: Some("Free up additional disk space (15+ GB recommended for AVD images).".to_string()),
+            fix_hint: Some(
+                "Free up additional disk space (15+ GB recommended for AVD images).".to_string(),
+            ),
         }
     } else {
         DoctorCheck {
@@ -208,7 +212,10 @@ fn check_disk_space(target_path: &Path, disks: &Disks) -> DoctorCheck {
             title: "Free Disk Space".to_string(),
             status: CheckStatus::Fail,
             detail: format!("{avail_gb:.1} GB free on {mount} (< 5 GB)"),
-            fix_hint: Some("Free up at least 5 GB of disk space before creating or launching instances.".to_string()),
+            fix_hint: Some(
+                "Free up at least 5 GB of disk space before creating or launching instances."
+                    .to_string(),
+            ),
         }
     }
 }
@@ -309,7 +316,9 @@ fn check_ram_headroom(hw: &HostHardwareInfo) -> DoctorCheck {
             title: "Host Memory Headroom".to_string(),
             status: CheckStatus::Warn,
             detail: format!("{avail} MB available RAM (2048-6144 MB)"),
-            fix_hint: Some("Close background applications before running high-RAM instances.".to_string()),
+            fix_hint: Some(
+                "Close background applications before running high-RAM instances.".to_string(),
+            ),
         }
     } else {
         DoctorCheck {
@@ -317,14 +326,17 @@ fn check_ram_headroom(hw: &HostHardwareInfo) -> DoctorCheck {
             title: "Host Memory Headroom".to_string(),
             status: CheckStatus::Fail,
             detail: format!("{avail} MB available RAM (< {RAM_WARN_MB} MB)"),
-            fix_hint: Some("Free up system memory; less than 2048 MB available will cause heavy swapping.".to_string()),
+            fix_hint: Some(
+                "Free up system memory; less than 2048 MB available will cause heavy swapping."
+                    .to_string(),
+            ),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use androplay_core::GpuAdapterInfo;
+    use androplay_platform::GpuAdapterInfo;
 
     use super::*;
 
@@ -354,7 +366,9 @@ mod tests {
         RuntimeDiscovery {
             adb_path: Some(PathBuf::from(r"C:\Android\Sdk\platform-tools\adb.exe")),
             android_emulator_path: Some(PathBuf::from(r"C:\Android\Sdk\emulator\emulator.exe")),
-            qemu_path: Some(PathBuf::from(r"C:\Program Files\qemu\qemu-system-x86_64.exe")),
+            qemu_path: Some(PathBuf::from(
+                r"C:\Program Files\qemu\qemu-system-x86_64.exe",
+            )),
             ..RuntimeDiscovery::default()
         }
     }
@@ -375,7 +389,11 @@ mod tests {
         let runtimes = report.checks.iter().find(|c| c.id == "runtimes").unwrap();
         assert_eq!(runtimes.status, CheckStatus::Pass);
 
-        let ram = report.checks.iter().find(|c| c.id == "ram_headroom").unwrap();
+        let ram = report
+            .checks
+            .iter()
+            .find(|c| c.id == "ram_headroom")
+            .unwrap();
         assert_eq!(ram.status, CheckStatus::Pass);
     }
 
@@ -418,7 +436,11 @@ mod tests {
         let rt = report.checks.iter().find(|c| c.id == "runtimes").unwrap();
         assert_eq!(rt.status, CheckStatus::Fail);
 
-        let ram = report.checks.iter().find(|c| c.id == "ram_headroom").unwrap();
+        let ram = report
+            .checks
+            .iter()
+            .find(|c| c.id == "ram_headroom")
+            .unwrap();
         assert_eq!(ram.status, CheckStatus::Fail);
     }
 

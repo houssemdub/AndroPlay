@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-use anyhow::{bail, Context, Result};
+use crate::error::{CoreError, Result, ResultExt};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -110,14 +110,16 @@ impl FleetSpec {
     pub fn load_from_file(path: &Path) -> Result<Self> {
         let raw = fs::read_to_string(path)
             .with_context(|| format!("failed to read fleet file {}", path.display()))?;
-        Self::from_toml_str(&raw)
+        toml::from_str(&raw)
             .with_context(|| format!("failed to parse fleet file {}", path.display()))
     }
 
     /// Validates the fleet specification and expands it into [`InstanceConfig`] entries.
     pub fn to_instance_configs(&self) -> Result<Vec<InstanceConfig>> {
         if self.fleet.name.trim().is_empty() {
-            bail!("fleet.name must not be empty");
+            return Err(CoreError::InvalidInput(
+                "fleet.name must not be empty".to_string(),
+            ));
         }
 
         let mut configs = Vec::with_capacity(self.instance.len());
@@ -125,7 +127,9 @@ impl FleetSpec {
 
         for (idx, inst) in self.instance.iter().enumerate() {
             if inst.name.trim().is_empty() {
-                bail!("instance[{idx}].name must not be empty");
+                return Err(CoreError::InvalidInput(format!(
+                    "instance[{idx}].name must not be empty"
+                )));
             }
 
             let display = inst.display.as_ref().or(self.defaults.display.as_ref());
@@ -135,7 +139,7 @@ impl FleetSpec {
                     d.height,
                     d.dpi,
                     d.fps.map(fps_u32_to_cap).unwrap_or(FpsCap::Fps60),
-                    d.orientation.unwrap_or_else(|| {
+                    d.orientation.unwrap_or({
                         if d.width > d.height {
                             Orientation::Landscape
                         } else {
@@ -180,10 +184,7 @@ impl FleetSpec {
                 root_enabled: false,
                 play_store: true,
                 device_profile: DeviceProfile::default(),
-                avd_or_image_path: inst
-                    .avd_name
-                    .clone()
-                    .or_else(|| self.fleet.image.clone()),
+                avd_or_image_path: inst.avd_name.clone().or_else(|| self.fleet.image.clone()),
                 account_id: None,
                 window_bounds: None,
                 created_at: now,
@@ -277,7 +278,10 @@ packages = ["com.example.game"]
         assert_eq!(first.dpi, 420);
         assert_eq!(first.fps_cap, FpsCap::Fps120);
         assert_eq!(first.orientation, Orientation::Portrait);
-        assert_eq!(first.avd_or_image_path.as_deref(), Some("android-14-x86_64"));
+        assert_eq!(
+            first.avd_or_image_path.as_deref(),
+            Some("android-14-x86_64")
+        );
         assert!(first.notes.contains("locale=en-US"));
 
         let second = &instances[1];
@@ -291,10 +295,7 @@ packages = ["com.example.game"]
         assert_eq!(second.dpi, 320);
         assert_eq!(second.fps_cap, FpsCap::Fps240);
         assert_eq!(second.orientation, Orientation::Landscape);
-        assert_eq!(
-            second.avd_or_image_path.as_deref(),
-            Some("Pixel_8_API_34")
-        );
+        assert_eq!(second.avd_or_image_path.as_deref(), Some("Pixel_8_API_34"));
     }
 
     #[test]
@@ -327,10 +328,8 @@ name = ""
 
     #[test]
     fn load_from_file_reads_and_parses_manifest() {
-        let temp_path = std::env::temp_dir().join(format!(
-            "androplay_fleet_test_{}.toml",
-            Uuid::new_v4()
-        ));
+        let temp_path =
+            std::env::temp_dir().join(format!("androplay_fleet_test_{}.toml", Uuid::new_v4()));
         let raw = r#"
 [fleet]
 name = "disk-fleet"

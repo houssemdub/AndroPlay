@@ -26,22 +26,30 @@ fn main() {
         return;
     }
 
-    let rc_tool = ["llvm-rc.exe", "C:\\Program Files\\LLVM\\bin\\llvm-rc.exe", "rc.exe"]
-        .into_iter()
-        .find(|cand| {
-            Command::new(cand)
-                .arg("/?")
-                .output()
-                .map(|_| true)
-                .unwrap_or(false)
-        });
+    let rc_tool = [
+        "llvm-rc.exe",
+        "C:\\Program Files\\LLVM\\bin\\llvm-rc.exe",
+        "rc.exe",
+    ]
+    .into_iter()
+    .find(|cand| {
+        Command::new(cand)
+            .arg("/?")
+            .output()
+            .map(|_| true)
+            .unwrap_or(false)
+    });
 
     let Some(tool) = rc_tool else {
         return;
     };
 
     let status = Command::new(tool)
-        .args(["/fo", &res_path.to_string_lossy(), &rc_path.to_string_lossy()])
+        .args([
+            "/fo",
+            &res_path.to_string_lossy(),
+            &rc_path.to_string_lossy(),
+        ])
         .status();
 
     if matches!(status, Ok(s) if s.success()) && res_path.exists() {

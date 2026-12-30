@@ -78,7 +78,8 @@ fn render_nav_button(ui: &mut Ui, state: &mut AppState, tab: NavTab) {
     let pal = palette(&state.theme);
     let rounding = Rounding::same(4.0);
 
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::click());
+    let (rect, resp) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::click());
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     if active || resp.hovered() {
         let fill = pal.raised;
@@ -89,7 +90,8 @@ fn render_nav_button(ui: &mut Ui, state: &mut AppState, tab: NavTab) {
             Pos2::new(rect.left(), rect.top() + 6.0),
             Pos2::new(rect.left() + 3.0, rect.bottom() - 6.0),
         );
-        ui.painter().rect_filled(bar, Rounding::same(1.5), pal.focus);
+        ui.painter()
+            .rect_filled(bar, Rounding::same(1.5), pal.focus);
     }
 
     let icon_col = if active {
@@ -134,7 +136,11 @@ fn render_nav_button(ui: &mut Ui, state: &mut AppState, tab: NavTab) {
         Align2::RIGHT_CENTER,
         tab.shortcut_hint(),
         FontId::new(10.5, FontFamily::Monospace),
-        if active || resp.hovered() { pal.text } else { pal.muted },
+        if active || resp.hovered() {
+            pal.text
+        } else {
+            pal.muted
+        },
     );
     if resp.clicked() {
         state.active_tab = tab;
@@ -144,7 +150,11 @@ fn render_nav_button(ui: &mut Ui, state: &mut AppState, tab: NavTab) {
 fn render_summary_footer(ui: &mut Ui, state: &AppState, running_count: usize) {
     let pal = palette(&state.theme);
     let inst_count = state.config.instances.len();
-    let noun = if inst_count == 1 { "instance" } else { "instances" };
+    let noun = if inst_count == 1 {
+        "instance"
+    } else {
+        "instances"
+    };
     let summary = format!("{inst_count} {noun} · {running_count} running");
 
     if state.sidebar_collapsed {
@@ -154,7 +164,12 @@ fn render_summary_footer(ui: &mut Ui, state: &AppState, running_count: usize) {
             pal.muted
         };
         let block = ui.vertical_centered(|ui| {
-            ui.label(RichText::new(format!("{running_count}/{inst_count}")).size(11.5).color(dot_col).strong());
+            ui.label(
+                RichText::new(format!("{running_count}/{inst_count}"))
+                    .size(11.5)
+                    .color(dot_col)
+                    .strong(),
+            );
         });
         ui.interact(
             block.response.rect,

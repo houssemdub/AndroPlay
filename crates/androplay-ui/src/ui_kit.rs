@@ -170,8 +170,7 @@ fn status_badge_colors(
 
 /// Renders a status badge combining an explicit glyph, text label, and color with a `4px` radius.
 pub fn status_badge(ui: &mut Ui, glyph: &str, label: &str, color: Color32, filled: bool) {
-    let (fill, stroke_col, text_col) =
-        status_badge_colors(color, ui.visuals().dark_mode, filled);
+    let (fill, stroke_col, text_col) = status_badge_colors(color, ui.visuals().dark_mode, filled);
 
     let content = if glyph.is_empty() {
         label.to_string()
@@ -257,12 +256,7 @@ pub fn p_core_mask(physical_cores: usize, logical_cores: usize) -> u64 {
 
 /// Interactive clickable grid of CPU core chips (`C0`..`C{N-1}`) to toggle individual
 /// cores in a Windows CPU affinity bitmask.
-pub fn core_affinity_grid(
-    ui: &mut Ui,
-    theme: &ThemeConfig,
-    logical_cores: usize,
-    mask: &mut u64,
-) {
+pub fn core_affinity_grid(ui: &mut Ui, theme: &ThemeConfig, logical_cores: usize, mask: &mut u64) {
     let total = logical_cores.clamp(1, 64);
     let accent = rgba_to_color32(theme.accent);
     let surface = rgba_to_color32(theme.bg_primary);
@@ -320,10 +314,7 @@ pub fn core_affinity_grid(
             }
         });
 
-    let hint_until = ui
-        .ctx()
-        .data(|d| d.get_temp::<f64>(hint_id))
-        .unwrap_or(0.0);
+    let hint_until = ui.ctx().data(|d| d.get_temp::<f64>(hint_id)).unwrap_or(0.0);
     if now < hint_until {
         ui.add_space(4.0);
         ui.label(
@@ -383,10 +374,8 @@ pub fn draw_nav_icon(painter: &egui::Painter, rect: Rect, icon: NavIcon, color: 
 
     match icon {
         NavIcon::Monitor => {
-            let screen = Rect::from_center_size(
-                Pos2::new(c.x, c.y - 1.2 * s),
-                Vec2::new(11.5 * s, 8.0 * s),
-            );
+            let screen =
+                Rect::from_center_size(Pos2::new(c.x, c.y - 1.2 * s), Vec2::new(11.5 * s, 8.0 * s));
             painter.rect_stroke(screen, Rounding::same(1.5 * s), stroke);
             // Stand stem + base
             painter.line_segment(
@@ -433,10 +422,8 @@ pub fn draw_nav_icon(painter: &egui::Painter, rect: Rect, icon: NavIcon, color: 
         }
         NavIcon::Store => {
             // Storefront awning
-            let awning = Rect::from_center_size(
-                Pos2::new(c.x, c.y - 3.2 * s),
-                Vec2::new(11.6 * s, 2.8 * s),
-            );
+            let awning =
+                Rect::from_center_size(Pos2::new(c.x, c.y - 3.2 * s), Vec2::new(11.6 * s, 2.8 * s));
             painter.rect_stroke(awning, Rounding::same(1.0 * s), stroke);
             painter.line_segment(
                 [
@@ -490,11 +477,15 @@ mod tests {
 
         let has_neon = icon
             .rgba
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .any(|px| px[1] > 150 && px[1] > px[0].saturating_add(40) && px[3] > 128);
         let has_dark = icon
             .rgba
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .any(|px| px[0] < 35 && px[1] < 35 && px[2] < 45 && px[3] > 200);
 
         assert!(has_neon, "icon must contain neon green-teal pixels");
@@ -503,10 +494,7 @@ mod tests {
 
     #[test]
     fn compact_gpu_label_strips_vendor_prefix() {
-        assert_eq!(
-            compact_gpu_label("NVIDIA GeForce RTX 3080"),
-            "RTX 3080"
-        );
+        assert_eq!(compact_gpu_label("NVIDIA GeForce RTX 3080"), "RTX 3080");
     }
 
     #[test]

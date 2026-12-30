@@ -1,0 +1,18 @@
+[package]
+name = "androplay-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "UI/CLI-agnostic application services shared by androplay-ui and androplay-cli"
+
+[dependencies]
+androplay-adb = { path = "../androplay-adb" }
+androplay-core = { path = "../androplay-core" }
+androplay-input = { path = "../androplay-input" }
+androplay-platform = { path = "../androplay-platform" }
+androplay-store = { path = "../androplay-store" }
+androplay-updater = { path = "../androplay-updater" }
+androplay-vmm = { path = "../androplay-vmm" }
+anyhow = { workspace = true }
+uuid = { workspace = true }

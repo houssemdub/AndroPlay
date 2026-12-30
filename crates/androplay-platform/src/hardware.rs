@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use anyhow::{bail, Context, Result};
+use crate::error::{bail, Result, ResultExt};
 use serde::{Deserialize, Serialize};
 use sysinfo::{ProcessesToUpdate, System};
 
@@ -221,8 +221,7 @@ fn enumerate_dxgi_adapters() -> Vec<GpuAdapterInfo> {
         }
     }
 
-    type CreateDxgiFactory1Fn =
-        unsafe extern "system" fn(*const GUID, *mut *mut c_void) -> HRESULT;
+    type CreateDxgiFactory1Fn = unsafe extern "system" fn(*const GUID, *mut *mut c_void) -> HRESULT;
 
     unsafe {
         let wide: Vec<u16> = "dxgi.dll\0".encode_utf16().collect();
@@ -232,7 +231,7 @@ fn enumerate_dxgi_adapters() -> Vec<GpuAdapterInfo> {
         }
         let _module_guard = ModuleGuard(module);
 
-        let proc = GetProcAddress(module, b"CreateDXGIFactory1\0".as_ptr());
+        let proc = GetProcAddress(module, c"CreateDXGIFactory1".as_ptr().cast());
         let Some(proc_fn) = proc else {
             return Vec::new();
         };
@@ -389,7 +388,11 @@ pub fn performance_cores_affinity_mask() -> Option<u64> {
 
     let mut buffer_len: u32 = 0;
     unsafe {
-        GetLogicalProcessorInformationEx(RelationProcessorCore, std::ptr::null_mut(), &mut buffer_len);
+        GetLogicalProcessorInformationEx(
+            RelationProcessorCore,
+            std::ptr::null_mut(),
+            &mut buffer_len,
+        );
     }
     if buffer_len == 0 {
         return None;
@@ -409,7 +412,8 @@ pub fn performance_cores_affinity_mask() -> Option<u64> {
 
     let mut cores = Vec::new();
     let mut offset = 0usize;
-    while offset + std::mem::size_of::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>() <= buffer_len as usize
+    while offset + std::mem::size_of::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>()
+        <= buffer_len as usize
     {
         let info = unsafe {
             &*(buffer.as_ptr().add(offset) as *const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)
@@ -453,13 +457,8 @@ pub fn apply_process_tuning(
         bail!("cannot tune system idle process (pid 0)");
     }
 
-    let handle = unsafe {
-        OpenProcess(
-            PROCESS_SET_INFORMATION | PROCESS_QUERY_INFORMATION,
-            0,
-            pid,
-        )
-    };
+    let handle =
+        unsafe { OpenProcess(PROCESS_SET_INFORMATION | PROCESS_QUERY_INFORMATION, 0, pid) };
     if handle.is_null() {
         let err = std::io::Error::last_os_error();
         return Err(err).with_context(|| format!("OpenProcess failed for pid {pid}"));
@@ -482,8 +481,9 @@ pub fn apply_process_tuning(
         let ok = unsafe { SetProcessAffinityMask(handle, mask as usize) };
         if ok == 0 {
             let err = std::io::Error::last_os_error();
-            return Err(err)
-                .with_context(|| format!("SetProcessAffinityMask({mask:#x}) failed for pid {pid}"));
+            return Err(err).with_context(|| {
+                format!("SetProcessAffinityMask({mask:#x}) failed for pid {pid}")
+            });
         }
     }
 
@@ -760,10 +760,7 @@ pub fn parse_netsh_interfaces(output: &str) -> Vec<String> {
 
     for line in output.lines() {
         let trimmed = line.trim();
-        if trimmed.is_empty()
-            || trimmed.starts_with("---")
-            || trimmed.starts_with("Admin State")
-        {
+        if trimmed.is_empty() || trimmed.starts_with("---") || trimmed.starts_with("Admin State") {
             continue;
         }
 
@@ -793,12 +790,8 @@ pub fn parse_netsh_interfaces(output: &str) -> Vec<String> {
 pub fn enumerate_tap_adapters() -> Vec<String> {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-        let Ok(output) = std::process::Command::new("netsh")
+        let Ok(output) = crate::process::no_window_command("netsh")
             .args(["interface", "show", "interface"])
-            .creation_flags(CREATE_NO_WINDOW)
             .output()
         else {
             return Vec::new();
@@ -980,10 +973,7 @@ Enabled        Connected      Dedicated        TAP-Windows Adapter V9\r\n\
 Disabled       Disconnected   Dedicated        Network Bridge\r\n";
 
         let parsed = parse_netsh_interfaces(sample);
-        assert_eq!(
-            parsed,
-            vec!["TAP-Windows Adapter V9", "Network Bridge"]
-        );
+        assert_eq!(parsed, vec!["TAP-Windows Adapter V9", "Network Bridge"]);
         assert!(parse_netsh_interfaces("").is_empty());
     }
 }

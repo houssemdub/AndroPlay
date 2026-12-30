@@ -6,12 +6,15 @@ use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use crate::error::{OptionContext, Result, ResultExt, VmmError};
 use androplay_core::{
-    apply_process_tuning, find_descendant_pids, performance_cores_affinity_mask,
-    set_background_efficiency, AngleBackend, BackendKind, CpuAffinityMode, GlEsVersion, GpuBackend,
-    InstanceConfig, JobObjectGuard, NetworkMode,
+    AngleBackend, BackendKind, CpuAffinityMode, GlEsVersion, GpuBackend, InstanceConfig,
+    NetworkMode,
 };
-use anyhow::{bail, Context, Result};
+use androplay_platform::{
+    apply_process_tuning, find_descendant_pids, performance_cores_affinity_mask,
+    set_background_efficiency, JobObjectGuard,
+};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
@@ -47,23 +50,35 @@ pub struct RunningInstance {
     pub backend: BackendKind,
     /// RFC 3339 UTC timestamp when the process was started.
     pub started_at: String,
-    /// Monotonic host instant when the process was started (not serialized).
-    #[serde(skip, default = "std::time::Instant::now")]
-    pub started_instant: std::time::Instant,
+    /// Monotonic host instant when the process was started; `None` after deserialization.
+    #[serde(skip)]
+    pub started_instant: Option<std::time::Instant>,
 }
 
 impl RunningInstance {
     /// Returns the elapsed runtime in whole seconds since this instance was started.
+    ///
+    /// Uses the monotonic instant when available (live process) and otherwise falls back to
+    /// the serialized `started_at` timestamp (e.g. deserialized instances); `0` if unparseable.
     pub fn elapsed_secs(&self) -> u64 {
-        self.started_instant.elapsed().as_secs()
+        if let Some(instant) = self.started_instant {
+            return instant.elapsed().as_secs();
+        }
+        chrono::DateTime::parse_from_rfc3339(&self.started_at)
+            .map(|started| {
+                (Utc::now() - started.with_timezone(&Utc))
+                    .num_seconds()
+                    .max(0) as u64
+            })
+            .unwrap_or(0)
     }
 }
 
 struct ManagedProcess {
     child: Child,
     info: RunningInstance,
-    #[allow(dead_code)]
-    job_object: Option<JobObjectGuard>,
+    /// RAII owner of the Windows Job Object; dropping it terminates the process tree.
+    _job_object: Option<JobObjectGuard>,
     alive_flag: Arc<AtomicBool>,
 }
 
@@ -97,11 +112,14 @@ impl InstanceManager {
         discovery: &RuntimeDiscovery,
     ) -> Result<RunningInstance> {
         if self.is_running(instance.id) {
-            bail!("instance {} ({}) is already running", instance.name, instance.id);
+            return Err(VmmError::AlreadyRunning(format!(
+                "instance {} ({}) is already running",
+                instance.name, instance.id
+            )));
         }
 
         let plan = build_launch_plan(instance, discovery)?;
-        if let Err(err) = crate::gpu_tuning::set_windows_gpu_preference(
+        if let Err(err) = androplay_platform::gpu_tuning::set_windows_gpu_preference(
             &plan.program,
             instance.graphics.gpu_power_mode,
         ) {
@@ -133,12 +151,7 @@ impl InstanceManager {
                 }
             }
         }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
+        androplay_platform::apply_no_window(&mut cmd);
 
         let child = cmd.spawn().with_context(|| {
             format!(
@@ -197,14 +210,15 @@ impl InstanceManager {
                 let _ = std::thread::Builder::new()
                     .name("androplay-net-opt".to_string())
                     .spawn(move || {
-                        let adb = crate::adb::AdbClient::new(adb_path);
+                        let adb = androplay_adb::AdbClient::new(adb_path);
                         for _ in 0..10 {
                             std::thread::sleep(std::time::Duration::from_secs(2));
                             if !flag_net.load(Ordering::Acquire) {
                                 break;
                             }
                             if let Ok(devices) = adb.devices() {
-                                if let Some(dev) = devices.into_iter().find(|d| d.state == "device") {
+                                if let Some(dev) = devices.into_iter().find(|d| d.state == "device")
+                                {
                                     match adb.optimize_guest_network(&dev.serial) {
                                         Ok(msg) => info!(
                                             instance_id = %instance_id,
@@ -256,7 +270,7 @@ impl InstanceManager {
             pid,
             backend: instance.backend,
             started_at: Utc::now().to_rfc3339(),
-            started_instant: std::time::Instant::now(),
+            started_instant: Some(std::time::Instant::now()),
         };
 
         self.processes.insert(
@@ -264,7 +278,7 @@ impl InstanceManager {
             ManagedProcess {
                 child,
                 info: info.clone(),
-                job_object,
+                _job_object: job_object,
                 alive_flag,
             },
         );
@@ -276,24 +290,24 @@ impl InstanceManager {
     /// the elapsed session runtime in seconds.
     pub fn stop_instance(&mut self, instance_id: Uuid) -> Result<u64> {
         let Some(mut managed) = self.processes.remove(&instance_id) else {
-            bail!("instance {instance_id} is not running");
+            return Err(VmmError::NotRunning(instance_id));
         };
         managed.alive_flag.store(false, Ordering::Release);
 
         #[cfg(windows)]
         {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            let _ = Command::new("taskkill")
+            let _ = androplay_platform::no_window_command("taskkill")
                 .args(["/F", "/T", "/PID", &managed.info.pid.to_string()])
-                .creation_flags(CREATE_NO_WINDOW)
                 .output();
         }
 
         if let Err(err) = managed.child.kill() {
             if err.kind() != std::io::ErrorKind::InvalidInput {
                 return Err(err).with_context(|| {
-                    format!("failed to kill process {} for instance {instance_id}", managed.info.pid)
+                    format!(
+                        "failed to kill process {} for instance {instance_id}",
+                        managed.info.pid
+                    )
                 });
             }
         }
@@ -347,7 +361,7 @@ impl InstanceManager {
     /// and all of its descendant processes.
     pub fn set_instance_efficiency_mode(&self, id: Uuid, enabled: bool) -> Result<()> {
         let Some(managed) = self.processes.get(&id) else {
-            bail!("instance {id} is not running");
+            return Err(VmmError::NotRunning(id));
         };
         set_background_efficiency(managed.info.pid, enabled)?;
         for child_pid in find_descendant_pids(managed.info.pid) {
@@ -589,9 +603,13 @@ fn build_android_sdk_plan(
         },
     ));
     match instance.graphics.angle_backend {
-        AngleBackend::D3d11 => env.push(("ANGLE_DEFAULT_PLATFORM".to_string(), "d3d11".to_string())),
+        AngleBackend::D3d11 => {
+            env.push(("ANGLE_DEFAULT_PLATFORM".to_string(), "d3d11".to_string()))
+        }
         AngleBackend::D3d9 => env.push(("ANGLE_DEFAULT_PLATFORM".to_string(), "d3d9".to_string())),
-        AngleBackend::Vulkan => env.push(("ANGLE_DEFAULT_PLATFORM".to_string(), "vulkan".to_string())),
+        AngleBackend::Vulkan => {
+            env.push(("ANGLE_DEFAULT_PLATFORM".to_string(), "vulkan".to_string()))
+        }
         AngleBackend::Auto | AngleBackend::SwiftShader => {}
     }
 
@@ -791,13 +809,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn deserialized_instance_uses_started_at_for_elapsed() {
+        let started = Utc::now() - chrono::Duration::seconds(90);
+        let info = RunningInstance {
+            instance_id: Uuid::new_v4(),
+            pid: 1,
+            backend: BackendKind::QemuWhpx,
+            started_at: started.to_rfc3339(),
+            started_instant: None,
+        };
+        let json = serde_json::to_string(&info).unwrap();
+        let back: RunningInstance = serde_json::from_str(&json).unwrap();
+        assert!(back.started_instant.is_none());
+        assert!((90..95).contains(&back.elapsed_secs()));
+    }
+
+    #[test]
     fn running_instance_elapsed_secs_is_non_negative() {
         let info = RunningInstance {
             instance_id: Uuid::new_v4(),
             pid: 1234,
             backend: BackendKind::QemuWhpx,
             started_at: Utc::now().to_rfc3339(),
-            started_instant: std::time::Instant::now(),
+            started_instant: Some(std::time::Instant::now()),
         };
         assert!(info.elapsed_secs() < 5);
     }
@@ -826,6 +860,9 @@ mod tests {
     fn tune_running_instance_tree_returns_zero_when_not_running() {
         let manager = InstanceManager::new();
         let instance = InstanceConfig::default();
-        assert_eq!(manager.tune_running_instance_tree(Uuid::new_v4(), &instance), 0);
+        assert_eq!(
+            manager.tune_running_instance_tree(Uuid::new_v4(), &instance),
+            0
+        );
     }
 }

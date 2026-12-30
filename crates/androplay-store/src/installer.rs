@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use androplay_vmm::AdbClient;
-use anyhow::{bail, Context, Result};
+use crate::error::{bail, Result, ResultExt};
+use androplay_adb::AdbClient;
 use sha2::{Digest, Sha256};
 use tracing::{debug, info};
 use uuid::Uuid;
@@ -69,9 +69,8 @@ where
     validate_http_url(url)?;
 
     if let Some(parent) = dest_path.parent() {
-        fs::create_dir_all(parent).with_context(|| {
-            format!("failed to create download directory {}", parent.display())
-        })?;
+        fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create download directory {}", parent.display()))?;
     }
 
     let part_path = dest_path.with_extension(format!(
@@ -122,8 +121,7 @@ where
         if let Err(err) = writer.write_all(&buf[..n]) {
             drop(writer);
             let _ = fs::remove_file(&part_path);
-            return Err(err)
-                .with_context(|| format!("error writing to {}", part_path.display()));
+            return Err(err).with_context(|| format!("error writing to {}", part_path.display()));
         }
 
         downloaded_bytes += n as u64;
@@ -231,8 +229,11 @@ pub fn extract_xapk_bundle(bundle_path: &Path, extract_dir: &Path) -> Result<Ext
 
         let mut out_file = File::create(&out_path)
             .with_context(|| format!("failed to create extracted file {}", out_path.display()))?;
-        let copied = io::copy(&mut entry.by_ref().take(MAX_XAPK_ENTRY_BYTES + 1), &mut out_file)
-            .with_context(|| format!("failed to extract {}", rel_path.display()))?;
+        let copied = io::copy(
+            &mut entry.by_ref().take(MAX_XAPK_ENTRY_BYTES + 1),
+            &mut out_file,
+        )
+        .with_context(|| format!("failed to extract {}", rel_path.display()))?;
         if copied > MAX_XAPK_ENTRY_BYTES {
             bail!(
                 "archive entry {} exceeds maximum allowed size ({} bytes)",
@@ -284,7 +285,7 @@ pub fn install_bundle_via_adb(
         .to_ascii_lowercase();
 
     match ext.as_str() {
-        "apk" => client.install_apk(serial, bundle_path),
+        "apk" => client.install_apk(serial, bundle_path).map_err(Into::into),
         "xapk" | "apkm" | "zip" => {
             let temp_dir = std::env::temp_dir().join(format!(
                 "androplay_xapk_{}_{}",
@@ -312,7 +313,10 @@ pub fn install_bundle_via_adb(
 
             Ok(output)
         }
-        other => bail!("unsupported bundle extension '.{other}' for {}", bundle_path.display()),
+        other => bail!(
+            "unsupported bundle extension '.{other}' for {}",
+            bundle_path.display()
+        ),
     }
 }
 
@@ -327,7 +331,12 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        std::env::temp_dir().join(format!("androplay_test_{}_{}_{}", std::process::id(), nanos, name))
+        std::env::temp_dir().join(format!(
+            "androplay_test_{}_{}_{}",
+            std::process::id(),
+            nanos,
+            name
+        ))
     }
 
     #[test]
@@ -342,7 +351,11 @@ mod tests {
 
         assert!(verify_sha256(&path, &expected).is_ok());
         assert!(verify_sha256(&path, &expected.to_ascii_uppercase()).is_ok());
-        assert!(verify_sha256(&path, "0000000000000000000000000000000000000000000000000000000000000000").is_err());
+        assert!(verify_sha256(
+            &path,
+            "0000000000000000000000000000000000000000000000000000000000000000"
+        )
+        .is_err());
 
         let _ = fs::remove_file(&path);
     }
@@ -364,8 +377,11 @@ mod tests {
                 .expect("start split.apk");
             zip.write_all(b"dummy-split-apk").expect("write split.apk");
 
-            zip.start_file("Android/obb/com.example.game/main.1.com.example.game.obb", options)
-                .expect("start obb");
+            zip.start_file(
+                "Android/obb/com.example.game/main.1.com.example.game.obb",
+                options,
+            )
+            .expect("start obb");
             zip.write_all(b"dummy-obb-data").expect("write obb");
 
             zip.finish().expect("finish zip");

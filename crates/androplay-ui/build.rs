@@ -33,7 +33,11 @@ fn main() {
     };
 
     let status = Command::new(tool)
-        .args(["/fo", &res_path.to_string_lossy(), &rc_path.to_string_lossy()])
+        .args([
+            "/fo",
+            &res_path.to_string_lossy(),
+            &rc_path.to_string_lossy(),
+        ])
         .status();
 
     if matches!(status, Ok(s) if s.success()) && res_path.exists() {

@@ -47,21 +47,22 @@ pub fn render_status_bar(state: &mut AppState, ctx: &egui::Context) {
                 }
 
                 let remaining = ui.available_size();
-                ui.allocate_ui_with_layout(
-                    remaining,
-                    Layout::left_to_right(Align::Center),
-                    |ui| {
-                        ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        status_badge(ui, glyph, label, color, false);
-                        ui.add(Label::new(RichText::new(&message).size(12.0).color(pal.text)).truncate());
-                    },
-                );
+                ui.allocate_ui_with_layout(remaining, Layout::left_to_right(Align::Center), |ui| {
+                    ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    status_badge(ui, glyph, label, color, false);
+                    ui.add(
+                        Label::new(RichText::new(&message).size(12.0).color(pal.text)).truncate(),
+                    );
+                });
             });
         });
 }
 
-fn status_badge_spec(level: StatusLevel, theme: &ThemeConfig) -> (&'static str, &'static str, Color32) {
+fn status_badge_spec(
+    level: StatusLevel,
+    theme: &ThemeConfig,
+) -> (&'static str, &'static str, Color32) {
     let sem = semantic(theme);
     match level {
         StatusLevel::Success => ("✓", "OK", sem.running),
@@ -79,10 +80,22 @@ mod tests {
     fn status_badge_spec_maps_all_severity_levels_in_dark_and_light() {
         for theme in [ThemeConfig::graphite(), ThemeConfig::clean_light()] {
             let sem = semantic(&theme);
-            assert_eq!(status_badge_spec(StatusLevel::Success, &theme), ("✓", "OK", sem.running));
-            assert_eq!(status_badge_spec(StatusLevel::Warning, &theme), ("▲", "WARN", sem.warn));
-            assert_eq!(status_badge_spec(StatusLevel::Error, &theme), ("✕", "ERR", sem.danger));
-            assert_eq!(status_badge_spec(StatusLevel::Info, &theme), ("ℹ", "INFO", sem.focus));
+            assert_eq!(
+                status_badge_spec(StatusLevel::Success, &theme),
+                ("✓", "OK", sem.running)
+            );
+            assert_eq!(
+                status_badge_spec(StatusLevel::Warning, &theme),
+                ("▲", "WARN", sem.warn)
+            );
+            assert_eq!(
+                status_badge_spec(StatusLevel::Error, &theme),
+                ("✕", "ERR", sem.danger)
+            );
+            assert_eq!(
+                status_badge_spec(StatusLevel::Info, &theme),
+                ("ℹ", "INFO", sem.focus)
+            );
         }
     }
 }

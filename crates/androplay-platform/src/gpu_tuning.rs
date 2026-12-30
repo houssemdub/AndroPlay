@@ -2,8 +2,8 @@
 
 use std::path::Path;
 
+use crate::error::Result;
 use androplay_core::GpuPowerMode;
-use anyhow::Result;
 
 /// Registry subkey under `HKEY_CURRENT_USER` where Windows stores per-executable GPU preferences.
 pub const WINDOWS_GPU_PREFERENCES_SUBKEY: &str = r"Software\Microsoft\DirectX\UserGpuPreferences";
@@ -27,7 +27,7 @@ pub fn format_gpu_preference_value(mode: GpuPowerMode) -> &'static str {
 /// On non-Windows targets this is a no-op that returns `Ok(())`.
 #[cfg(windows)]
 pub fn set_windows_gpu_preference(exe_path: &Path, mode: GpuPowerMode) -> Result<()> {
-    use anyhow::{bail, Context};
+    use crate::error::{bail, ResultExt};
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::ERROR_SUCCESS;

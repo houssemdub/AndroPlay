@@ -1,14 +1,20 @@
-//! Repository management, index parsing, caching, and search for AndroPlay Store.
+//! Open-source Android app repository indexing, caching, and search.
 
-use std::collections::HashMap;
+mod custom;
+mod fdroid;
+mod github;
+
+pub use custom::parse_custom_json_catalog;
+pub use fdroid::parse_fdroid_index;
+pub use github::parse_github_release;
+
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use crate::error::{bail, Result, ResultExt};
 use androplay_core::AppConfig;
-use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use tracing::{debug, warn};
 use uuid::Uuid;
 
@@ -108,7 +114,10 @@ impl RepoConfig {
     pub fn save(&self, path: &Path) -> Result<()> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).with_context(|| {
-                format!("failed to create repo config directory {}", parent.display())
+                format!(
+                    "failed to create repo config directory {}",
+                    parent.display()
+                )
             })?;
         }
         let serialized = toml::to_string_pretty(self).context("failed to serialize RepoConfig")?;
@@ -253,381 +262,6 @@ pub fn search_entries<'a>(
         .collect()
 }
 
-/// Normalizes an F-Droid index URL into the base repository URL ending with `/`.
-fn normalize_fdroid_base_url(base_url: &str) -> String {
-    let trimmed = base_url.trim();
-    for suffix in ["index-v1.json", "index-v2.json", "index.jar", "index.xml"] {
-        if let Some(prefix) = trimmed.strip_suffix(suffix) {
-            return format!("{}/", prefix.trim_end_matches('/'));
-        }
-    }
-    format!("{}/", trimmed.trim_end_matches('/'))
-}
-
-/// Joins a normalized F-Droid base URL with a relative APK path.
-fn join_fdroid_url(base: &str, relative: &str) -> String {
-    let rel = relative.trim_start_matches('/');
-    format!("{base}{rel}")
-}
-
-/// Extracts a localized string from either a plain JSON string or a locale map (e.g. `{"en-US": "..."}`).
-fn extract_localized_text(val: Option<&Value>) -> String {
-    let Some(v) = val else {
-        return String::new();
-    };
-    if let Some(s) = v.as_str() {
-        return s.to_string();
-    }
-    if let Some(obj) = v.as_object() {
-        for key in ["en-US", "en", "en-GB"] {
-            if let Some(s) = obj.get(key).and_then(Value::as_str) {
-                return s.to_string();
-            }
-        }
-        if let Some(s) = obj.values().find_map(Value::as_str) {
-            return s.to_string();
-        }
-    }
-    String::new()
-}
-
-/// Parses an F-Droid `index-v1.json` or `index-v2.json` payload into `StoreEntry` items.
-pub fn parse_fdroid_index(json: &str, repo_name: &str, base_url: &str) -> Result<Vec<StoreEntry>> {
-    let root: Value = serde_json::from_str(json).context("invalid F-Droid JSON index")?;
-    let base = normalize_fdroid_base_url(base_url);
-
-    if root.get("apps").and_then(Value::as_array).is_some() {
-        parse_fdroid_v1(&root, repo_name, &base)
-    } else if root.get("packages").and_then(Value::as_object).is_some() {
-        parse_fdroid_v2(&root, repo_name, &base)
-    } else {
-        bail!("unrecognized F-Droid index format: missing 'apps' (v1) or 'packages' (v2)");
-    }
-}
-
-#[derive(Deserialize)]
-struct FDroidV1App {
-    #[serde(rename = "packageName")]
-    package_name: String,
-    #[serde(default)]
-    name: Option<String>,
-    #[serde(default)]
-    summary: Option<String>,
-    #[serde(default)]
-    categories: Vec<String>,
-    #[serde(default)]
-    localized: HashMap<String, FDroidV1Locale>,
-}
-
-#[derive(Deserialize)]
-struct FDroidV1Locale {
-    #[serde(default)]
-    name: Option<String>,
-    #[serde(default)]
-    summary: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct FDroidV1Package {
-    #[serde(rename = "versionName", default)]
-    version_name: String,
-    #[serde(rename = "versionCode", default)]
-    version_code: i64,
-    #[serde(rename = "apkName")]
-    apk_name: String,
-    #[serde(default)]
-    hash: Option<String>,
-    #[serde(rename = "hashType", default)]
-    hash_type: Option<String>,
-    #[serde(default)]
-    size: Option<u64>,
-}
-
-fn parse_fdroid_v1(root: &Value, repo_name: &str, base: &str) -> Result<Vec<StoreEntry>> {
-    let apps_val = root
-        .get("apps")
-        .cloned()
-        .context("F-Droid v1 index missing 'apps'")?;
-    let apps: Vec<FDroidV1App> =
-        serde_json::from_value(apps_val).context("invalid 'apps' array in F-Droid v1 index")?;
-
-    let packages_val = root.get("packages").cloned().unwrap_or(Value::Object(Default::default()));
-    let packages_map: HashMap<String, Vec<FDroidV1Package>> =
-        serde_json::from_value(packages_val)
-            .context("invalid 'packages' map in F-Droid v1 index")?;
-
-    let mut entries = Vec::with_capacity(apps.len());
-    for app in apps {
-        let Some(pkg_list) = packages_map.get(&app.package_name) else {
-            continue;
-        };
-        let Some(latest) = pkg_list.iter().max_by_key(|p| p.version_code) else {
-            continue;
-        };
-
-        let locale = app
-            .localized
-            .get("en-US")
-            .or_else(|| app.localized.get("en"))
-            .or_else(|| app.localized.values().next());
-
-        let title = app
-            .name
-            .clone()
-            .or_else(|| locale.and_then(|l| l.name.clone()))
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| app.package_name.clone());
-
-        let summary = app
-            .summary
-            .clone()
-            .or_else(|| locale.and_then(|l| l.summary.clone()))
-            .unwrap_or_default();
-
-        let sha256 = match (latest.hash_type.as_deref(), latest.hash.as_ref()) {
-            (Some(ht), Some(h)) if ht.eq_ignore_ascii_case("sha256") => Some(h.clone()),
-            (None, Some(h)) if h.len() == 64 => Some(h.clone()),
-            _ => None,
-        };
-
-        let category = app
-            .categories
-            .first()
-            .cloned()
-            .unwrap_or_else(|| "App".to_string());
-
-        entries.push(StoreEntry {
-            package_name: app.package_name,
-            title,
-            summary,
-            version: latest.version_name.clone(),
-            size_bytes: latest.size,
-            sha256,
-            download_url: join_fdroid_url(base, &latest.apk_name),
-            repo_name: repo_name.to_string(),
-            category,
-        });
-    }
-
-    Ok(entries)
-}
-
-fn parse_fdroid_v2(root: &Value, repo_name: &str, base: &str) -> Result<Vec<StoreEntry>> {
-    let packages = root
-        .get("packages")
-        .and_then(Value::as_object)
-        .context("F-Droid v2 index missing 'packages' object")?;
-
-    let mut entries = Vec::with_capacity(packages.len());
-    for (package_name, pkg_obj) in packages {
-        let metadata = pkg_obj.get("metadata");
-        let versions = match pkg_obj.get("versions").and_then(Value::as_object) {
-            Some(v) => v,
-            None => continue,
-        };
-
-        let best_version = versions.values().max_by_key(|v| {
-            v.get("manifest")
-                .and_then(|m| m.get("versionCode"))
-                .and_then(Value::as_i64)
-                .unwrap_or(0)
-        });
-        let Some(ver) = best_version else {
-            continue;
-        };
-
-        let file = match ver.get("file") {
-            Some(f) => f,
-            None => continue,
-        };
-        let Some(file_name) = file.get("name").and_then(Value::as_str) else {
-            continue;
-        };
-
-        let title = {
-            let t = extract_localized_text(metadata.and_then(|m| m.get("name")));
-            if t.is_empty() {
-                package_name.clone()
-            } else {
-                t
-            }
-        };
-        let summary = extract_localized_text(metadata.and_then(|m| m.get("summary")));
-        let category = metadata
-            .and_then(|m| m.get("categories"))
-            .and_then(Value::as_array)
-            .and_then(|arr| arr.first())
-            .and_then(Value::as_str)
-            .unwrap_or("App")
-            .to_string();
-
-        let version = ver
-            .get("manifest")
-            .and_then(|m| m.get("versionName"))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-
-        let sha256 = file
-            .get("sha256")
-            .and_then(Value::as_str)
-            .map(ToString::to_string);
-        let size_bytes = file.get("size").and_then(Value::as_u64);
-
-        entries.push(StoreEntry {
-            package_name: package_name.clone(),
-            title,
-            summary,
-            version,
-            size_bytes,
-            sha256,
-            download_url: join_fdroid_url(base, file_name),
-            repo_name: repo_name.to_string(),
-            category,
-        });
-    }
-
-    Ok(entries)
-}
-
-#[derive(Deserialize)]
-struct GitHubRelease {
-    #[serde(default)]
-    tag_name: String,
-    #[serde(default)]
-    name: Option<String>,
-    #[serde(default)]
-    body: Option<String>,
-    #[serde(default)]
-    assets: Vec<GitHubAsset>,
-}
-
-#[derive(Deserialize)]
-struct GitHubAsset {
-    name: String,
-    browser_download_url: String,
-    #[serde(default)]
-    size: Option<u64>,
-}
-
-fn is_android_package_asset(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    lower.ends_with(".apk") || lower.ends_with(".xapk") || lower.ends_with(".apkm")
-}
-
-/// Parses a GitHub release JSON payload (single release object or array of releases) for `.apk`/`.xapk`/`.apkm` assets.
-pub fn parse_github_release(json: &str, repo_name: &str) -> Result<Vec<StoreEntry>> {
-    let value: Value = serde_json::from_str(json).context("invalid GitHub release JSON")?;
-    let releases: Vec<GitHubRelease> = if value.is_array() {
-        serde_json::from_value(value).context("invalid GitHub releases array")?
-    } else {
-        vec![serde_json::from_value(value).context("invalid GitHub release object")?]
-    };
-
-    let mut entries = Vec::new();
-    for release in releases {
-        let version = release.tag_name.trim_start_matches('v').to_string();
-        let release_title = release
-            .name
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&release.tag_name)
-            .to_string();
-        let summary = release
-            .body
-            .as_deref()
-            .and_then(|b| b.lines().find(|l| !l.trim().is_empty()))
-            .unwrap_or(&release_title)
-            .trim()
-            .chars()
-            .take(180)
-            .collect::<String>();
-
-        for asset in release.assets {
-            if !is_android_package_asset(&asset.name) {
-                continue;
-            }
-            let stem = asset
-                .name
-                .rsplit_once('.')
-                .map(|(s, _)| s)
-                .unwrap_or(&asset.name)
-                .to_string();
-
-            entries.push(StoreEntry {
-                package_name: stem.clone(),
-                title: if release_title.is_empty() {
-                    stem
-                } else {
-                    format!("{release_title} ({})", asset.name)
-                },
-                summary: summary.clone(),
-                version: version.clone(),
-                size_bytes: asset.size,
-                sha256: None,
-                download_url: asset.browser_download_url,
-                repo_name: repo_name.to_string(),
-                category: "GitHub Release".to_string(),
-            });
-        }
-    }
-
-    Ok(entries)
-}
-
-#[derive(Deserialize)]
-struct CustomCatalogWrapper {
-    apps: Vec<CustomCatalogItem>,
-}
-
-#[derive(Deserialize)]
-struct CustomCatalogItem {
-    #[serde(alias = "packageName")]
-    package_name: String,
-    #[serde(alias = "name")]
-    title: String,
-    #[serde(default, alias = "description")]
-    summary: String,
-    #[serde(default)]
-    version: String,
-    #[serde(default, alias = "size")]
-    size_bytes: Option<u64>,
-    #[serde(default)]
-    sha256: Option<String>,
-    #[serde(alias = "url")]
-    download_url: String,
-    #[serde(default)]
-    category: Option<String>,
-}
-
-/// Parses a custom JSON catalog (`{ "apps": [...] }` or `[...]`) into `StoreEntry` items.
-pub fn parse_custom_json_catalog(json: &str, repo_name: &str) -> Result<Vec<StoreEntry>> {
-    let value: Value = serde_json::from_str(json).context("invalid custom JSON catalog")?;
-    let items: Vec<CustomCatalogItem> = if value.is_array() {
-        serde_json::from_value(value).context("invalid custom JSON catalog array")?
-    } else {
-        let wrapper: CustomCatalogWrapper =
-            serde_json::from_value(value).context("invalid custom JSON catalog object")?;
-        wrapper.apps
-    };
-
-    Ok(items
-        .into_iter()
-        .map(|item| StoreEntry {
-            package_name: item.package_name,
-            title: item.title,
-            summary: item.summary,
-            version: item.version,
-            size_bytes: item.size_bytes,
-            sha256: item.sha256,
-            download_url: item.download_url,
-            repo_name: repo_name.to_string(),
-            category: item.category.unwrap_or_else(|| "Custom".to_string()),
-        })
-        .collect())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -665,9 +299,12 @@ mod tests {
             }
         }"#;
 
-        let entries =
-            parse_fdroid_index(json, "F-Droid Main", "https://f-droid.org/repo/index-v1.json")
-                .expect("should parse v1 index");
+        let entries = parse_fdroid_index(
+            json,
+            "F-Droid Main",
+            "https://f-droid.org/repo/index-v1.json",
+        )
+        .expect("should parse v1 index");
         assert_eq!(entries.len(), 1);
         let e = &entries[0];
         assert_eq!(e.package_name, "org.example.app");

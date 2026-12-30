@@ -1,0 +1,16 @@
+[package]
+name = "androplay-bootstrap"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Host bootstrap for AndroPlay: winget QEMU install, AVD creation/cloning, QCOW2 linked clones"
+
+[dependencies]
+androplay-core = { path = "../androplay-core" }
+androplay-platform = { path = "../androplay-platform" }
+androplay-vmm = { path = "../androplay-vmm" }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+uuid = { workspace = true }

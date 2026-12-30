@@ -4,6 +4,17 @@ All notable changes to **AndroPlay** are documented in this file.
 
 ## [Unreleased] — Updated 2026-12-29 20:15 +01:00
 
+### Changed (architecture overhaul, PLAN1 P0/P1/P2)
+- Extracted `androplay-platform` (all Win32 FFI incl. XInput/`SendInput`, `window_embed`, `gpu_tuning`, hardware probe, shared `no_window_command`), `androplay-adb` (`AdbClient` + snapshots), `androplay-updater`, `androplay-bootstrap` (QEMU/AVD/QCOW2 bootstrap), and `androplay-app` (shared UI/CLI application services); `androplay-core` is now pure config/domain types (no `windows-sys`/`ureq`/`sha2`). `androplay-store` no longer depends on `androplay-vmm`.
+- Added `lib.rs` targets and integration smoke tests for `androplay-ui` and `androplay-cli`, split `ui/state`, `cli/commands`, `core/config`, `store/repo`, and `input/dispatcher` into focused submodules, and migrated library crates (`core`, `platform`, `adb`, `vmm`, `store`, `bootstrap`, `updater`) to typed `thiserror` error enums.
+- Fixed `RunningInstance::elapsed_secs()` fallback for deserialized instances (`Option<Instant>`) and `ManagedProcess::_job_object` RAII naming.
+- `AdbClient::from_discovery` replaced by `AdbClient::from_optional_path`.
+
+### Security
+- Replaced `cmd /C start <url>` with validated `androplay_platform::open_url` (`http(s)` only, `ShellExecuteW`).
+- Removed unused DPAPI-based `accounts.rs` (policy: no stored Google credentials).
+- Workspace is clean under `cargo clippy --workspace --all-targets -- -D warnings`.
+
 ### Added (`2026-12-29`)
 - **Bridged TAP Networking, Frame-Pacing & Non-Blocking Macro/UI Overhaul (`androplay-core`, `androplay-vmm`, `androplay-input`, `androplay-ui`)** — `2026-12-29 20:40`
   - Added `NetworkMode` (`NatDefault` / `BridgedTap { interface_name, mac_address }`), `auto_optimize_network`, and `cold_boot` to `InstanceConfig` (`crates/androplay-core/src/config.rs`), plus `enumerate_tap_adapters` (`crates/androplay-core/src/hardware.rs`), wired into `build_android_sdk_plan` (`-wifi-tap`, `-wifi-mac-address`, `-vsync-rate`, `-no-snapshot-load`), `build_qemu_whpx_plan` (`-netdev tap`, `cache=writeback,aio=threads`), post-boot `optimize_guest_network`, `build_fps_tweak_commands` (`androplay-vmm`), and **Instance Settings -> Performance** (`crates/androplay-ui/src/views/instances.rs`).
