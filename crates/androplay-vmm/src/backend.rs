@@ -113,6 +113,8 @@ struct ManagedProcess {
     info: RunningInstance,
     /// RAII owner of the Windows Job Object; dropping it terminates the process tree.
     _job_object: Option<JobObjectGuard>,
+    /// RAII 1ms timer resolution guard while the instance is running.
+    _timer_guard: Option<androplay_platform::TimerResolutionGuard>,
     alive_flag: Arc<AtomicBool>,
 }
 
@@ -196,6 +198,20 @@ impl InstanceManager {
                 "failed to set Windows GPU preference"
             );
         }
+        if instance.backend == BackendKind::AndroidSdk {
+            if let Some(emu_dir) = plan.program.parent() {
+                let qemu_bin = emu_dir
+                    .join("qemu")
+                    .join("windows-x86_64")
+                    .join("qemu-system-x86_64.exe");
+                if qemu_bin.exists() {
+                    let _ = androplay_platform::gpu_tuning::set_windows_gpu_preference(
+                        &qemu_bin,
+                        instance.graphics.gpu_power_mode,
+                    );
+                }
+            }
+        }
 
         let mut cmd = Command::new(&plan.program);
         cmd.args(&plan.args);
@@ -270,22 +286,25 @@ impl InstanceManager {
                 });
         }
 
-        if instance.auto_optimize_network {
-            if let Some(adb_path) = discovery.adb_path.clone() {
-                let flag_net = Arc::clone(&alive_flag);
-                let instance_id = instance.id;
-                let _ = std::thread::Builder::new()
-                    .name("androplay-net-opt".to_string())
-                    .spawn(move || {
-                        let adb = androplay_adb::AdbClient::new(adb_path);
-                        for _ in 0..30 {
-                            std::thread::sleep(std::time::Duration::from_secs(2));
-                            if !flag_net.load(Ordering::Acquire) {
-                                break;
-                            }
-                            if let Ok(devices) = adb.devices() {
-                                if let Some(dev) = devices.into_iter().find(|d| d.state == "device")
-                                {
+        if let Some(adb_path) = discovery.adb_path.clone() {
+            let flag_net = Arc::clone(&alive_flag);
+            let instance_id = instance.id;
+            let auto_opt_net = instance.auto_optimize_network;
+            let fps_cap = instance.fps_cap;
+            let vsync = instance.vsync;
+            let graphics = instance.graphics.clone();
+            let _ = std::thread::Builder::new()
+                .name("androplay-boot-tune".to_string())
+                .spawn(move || {
+                    let adb = androplay_adb::AdbClient::new(adb_path);
+                    for _ in 0..30 {
+                        std::thread::sleep(std::time::Duration::from_secs(2));
+                        if !flag_net.load(Ordering::Acquire) {
+                            break;
+                        }
+                        if let Ok(devices) = adb.devices() {
+                            if let Some(dev) = devices.into_iter().find(|d| d.state == "device") {
+                                if auto_opt_net {
                                     match adb.optimize_guest_network(&dev.serial) {
                                         Ok(msg) => info!(
                                             instance_id = %instance_id,
@@ -299,12 +318,16 @@ impl InstanceManager {
                                             "auto network optimization failed"
                                         ),
                                     }
-                                    break;
                                 }
+                                for cmd in androplay_adb::build_fps_tweak_commands(fps_cap, vsync) {
+                                    let _ = adb.shell(&dev.serial, &cmd);
+                                }
+                                let _ = adb.apply_graphics_tweaks(&dev.serial, &graphics);
+                                break;
                             }
                         }
-                    });
-            }
+                    }
+                });
         }
 
         let job_object = match JobObjectGuard::new_for_instance(None, false) {
@@ -348,6 +371,7 @@ impl InstanceManager {
                 child,
                 info: info.clone(),
                 _job_object: job_object,
+                _timer_guard: androplay_platform::TimerResolutionGuard::new(1).ok(),
                 alive_flag,
             },
         );
@@ -685,11 +709,9 @@ fn build_android_sdk_plan(
         }
     }
 
-    let vsync_rate = if !instance.vsync {
-        240
-    } else {
-        instance.fps_cap.as_u32().unwrap_or(240)
-    };
+    // Match guest SurfaceFlinger vsync rate to the configured FPS cap (fallback 144 Hz for Unlimited)
+    // so frame pacing aligns smoothly instead of rendering out-of-sync at 240 Hz.
+    let vsync_rate = instance.fps_cap.as_u32().unwrap_or(144);
     args.push("-vsync-rate".to_string());
     args.push(vsync_rate.to_string());
 
@@ -700,6 +722,7 @@ fn build_android_sdk_plan(
     args.push("-dns-server".to_string());
     args.push("1.1.1.1,8.8.8.8".to_string());
     args.push("-no-boot-anim".to_string());
+    args.push("-no-metrics".to_string());
     args.push("-skin".to_string());
     args.push(format!("{}x{}", instance.width, instance.height));
 

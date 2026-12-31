@@ -293,10 +293,10 @@ mod tests {
         assert!(sdk_plan
             .args
             .windows(2)
-            .any(|w| w == ["-vsync-rate", "240"]));
+            .any(|w| w == ["-vsync-rate", "120"]));
         assert!(sdk_plan.args.contains(&"-no-snapshot-load".to_string()));
 
-        // When vsync is enabled with a cap, -vsync-rate matches fps_cap; Unlimited falls back to 240.
+        // -vsync-rate matches fps_cap; Unlimited falls back to 144.
         instance.vsync = true;
         instance.cold_boot = false;
         let capped_plan = build_launch_plan(&instance, &mock_discovery()).unwrap();
@@ -311,7 +311,7 @@ mod tests {
         assert!(unlimited_plan
             .args
             .windows(2)
-            .any(|w| w == ["-vsync-rate", "240"]));
+            .any(|w| w == ["-vsync-rate", "144"]));
 
         // QEMU WHPX BridgedTap & writeback/threads drive flags.
         instance.backend = BackendKind::QemuWhpx;

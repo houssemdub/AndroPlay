@@ -18,7 +18,7 @@ pub use hardware::{
     find_descendant_pids, foreground_window_pid, parse_netsh_interfaces,
     performance_cores_affinity_mask, probe_host_hardware, set_background_efficiency,
     set_process_power_throttling, AdmissionEstimate, GpuAdapterInfo, HostHardwareInfo,
-    JobObjectGuard,
+    JobObjectGuard, TimerResolutionGuard,
 };
 pub use input::{is_vk_down, key_name_to_vk, send_vk, xinput_get_state, XInputRaw};
 pub use network::{

@@ -685,6 +685,56 @@ pub fn foreground_window_pid() -> Option<u32> {
     None
 }
 
+/// RAII guard that requests 1ms Windows multimedia timer resolution (`timeBeginPeriod`)
+/// for the lifetime of a running emulator instance, cutting scheduler/frame-pacing jitter
+/// from 15.6 ms down to ~1 ms.
+#[cfg(windows)]
+pub struct TimerResolutionGuard {
+    period_ms: u32,
+}
+
+#[cfg(windows)]
+impl TimerResolutionGuard {
+    /// Requests `period_ms` timer resolution (typically `1`).
+    pub fn new(period_ms: u32) -> Result<Self> {
+        #[link(name = "winmm")]
+        extern "system" {
+            fn timeBeginPeriod(uPeriod: u32) -> u32;
+        }
+        let period_ms = period_ms.max(1);
+        let res = unsafe { timeBeginPeriod(period_ms) };
+        if res != 0 {
+            bail!("timeBeginPeriod({period_ms}) returned error code {res}");
+        }
+        Ok(Self { period_ms })
+    }
+}
+
+#[cfg(windows)]
+impl Drop for TimerResolutionGuard {
+    fn drop(&mut self) {
+        #[link(name = "winmm")]
+        extern "system" {
+            fn timeEndPeriod(uPeriod: u32) -> u32;
+        }
+        unsafe {
+            let _ = timeEndPeriod(self.period_ms);
+        }
+    }
+}
+
+/// Non-Windows no-op timer resolution guard.
+#[cfg(not(windows))]
+pub struct TimerResolutionGuard;
+
+#[cfg(not(windows))]
+impl TimerResolutionGuard {
+    /// No-op on non-Windows hosts.
+    pub fn new(_period_ms: u32) -> Result<Self> {
+        Ok(Self)
+    }
+}
+
 /// Toggles Windows 11 EcoQoS (`ProcessPowerThrottling` / `EXECUTION_SPEED`) on `pid`.
 ///
 /// When `enable_eco_qos` is `true`, Windows schedules the process on efficiency cores
