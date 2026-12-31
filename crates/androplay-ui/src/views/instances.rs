@@ -1416,12 +1416,15 @@ fn render_settings_performance(state: &mut AppState, ui: &mut Ui, draft: &mut In
                 });
                 if state.tap_adapters.is_empty() && interface_name.trim().is_empty() {
                     let sem = crate::theme_apply::semantic(&state.theme);
-                    ui.label(
-                        RichText::new(
-                            "No TAP/Bridge adapter detected. Click 'Create Bridge Adapter' to set one up automatically, or leave empty for NAT.",
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(
+                                "No TAP/Bridge adapter detected. Click 'Create Bridge Adapter' to set one up automatically, or leave empty for NAT.",
+                            )
+                            .size(11.0)
+                            .color(sem.warn),
                         )
-                        .size(11.0)
-                        .color(sem.warn),
+                        .wrap(),
                     );
                 }
                 ui.horizontal(|ui| {
