@@ -1135,7 +1135,7 @@ fn render_instance_settings_view(state: &mut AppState, ui: &mut Ui) {
     egui::CentralPanel::default()
         .frame(Frame::none().inner_margin(Margin::ZERO))
         .show_inside(ui, |ui| {
-            egui::ScrollArea::both()
+            egui::ScrollArea::vertical()
                 .id_salt("instance_settings_scroll")
                 .auto_shrink([false, false])
                 .show(ui, |ui| match state.instance_settings_tab {
@@ -1373,7 +1373,7 @@ fn render_settings_performance(state: &mut AppState, ui: &mut Ui, draft: &mut In
             } = draft.network_mode
             {
                 ui.add_space(4.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("TAP / Bridge").size(12.0).color(pal.muted));
                     egui::ComboBox::from_id_salt("tap_iface_combo")
                         .selected_text(if interface_name.is_empty() {
