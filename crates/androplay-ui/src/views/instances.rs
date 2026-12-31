@@ -1422,6 +1422,19 @@ fn render_settings_performance(state: &mut AppState, ui: &mut Ui, draft: &mut In
                         state.create_tap_bridge_adapter(requested);
                     }
                 });
+                if draft.backend == BackendKind::AndroidSdk {
+                    let sem = crate::theme_apply::semantic(&state.theme);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(
+                                "Note: Android SDK emulator.exe on Windows uses NAT (Bridged TAP is active on QEMU WHPX).",
+                            )
+                            .size(11.0)
+                            .color(sem.warn),
+                        )
+                        .wrap(),
+                    );
+                }
                 if state.tap_adapters.is_empty() && interface_name.trim().is_empty() {
                     let sem = crate::theme_apply::semantic(&state.theme);
                     ui.add(

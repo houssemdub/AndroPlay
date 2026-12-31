@@ -256,15 +256,20 @@ mod tests {
         instance.cold_boot = true;
 
         let sdk_plan = build_launch_plan(&instance, &mock_discovery()).unwrap();
-        assert!(sdk_plan
-            .args
-            .windows(2)
-            .any(|w| w == ["-wifi-tap", "TAP-Windows Adapter V9"]));
-        assert!(sdk_plan
-            .args
-            .windows(2)
-            .any(|w| w == ["-wifi-mac-address", "02:11:22:33:44:55"]));
-        assert!(!sdk_plan.args.contains(&"-netspeed".to_string()));
+        if cfg!(windows) {
+            assert!(!sdk_plan.args.contains(&"-wifi-tap".to_string()));
+            assert!(sdk_plan.args.windows(2).any(|w| w == ["-netspeed", "full"]));
+        } else {
+            assert!(sdk_plan
+                .args
+                .windows(2)
+                .any(|w| w == ["-wifi-tap", "TAP-Windows Adapter V9"]));
+            assert!(sdk_plan
+                .args
+                .windows(2)
+                .any(|w| w == ["-wifi-mac-address", "02:11:22:33:44:55"]));
+            assert!(!sdk_plan.args.contains(&"-netspeed".to_string()));
+        }
         assert!(sdk_plan
             .args
             .windows(2)

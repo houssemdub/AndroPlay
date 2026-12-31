@@ -120,19 +120,13 @@ impl InstanceManager {
             )));
         }
 
-        if let NetworkMode::BridgedTap { interface_name, .. } = &instance.network_mode {
-            let trimmed = interface_name.trim();
-            if !trimmed.is_empty() {
-                if instance.backend == BackendKind::AndroidSdk
-                    && trimmed.contains(char::is_whitespace)
-                {
-                    return Err(VmmError::MissingNetworkAdapter(format!(
-                        "Android SDK emulator `-wifi-tap` does not support spaces in adapter name '{trimmed}'. Click 'Create Bridge Adapter' to create 'AndroPlay-TAP', or switch Network to NAT (Default)."
-                    )));
-                }
-                if !androplay_platform::enumerate_tap_adapters()
-                    .iter()
-                    .any(|a| a.eq_ignore_ascii_case(trimmed))
+        if instance.backend == BackendKind::QemuWhpx {
+            if let NetworkMode::BridgedTap { interface_name, .. } = &instance.network_mode {
+                let trimmed = interface_name.trim();
+                if !trimmed.is_empty()
+                    && !androplay_platform::enumerate_tap_adapters()
+                        .iter()
+                        .any(|a| a.eq_ignore_ascii_case(trimmed))
                 {
                     return Err(VmmError::MissingNetworkAdapter(format!(
                         "TAP/Bridge adapter '{trimmed}' was not found on this PC. Create it via Settings -> Performance -> Create Bridge Adapter (or `androplay-cli create-bridge`), or switch Network to NAT (Default)."
@@ -578,11 +572,14 @@ fn build_android_sdk_plan(
         args.push("GLESDynamicVersion".to_string());
     }
 
+    // Android SDK emulator.exe on Windows does not support `-wifi-tap` with Windows TAP-Windows6
+    // (passing `-wifi-tap` causes emulator.exe to exit 1 after netsim startup). Use NAT on Windows
+    // AndroidSdk; BridgedTap remains active on QEMU WHPX and non-Windows AndroidSdk.
     match &instance.network_mode {
         NetworkMode::BridgedTap {
             interface_name,
             mac_address,
-        } if !interface_name.trim().is_empty() => {
+        } if !interface_name.trim().is_empty() && !cfg!(windows) => {
             args.push("-wifi-tap".to_string());
             args.push(interface_name.trim().to_string());
             if let Some(mac) = mac_address
@@ -593,6 +590,19 @@ fn build_android_sdk_plan(
                 args.push("-wifi-mac-address".to_string());
                 args.push(mac.to_string());
             }
+        }
+        NetworkMode::BridgedTap { interface_name, .. }
+            if !interface_name.trim().is_empty() && cfg!(windows) =>
+        {
+            warn!(
+                instance_id = %instance.id,
+                adapter = %interface_name.trim(),
+                "Android SDK emulator.exe on Windows does not support -wifi-tap; falling back to NAT"
+            );
+            args.push("-netspeed".to_string());
+            args.push("full".to_string());
+            args.push("-netdelay".to_string());
+            args.push("none".to_string());
         }
         _ => {
             args.push("-netspeed".to_string());
@@ -901,9 +911,10 @@ mod tests {
     }
 
     #[test]
-    fn launch_instance_rejects_missing_bridged_tap_adapter() {
+    fn launch_instance_rejects_missing_bridged_tap_adapter_on_qemu() {
         let mut mgr = InstanceManager::new();
         let inst = InstanceConfig {
+            backend: BackendKind::QemuWhpx,
             network_mode: NetworkMode::BridgedTap {
                 interface_name: "NonExistent_AndroPlay_TAP_999".to_string(),
                 mac_address: None,
