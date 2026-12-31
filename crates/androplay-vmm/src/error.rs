@@ -23,6 +23,9 @@ pub enum VmmError {
     /// Instance is already running.
     #[error("{0}")]
     AlreadyRunning(String),
+    /// Configured bridged TAP/network adapter was not found on the host.
+    #[error("{0}")]
+    MissingNetworkAdapter(String),
     /// Platform error (e.g. efficiency mode / process control).
     #[error(transparent)]
     Platform(#[from] androplay_platform::PlatformError),

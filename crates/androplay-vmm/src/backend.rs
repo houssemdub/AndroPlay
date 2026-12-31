@@ -120,6 +120,19 @@ impl InstanceManager {
             )));
         }
 
+        if let NetworkMode::BridgedTap { interface_name, .. } = &instance.network_mode {
+            let trimmed = interface_name.trim();
+            if !trimmed.is_empty()
+                && !androplay_platform::enumerate_tap_adapters()
+                    .iter()
+                    .any(|a| a.eq_ignore_ascii_case(trimmed))
+            {
+                return Err(VmmError::MissingNetworkAdapter(format!(
+                    "TAP/Bridge adapter '{trimmed}' was not found on this PC. Create it via Settings -> Performance -> Create Bridge Adapter (or `androplay-cli create-bridge`), or switch Network to NAT (Default)."
+                )));
+            }
+        }
+
         let plan = build_launch_plan(instance, discovery)?;
         if let Err(err) = androplay_platform::gpu_tuning::set_windows_gpu_preference(
             &plan.program,
@@ -877,6 +890,22 @@ mod tests {
             .set_instance_efficiency_mode(Uuid::new_v4(), true)
             .unwrap_err();
         assert!(err.to_string().contains("is not running"));
+    }
+
+    #[test]
+    fn launch_instance_rejects_missing_bridged_tap_adapter() {
+        let mut mgr = InstanceManager::new();
+        let inst = InstanceConfig {
+            network_mode: NetworkMode::BridgedTap {
+                interface_name: "NonExistent_AndroPlay_TAP_999".to_string(),
+                mac_address: None,
+            },
+            ..Default::default()
+        };
+        let err = mgr
+            .launch_instance(&inst, &RuntimeDiscovery::default())
+            .unwrap_err();
+        assert!(matches!(err, VmmError::MissingNetworkAdapter(_)));
     }
 
     #[test]
