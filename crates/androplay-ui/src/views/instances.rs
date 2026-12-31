@@ -1125,11 +1125,13 @@ fn render_instance_settings_view(state: &mut AppState, ui: &mut Ui) {
                     if save_resp.clicked() {
                         action = combine_settings_action(action, SettingsAction::Save);
                     }
+                    ui.add_space(6.0);
                     if ui.button("Discard").clicked() {
                         action = combine_settings_action(action, SettingsAction::Discard);
                     }
                 });
             });
+            ui.add_space(4.0);
         });
 
     egui::CentralPanel::default()
@@ -1249,41 +1251,51 @@ fn render_settings_performance(state: &mut AppState, ui: &mut Ui, draft: &mut In
         );
     }
 
-    ui.add_space(16.0);
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("CPU cores").size(13.0).color(pal.text));
-        ui.add_space(12.0);
-        ui.add(egui::Slider::new(&mut draft.cpu_cores, 1..=max_cores).show_value(false));
-        ui.label(
-            RichText::new(format!("{} of {} threads", draft.cpu_cores, logical_cores))
-                .size(13.0)
-                .color(pal.muted),
-        );
-    });
-
-    ui.add_space(10.0);
+    ui.add_space(14.0);
     let mut ram_gb = (draft.ram_mb / 1024).clamp(1, max_ram_gb);
     let avail_gb = state.host_info.available_ram_mb / 1024;
     let leaves_gb = avail_gb.saturating_sub(ram_gb as u64);
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Memory").size(13.0).color(pal.text));
-        ui.add_space(24.0);
-        if ui
-            .add(egui::Slider::new(&mut ram_gb, 1..=max_ram_gb).show_value(false))
-            .changed()
-        {
-            draft.ram_mb = ram_gb * 1024;
-        }
-        ui.label(
-            RichText::new(format!("{ram_gb} GB · leaves {leaves_gb} GB free"))
-                .size(13.0)
-                .color(pal.muted),
-        );
-    });
+    egui::Grid::new("perf_resources_grid")
+        .num_columns(3)
+        .spacing([12.0, 10.0])
+        .show(ui, |ui| {
+            ui.label(RichText::new("CPU cores").size(13.0).color(pal.text));
+            ui.add(egui::Slider::new(&mut draft.cpu_cores, 1..=max_cores).show_value(false));
+            ui.label(
+                RichText::new(format!("{} of {} threads", draft.cpu_cores, logical_cores))
+                    .size(13.0)
+                    .color(pal.muted),
+            );
+            ui.end_row();
 
-    ui.add_space(16.0);
-    egui::CollapsingHeader::new("Advanced")
+            ui.label(RichText::new("Memory").size(13.0).color(pal.text));
+            if ui
+                .add(egui::Slider::new(&mut ram_gb, 1..=max_ram_gb).show_value(false))
+                .changed()
+            {
+                draft.ram_mb = ram_gb * 1024;
+            }
+            ui.label(
+                RichText::new(format!("{ram_gb} GB · leaves {leaves_gb} GB free"))
+                    .size(13.0)
+                    .color(pal.muted),
+            );
+            ui.end_row();
+
+            ui.label(RichText::new("Disk size").size(13.0).color(pal.text));
+            ui.add(egui::Slider::new(&mut draft.disk_gb, 16..=256).show_value(false));
+            ui.label(
+                RichText::new(format!("{} GB", draft.disk_gb))
+                    .size(13.0)
+                    .color(pal.muted),
+            );
+            ui.end_row();
+        });
+
+    ui.add_space(14.0);
+    egui::CollapsingHeader::new("Advanced (Core pinning, Priority, Network & Boot)")
         .id_salt("perf_advanced_header")
+        .default_open(true)
         .show(ui, |ui| {
             ui.add_space(4.0);
             ui.label(RichText::new("Core pinning").size(13.0).color(pal.text));
@@ -1333,13 +1345,7 @@ fn render_settings_performance(state: &mut AppState, ui: &mut Ui, draft: &mut In
             }
 
             ui.add_space(8.0);
-            ui.checkbox(&mut draft.high_priority, "High priority");
-
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Disk GB").size(13.0).color(pal.text));
-                ui.add(egui::Slider::new(&mut draft.disk_gb, 16..=256).suffix(" GB"));
-            });
+            ui.checkbox(&mut draft.high_priority, "High priority (Windows HIGH_PRIORITY_CLASS)");
 
             ui.add_space(10.0);
             ui.label(
@@ -1559,12 +1565,41 @@ fn render_settings_display(state: &mut AppState, ui: &mut Ui, draft: &mut Instan
     }
 
     ui.add_space(12.0);
-    ui.checkbox(&mut draft.vsync, "VSync");
-
-    ui.add_space(6.0);
+    ui.label(
+        RichText::new("Window presentation")
+            .size(13.0)
+            .color(pal.text)
+            .strong(),
+    );
+    ui.add_space(4.0);
     let bounds = draft.window_bounds.get_or_insert_with(Default::default);
-    ui.checkbox(&mut bounds.aspect_locked, "Lock window aspect ratio");
-    ui.checkbox(&mut bounds.full_height, "Open with full screen height");
+    ui.horizontal_wrapped(|ui| {
+        ui.checkbox(&mut draft.vsync, "VSync");
+        ui.checkbox(&mut bounds.aspect_locked, "Lock aspect ratio");
+        ui.checkbox(&mut bounds.full_height, "Open with full screen height");
+        ui.checkbox(&mut bounds.always_on_top, "Always on top");
+        ui.checkbox(&mut bounds.borderless, "Borderless");
+    });
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            RichText::new("Default window scale")
+                .size(12.5)
+                .color(pal.muted),
+        );
+        for pct in [50u16, 75, 100, 125] {
+            if segmented_pill(
+                ui,
+                &state.theme,
+                bounds.scale_percent == pct,
+                &format!("{pct}%"),
+            )
+            .clicked()
+            {
+                bounds.scale_percent = pct;
+            }
+        }
+    });
 
     ui.add_space(12.0);
     let adb_online = state.is_adb_online();
@@ -1894,6 +1929,21 @@ fn render_settings_device(state: &AppState, ui: &mut Ui, draft: &mut InstanceCon
             );
             ui.end_row();
 
+            ui.label(RichText::new("Backend").color(pal.muted));
+            ui.horizontal_wrapped(|ui| {
+                for (kind, label) in [
+                    (BackendKind::AndroidSdk, "Android SDK"),
+                    (BackendKind::QemuWhpx, "QEMU WHPX"),
+                    (BackendKind::WsaAdb, "WSA ADB"),
+                    (BackendKind::CrosvmCustom, "crosvm"),
+                ] {
+                    if segmented_pill(ui, &state.theme, draft.backend == kind, label).clicked() {
+                        draft.backend = kind;
+                    }
+                }
+            });
+            ui.end_row();
+
             ui.label(RichText::new("AVD / Image path").color(pal.muted));
             ui.horizontal(|ui| {
                 let mut path_buf = draft.avd_or_image_path.clone().unwrap_or_default();
@@ -1989,6 +2039,30 @@ fn render_settings_device(state: &AppState, ui: &mut Ui, draft: &mut InstanceCon
             ui.label(RichText::new("en-US (system default)").color(pal.text));
             ui.end_row();
         });
+
+    ui.add_space(12.0);
+    ui.label(
+        RichText::new("System features")
+            .size(13.0)
+            .color(pal.text)
+            .strong(),
+    );
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.checkbox(&mut draft.arm_translation, "ARM translation (libhoudini)");
+        ui.checkbox(&mut draft.play_store, "Google Play Store");
+        ui.checkbox(&mut draft.root_enabled, "Root access");
+    });
+
+    ui.add_space(12.0);
+    ui.label(RichText::new("Notes").size(13.0).color(pal.text).strong());
+    ui.add_space(4.0);
+    ui.add(
+        egui::TextEdit::multiline(&mut draft.notes)
+            .desired_rows(3)
+            .desired_width(f32::INFINITY)
+            .hint_text("Optional notes for this instance..."),
+    );
 }
 
 fn render_gfx_stats_summary(
