@@ -83,6 +83,7 @@ impl KeymapperEngine {
         let thread = thread::Builder::new()
             .name("androplay-keymapper".to_string())
             .spawn(move || {
+                let _timer_guard = androplay_platform::TimerResolutionGuard::new(1).ok();
                 debug!(
                     profile = %profile.name,
                     poll_hz,
@@ -204,6 +205,28 @@ struct WasdBinding {
     continuous: ContinuousJoystickTracker,
 }
 
+/// Compiled aimed skill-shot binding with its trigger key and continuous touch tracker.
+#[derive(Debug, Clone)]
+struct SkillShotBinding {
+    vk: u16,
+    origin: NormPos,
+    max_radius: f32,
+    continuous: ContinuousJoystickTracker,
+}
+
+/// Compiled aim-pan / camera-look binding with toggle key and continuous touch tracker.
+#[derive(Debug, Clone)]
+struct AimPanBinding {
+    vk: u16,
+    sensitivity: f32,
+    anchor: NormPos,
+    toggled: bool,
+    continuous: ContinuousJoystickTracker,
+}
+
+/// Base normalized pan radius around `anchor` when `AimPan` sensitivity is `1.0`.
+const AIM_PAN_BASE_RADIUS: f32 = 0.15;
+
 /// Stateful key-edge, gamepad, and WASD joystick processor decoupled from Win32
 /// and threads for deterministic unit testing.
 struct KeymapperProcessor {
@@ -213,9 +236,13 @@ struct KeymapperProcessor {
     macro_triggers: Vec<MacroTrigger>,
     active_macros: Vec<ActiveMacro>,
     wasd_bindings: Vec<WasdBinding>,
+    skill_shots: Vec<SkillShotBinding>,
+    aim_pans: Vec<AimPanBinding>,
     prev_keys: HashMap<u16, bool>,
     gamepad_enabled: bool,
     left_stick_to_wasd: bool,
+    aim_sensitivity: f32,
+    invert_y: bool,
     gamepad_bindings: Vec<(GamepadButton, u16)>,
     prev_gamepad_mask: u16,
 }
@@ -226,6 +253,8 @@ impl KeymapperProcessor {
         let mut edge_triggers = Vec::new();
         let mut macro_triggers = Vec::new();
         let mut wasd_bindings = Vec::new();
+        let mut skill_shots = Vec::new();
+        let mut aim_pans = Vec::new();
         let mut prev_keys = HashMap::new();
         let mut gamepad_bindings = Vec::new();
 
@@ -297,7 +326,42 @@ impl KeymapperProcessor {
                         warn!("ignoring WasdJoystick binding with unknown directional key name");
                     }
                 }
-                KeyBindNode::SkillShot { .. } | KeyBindNode::AimPan { .. } => {}
+                KeyBindNode::SkillShot {
+                    key,
+                    origin,
+                    max_radius,
+                    ..
+                } => {
+                    if let Some(vk) = Win32SendInputHelper::key_name_to_vk(key) {
+                        prev_keys.insert(vk, false);
+                        skill_shots.push(SkillShotBinding {
+                            vk,
+                            origin: *origin,
+                            max_radius: *max_radius,
+                            continuous: ContinuousJoystickTracker::new(),
+                        });
+                    } else {
+                        warn!(key = %key, "ignoring SkillShot binding with unknown key name");
+                    }
+                }
+                KeyBindNode::AimPan {
+                    toggle_key,
+                    sensitivity,
+                    anchor,
+                } => {
+                    if let Some(vk) = Win32SendInputHelper::key_name_to_vk(toggle_key) {
+                        prev_keys.insert(vk, false);
+                        aim_pans.push(AimPanBinding {
+                            vk,
+                            sensitivity: *sensitivity,
+                            anchor: *anchor,
+                            toggled: false,
+                            continuous: ContinuousJoystickTracker::new(),
+                        });
+                    } else {
+                        warn!(key = %toggle_key, "ignoring AimPan binding with unknown toggle key name");
+                    }
+                }
             }
         }
 
@@ -327,9 +391,13 @@ impl KeymapperProcessor {
             macro_triggers,
             active_macros: Vec::new(),
             wasd_bindings,
+            skill_shots,
+            aim_pans,
             prev_keys,
             gamepad_enabled: profile.gamepad_enabled,
             left_stick_to_wasd: profile.left_stick_to_wasd,
+            aim_sensitivity: profile.aim_sensitivity,
+            invert_y: profile.invert_y,
             gamepad_bindings,
             prev_gamepad_mask: 0,
         }
@@ -369,6 +437,9 @@ impl KeymapperProcessor {
                 for &(button, vk) in &self.gamepad_bindings {
                     let was_btn = is_button_pressed(self.prev_gamepad_mask, button);
                     let now_btn = is_button_pressed(gp.buttons_mask, button);
+                    if now_btn {
+                        current_keys.insert(vk, true);
+                    }
                     if !was_btn && now_btn {
                         rising_edges.insert(vk, true);
                     }
@@ -421,6 +492,7 @@ impl KeymapperProcessor {
             !completed
         });
 
+        let min_dim = self.screen_width.min(self.screen_height) as f32;
         let stick_active = self.gamepad_enabled
             && self.left_stick_to_wasd
             && gamepad
@@ -442,25 +514,109 @@ impl KeymapperProcessor {
                 }
             }
 
-            let next_target = if stick_active {
-                let gp = gamepad.expect("stick_active guarantees Some(gamepad)");
-                let norm = NormPos::new(
-                    wasd.tracker.center.x + gp.left_x * wasd.tracker.radius,
-                    wasd.tracker.center.y - gp.left_y * wasd.tracker.radius,
-                );
-                Some(norm.to_pixels(self.screen_width, self.screen_height))
-            } else {
-                wasd.tracker
-                    .target_pixels(self.screen_width, self.screen_height)
-            };
-
             let center = wasd
                 .tracker
                 .center
                 .to_pixels(self.screen_width, self.screen_height);
+            let dir = if stick_active {
+                let gp = gamepad.expect("stick_active guarantees Some(gamepad)");
+                Some((gp.left_x, -gp.left_y))
+            } else {
+                wasd.tracker.direction_vector()
+            };
+            let next_target = dir.map(|(dx, dy)| {
+                let dx_px = dx * wasd.tracker.radius * min_dim;
+                let dy_px = dy * wasd.tracker.radius * min_dim;
+                let tx = (center.0 as f32 + dx_px)
+                    .round()
+                    .clamp(0.0, self.screen_width as f32) as u32;
+                let ty = (center.1 as f32 + dy_px)
+                    .round()
+                    .clamp(0.0, self.screen_height as f32) as u32;
+                (tx, ty)
+            });
+
             for cmd in wasd.continuous.update(center, next_target) {
                 if let Err(err) = dispatcher.dispatch(&cmd) {
                     warn!(error = %err, "failed to dispatch WASD joystick motion");
+                } else {
+                    dispatched += 1;
+                }
+            }
+        }
+
+        let right_stick = if self.gamepad_enabled {
+            gamepad
+                .filter(|g| g.connected && (g.right_x != 0.0 || g.right_y != 0.0))
+                .map(|g| (g.right_x, g.right_y))
+        } else {
+            None
+        };
+        let skill_dir = right_stick
+            .map(|(rx, ry)| (rx, -ry))
+            .or_else(|| {
+                if stick_active {
+                    gamepad.map(|g| (g.left_x, -g.left_y))
+                } else {
+                    None
+                }
+            })
+            .or_else(|| {
+                self.wasd_bindings
+                    .iter()
+                    .find_map(|w| w.tracker.direction_vector())
+            });
+
+        for skill in &mut self.skill_shots {
+            let now_down = current_keys.get(&skill.vk).copied().unwrap_or(false);
+            let origin_px = skill
+                .origin
+                .to_pixels(self.screen_width, self.screen_height);
+            let target = if now_down {
+                let (dx, dy) = skill_dir.unwrap_or((0.0, 0.0));
+                let tx = (origin_px.0 as f32 + dx * skill.max_radius * min_dim)
+                    .round()
+                    .clamp(0.0, self.screen_width as f32) as u32;
+                let ty = (origin_px.1 as f32 + dy * skill.max_radius * min_dim)
+                    .round()
+                    .clamp(0.0, self.screen_height as f32) as u32;
+                Some((tx, ty))
+            } else {
+                None
+            };
+            for cmd in skill.continuous.update(origin_px, target) {
+                if let Err(err) = dispatcher.dispatch(&cmd) {
+                    warn!(error = %err, "failed to dispatch SkillShot motion");
+                } else {
+                    dispatched += 1;
+                }
+            }
+        }
+
+        let y_sign = if self.invert_y { 1.0 } else { -1.0 };
+        for aim in &mut self.aim_pans {
+            if rising_edges.get(&aim.vk).copied().unwrap_or(false) {
+                aim.toggled = !aim.toggled;
+            }
+            let anchor_px = aim.anchor.to_pixels(self.screen_width, self.screen_height);
+            let target = if aim.toggled || right_stick.is_some() {
+                let (rx, ry) = right_stick.unwrap_or((0.0, 0.0));
+                let eff_sens = (aim.sensitivity * self.aim_sensitivity).max(0.0);
+                let dx_px = rx * AIM_PAN_BASE_RADIUS * eff_sens * min_dim;
+                let dy_px = ry * y_sign * AIM_PAN_BASE_RADIUS * eff_sens * min_dim;
+                let tx = (anchor_px.0 as f32 + dx_px)
+                    .round()
+                    .clamp(0.0, self.screen_width as f32) as u32;
+                let ty = (anchor_px.1 as f32 + dy_px)
+                    .round()
+                    .clamp(0.0, self.screen_height as f32) as u32;
+                Some((tx, ty))
+            } else {
+                None
+            };
+            for cmd in aim.continuous.update(anchor_px, target) {
+                if let Err(err) = dispatcher.dispatch(&cmd) {
+                    warn!(error = %err, "failed to dispatch AimPan motion");
                 } else {
                     dispatched += 1;
                 }
@@ -491,6 +647,29 @@ impl KeymapperProcessor {
             for cmd in wasd.continuous.update(center, None) {
                 if let Err(err) = dispatcher.dispatch(&cmd) {
                     warn!(error = %err, "failed to release WASD joystick touch on stop");
+                } else {
+                    dispatched += 1;
+                }
+            }
+        }
+        for skill in &mut self.skill_shots {
+            let origin_px = skill
+                .origin
+                .to_pixels(self.screen_width, self.screen_height);
+            for cmd in skill.continuous.update(origin_px, None) {
+                if let Err(err) = dispatcher.dispatch(&cmd) {
+                    warn!(error = %err, "failed to release SkillShot touch on stop");
+                } else {
+                    dispatched += 1;
+                }
+            }
+        }
+        for aim in &mut self.aim_pans {
+            aim.toggled = false;
+            let anchor_px = aim.anchor.to_pixels(self.screen_width, self.screen_height);
+            for cmd in aim.continuous.update(anchor_px, None) {
+                if let Err(err) = dispatcher.dispatch(&cmd) {
+                    warn!(error = %err, "failed to release AimPan touch on stop");
                 } else {
                     dispatched += 1;
                 }
@@ -917,6 +1096,171 @@ mod tests {
         assert_eq!(
             dispatcher.take(),
             vec![InputCommand::MotionPx(MotionAction::Up, 500, 660)]
+        );
+    }
+
+    #[test]
+    fn wasd_joystick_circular_scaling_on_16_9_screen() {
+        let mut profile = archero2_default_profile();
+        profile.nodes = vec![KeyBindNode::WasdJoystick {
+            up: "W".to_string(),
+            down: "S".to_string(),
+            left: "A".to_string(),
+            right: "D".to_string(),
+            center: NormPos::new(0.5, 0.5),
+            radius: 0.10,
+        }];
+        let mut processor = KeymapperProcessor::from_profile(&profile, 1920, 1080);
+        let dispatcher = MockDispatcher::default();
+
+        let d_vk = Win32SendInputHelper::key_name_to_vk("D").unwrap();
+        let w_vk = Win32SendInputHelper::key_name_to_vk("W").unwrap();
+
+        // Right (D): min_dim = 1080, offset = 0.10 * 1080 = 108 px in X (not 192 px).
+        let count = processor.poll_once(&|vk| vk == d_vk, &dispatcher, |_| {});
+        assert_eq!(count, 2);
+        assert_eq!(
+            dispatcher.take(),
+            vec![
+                InputCommand::MotionPx(MotionAction::Down, 960, 540),
+                InputCommand::MotionPx(MotionAction::Move, 1068, 540),
+            ]
+        );
+
+        // Up (W): offset = -108 px in Y.
+        let count = processor.poll_once(&|vk| vk == w_vk, &dispatcher, |_| {});
+        assert_eq!(count, 1);
+        assert_eq!(
+            dispatcher.take(),
+            vec![InputCommand::MotionPx(MotionAction::Move, 960, 432)]
+        );
+    }
+
+    #[test]
+    fn gamepad_dpad_bindings_drive_wasd_joystick() {
+        use crate::gamepad::button_bitmask;
+        use crate::profile::GamepadBind;
+
+        let mut profile = archero2_default_profile();
+        profile.gamepad_bindings.push(GamepadBind {
+            button: GamepadButton::DPadUp,
+            target_key: "W".to_string(),
+            label: "Up".to_string(),
+        });
+        let mut processor = KeymapperProcessor::from_profile(&profile, 1000, 1000);
+        let dispatcher = MockDispatcher::default();
+
+        let snap_down = GamepadSnapshot {
+            slot: 0,
+            connected: true,
+            buttons_mask: button_bitmask(GamepadButton::DPadUp),
+            ..Default::default()
+        };
+        let count =
+            processor.poll_once_with_gamepad(&|_| false, Some(&snap_down), &dispatcher, |_| {});
+        assert_eq!(count, 2);
+        assert_eq!(
+            dispatcher.take(),
+            vec![
+                InputCommand::MotionPx(MotionAction::Down, 500, 780),
+                InputCommand::MotionPx(MotionAction::Move, 500, 660),
+            ]
+        );
+
+        // Release DPadUp -> emits Up.
+        let snap_up = GamepadSnapshot {
+            slot: 0,
+            connected: true,
+            ..Default::default()
+        };
+        let count =
+            processor.poll_once_with_gamepad(&|_| false, Some(&snap_up), &dispatcher, |_| {});
+        assert_eq!(count, 1);
+        assert_eq!(
+            dispatcher.take(),
+            vec![InputCommand::MotionPx(MotionAction::Up, 500, 660)]
+        );
+    }
+
+    #[test]
+    fn skill_shot_drags_toward_right_stick_and_releases_on_key_up() {
+        let mut profile = archero2_default_profile();
+        profile.nodes = vec![KeyBindNode::SkillShot {
+            key: "E".to_string(),
+            origin: NormPos::new(0.8, 0.8),
+            max_radius: 0.1,
+            label: "Ultimate".to_string(),
+        }];
+        let mut processor = KeymapperProcessor::from_profile(&profile, 1000, 1000);
+        let dispatcher = MockDispatcher::default();
+        let e_vk = Win32SendInputHelper::key_name_to_vk("E").unwrap();
+
+        let snap = GamepadSnapshot {
+            slot: 0,
+            connected: true,
+            right_x: 1.0,
+            right_y: 0.0,
+            ..Default::default()
+        };
+        let count =
+            processor.poll_once_with_gamepad(&|vk| vk == e_vk, Some(&snap), &dispatcher, |_| {});
+        // SkillShot emits Down(800, 800) + Move(900, 800)
+        assert_eq!(count, 2);
+        assert_eq!(
+            dispatcher.take(),
+            vec![
+                InputCommand::MotionPx(MotionAction::Down, 800, 800),
+                InputCommand::MotionPx(MotionAction::Move, 900, 800),
+            ]
+        );
+
+        // Release E -> Up(900, 800)
+        let count = processor.poll_once_with_gamepad(&|_| false, Some(&snap), &dispatcher, |_| {});
+        assert_eq!(count, 1);
+        assert_eq!(
+            dispatcher.take(),
+            vec![InputCommand::MotionPx(MotionAction::Up, 900, 800)]
+        );
+    }
+
+    #[test]
+    fn aim_pan_tracks_right_stick_with_sensitivity_and_invert_y() {
+        let mut profile = crate::profile::fps_shooter_preset();
+        profile.aim_sensitivity = 1.0;
+        profile.invert_y = true;
+        let mut processor = KeymapperProcessor::from_profile(&profile, 1000, 1000);
+        let dispatcher = MockDispatcher::default();
+
+        // Anchor is (680, 500), AIM_PAN_BASE_RADIUS = 0.15 -> 150 px at sens 1.0.
+        let snap = GamepadSnapshot {
+            slot: 0,
+            connected: true,
+            right_x: 0.0,
+            right_y: 1.0,
+            ..Default::default()
+        };
+        let count = processor.poll_once_with_gamepad(&|_| false, Some(&snap), &dispatcher, |_| {});
+        assert_eq!(count, 2);
+        assert_eq!(
+            dispatcher.take(),
+            vec![
+                InputCommand::MotionPx(MotionAction::Down, 680, 500),
+                InputCommand::MotionPx(MotionAction::Move, 680, 650),
+            ]
+        );
+
+        // Center right stick -> Up(680, 650).
+        let neutral = GamepadSnapshot {
+            slot: 0,
+            connected: true,
+            ..Default::default()
+        };
+        let count =
+            processor.poll_once_with_gamepad(&|_| false, Some(&neutral), &dispatcher, |_| {});
+        assert_eq!(count, 1);
+        assert_eq!(
+            dispatcher.take(),
+            vec![InputCommand::MotionPx(MotionAction::Up, 680, 650)]
         );
     }
 }

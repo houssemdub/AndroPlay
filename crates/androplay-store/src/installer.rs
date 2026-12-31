@@ -1,7 +1,7 @@
 //! Streaming package downloader, SHA-256 verifier, and APK/XAPK ADB installer.
 
 use std::fs::{self, File};
-use std::io::{self, BufWriter, Read, Write};
+use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -17,6 +17,7 @@ const USER_AGENT: &str = "AndroPlay/0.1";
 const CHUNK_SIZE: usize = 64 * 1024;
 const MAX_XAPK_ENTRY_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB per entry
 const MAX_XAPK_TOTAL_BYTES: u64 = 8 * 1024 * 1024 * 1024; // 8 GiB total
+const MAX_XAPK_ENTRIES: usize = 2048;
 
 fn build_http_agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
@@ -195,6 +196,13 @@ pub fn extract_xapk_bundle(bundle_path: &Path, extract_dir: &Path) -> Result<Ext
     let mut archive = ZipArchive::new(file)
         .with_context(|| format!("failed to read zip archive {}", bundle_path.display()))?;
 
+    if archive.len() > MAX_XAPK_ENTRIES {
+        bail!(
+            "archive {} exceeds maximum entry count ({MAX_XAPK_ENTRIES})",
+            bundle_path.display()
+        );
+    }
+
     fs::create_dir_all(extract_dir).with_context(|| {
         format!(
             "failed to create extraction directory {}",
@@ -205,11 +213,15 @@ pub fn extract_xapk_bundle(bundle_path: &Path, extract_dir: &Path) -> Result<Ext
     let mut apks = Vec::new();
     let mut obb_files = Vec::new();
     let mut total_extracted: u64 = 0;
+    let mut buf = [0u8; CHUNK_SIZE];
 
     for idx in 0..archive.len() {
         let mut entry = archive
             .by_index(idx)
             .with_context(|| format!("failed to read zip entry #{idx}"))?;
+        if entry.is_symlink() {
+            continue;
+        }
         let Some(rel_path) = entry.enclosed_name() else {
             bail!(
                 "unsafe archive entry path in {} at index #{idx}",
@@ -229,25 +241,37 @@ pub fn extract_xapk_bundle(bundle_path: &Path, extract_dir: &Path) -> Result<Ext
 
         let mut out_file = File::create(&out_path)
             .with_context(|| format!("failed to create extracted file {}", out_path.display()))?;
-        let copied = io::copy(
-            &mut entry.by_ref().take(MAX_XAPK_ENTRY_BYTES + 1),
-            &mut out_file,
-        )
-        .with_context(|| format!("failed to extract {}", rel_path.display()))?;
-        if copied > MAX_XAPK_ENTRY_BYTES {
-            bail!(
-                "archive entry {} exceeds maximum allowed size ({} bytes)",
-                rel_path.display(),
-                MAX_XAPK_ENTRY_BYTES
-            );
-        }
-        total_extracted = total_extracted.saturating_add(copied);
-        if total_extracted > MAX_XAPK_TOTAL_BYTES {
-            bail!(
-                "extracted bundle {} exceeds maximum total size ({} bytes)",
-                bundle_path.display(),
-                MAX_XAPK_TOTAL_BYTES
-            );
+        let mut entry_bytes: u64 = 0;
+        loop {
+            let n = entry
+                .read(&mut buf)
+                .with_context(|| format!("failed to extract {}", rel_path.display()))?;
+            if n == 0 {
+                break;
+            }
+            entry_bytes = entry_bytes.saturating_add(n as u64);
+            if entry_bytes > MAX_XAPK_ENTRY_BYTES {
+                drop(out_file);
+                let _ = fs::remove_file(&out_path);
+                bail!(
+                    "archive entry {} exceeds maximum allowed size ({} bytes)",
+                    rel_path.display(),
+                    MAX_XAPK_ENTRY_BYTES
+                );
+            }
+            total_extracted = total_extracted.saturating_add(n as u64);
+            if total_extracted > MAX_XAPK_TOTAL_BYTES {
+                drop(out_file);
+                let _ = fs::remove_file(&out_path);
+                bail!(
+                    "extracted bundle {} exceeds maximum total size ({} bytes)",
+                    bundle_path.display(),
+                    MAX_XAPK_TOTAL_BYTES
+                );
+            }
+            out_file
+                .write_all(&buf[..n])
+                .with_context(|| format!("failed to write {}", out_path.display()))?;
         }
 
         let rel_norm = rel_path.to_string_lossy().replace('\\', "/");
@@ -270,6 +294,69 @@ impl Drop for TempDirGuard {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+fn detect_apk_split_abi(path: &Path) -> Option<&'static str> {
+    let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+    let stem = name.strip_suffix(".apk")?;
+    let token = stem
+        .strip_prefix("config.")
+        .or_else(|| stem.strip_prefix("split_config."))?;
+    match token {
+        "x86_64" => Some("x86_64"),
+        "x86" => Some("x86"),
+        "arm64_v8a" | "arm64-v8a" => Some("arm64-v8a"),
+        "armeabi_v7a" | "armeabi-v7a" => Some("armeabi-v7a"),
+        "armeabi" => Some("armeabi"),
+        "mips" => Some("mips"),
+        "mips64" => Some("mips64"),
+        _ => None,
+    }
+}
+
+/// Filters conflicting `config.<abi>.apk` splits against `ro.product.cpu.abilist`,
+/// preferring `x86_64` > `x86` > `arm64-v8a` > `armeabi-v7a` while keeping the base APK
+/// and non-ABI splits (such as `config.en.apk` or `config.xxhdpi.apk`).
+pub fn filter_compatible_apk_splits(apks: Vec<PathBuf>, abilist: &str) -> Vec<PathBuf> {
+    const ABI_PRIORITY: &[&str] = &["x86_64", "x86", "arm64-v8a", "armeabi-v7a", "armeabi"];
+
+    let supported: Vec<String> = abilist
+        .split(',')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if supported.is_empty() {
+        return apks;
+    }
+
+    let present_abis: Vec<&'static str> = apks
+        .iter()
+        .filter_map(|p| detect_apk_split_abi(p))
+        .collect();
+    if present_abis.is_empty() {
+        return apks;
+    }
+
+    let selected_abi = ABI_PRIORITY
+        .iter()
+        .copied()
+        .find(|abi| supported.iter().any(|s| s == abi) && present_abis.contains(abi))
+        .or_else(|| {
+            supported
+                .iter()
+                .find_map(|s| present_abis.iter().copied().find(|abi| *abi == s))
+        });
+
+    let Some(chosen) = selected_abi else {
+        return apks;
+    };
+
+    apks.into_iter()
+        .filter(|p| match detect_apk_split_abi(p) {
+            Some(abi) => abi == chosen,
+            None => true,
+        })
+        .collect()
 }
 
 /// Installs an `.apk`, `.xapk`, `.apkm`, or `.zip` bundle onto an Android device via `adb`.
@@ -302,7 +389,16 @@ pub fn install_bundle_via_adb(
                 );
             }
 
-            let mut output = client.install_multiple_apks(serial, &extracted.apks)?;
+            let apks_to_install = if extracted.apks.len() > 1 {
+                let abilist = client
+                    .shell(serial, "getprop ro.product.cpu.abilist")
+                    .unwrap_or_default();
+                filter_compatible_apk_splits(extracted.apks, &abilist)
+            } else {
+                extracted.apks
+            };
+
+            let mut output = client.install_multiple_apks(serial, &apks_to_install)?;
             for (local_obb, remote_obb) in &extracted.obb_files {
                 if let Some((parent, _)) = remote_obb.rsplit_once('/') {
                     if !parent.is_empty() && !parent.contains('\'') {
@@ -404,5 +500,53 @@ mod tests {
 
         let _ = fs::remove_file(&zip_path);
         let _ = fs::remove_dir_all(&extract_dir);
+    }
+
+    #[test]
+    fn filter_compatible_apk_splits_prefers_best_abi_and_keeps_non_abi_splits() {
+        let apks = vec![
+            PathBuf::from("/tmp/base.apk"),
+            PathBuf::from("/tmp/config.x86_64.apk"),
+            PathBuf::from("/tmp/config.x86.apk"),
+            PathBuf::from("/tmp/config.arm64_v8a.apk"),
+            PathBuf::from("/tmp/config.armeabi_v7a.apk"),
+            PathBuf::from("/tmp/config.en.apk"),
+            PathBuf::from("/tmp/config.xxhdpi.apk"),
+        ];
+
+        let x86_64_filtered =
+            filter_compatible_apk_splits(apks.clone(), "x86_64,x86,arm64-v8a,armeabi-v7a,armeabi");
+        assert_eq!(
+            x86_64_filtered,
+            vec![
+                PathBuf::from("/tmp/base.apk"),
+                PathBuf::from("/tmp/config.x86_64.apk"),
+                PathBuf::from("/tmp/config.en.apk"),
+                PathBuf::from("/tmp/config.xxhdpi.apk"),
+            ]
+        );
+
+        let arm_only_bundle = vec![
+            PathBuf::from("/tmp/base.apk"),
+            PathBuf::from("/tmp/config.arm64_v8a.apk"),
+            PathBuf::from("/tmp/config.armeabi_v7a.apk"),
+            PathBuf::from("/tmp/config.xxhdpi.apk"),
+        ];
+        let arm_filtered =
+            filter_compatible_apk_splits(arm_only_bundle, "x86_64,x86,arm64-v8a,armeabi-v7a");
+        assert_eq!(
+            arm_filtered,
+            vec![
+                PathBuf::from("/tmp/base.apk"),
+                PathBuf::from("/tmp/config.arm64_v8a.apk"),
+                PathBuf::from("/tmp/config.xxhdpi.apk"),
+            ]
+        );
+
+        // Empty abilist falls back to keeping all APKs.
+        assert_eq!(
+            filter_compatible_apk_splits(apks.clone(), "").len(),
+            apks.len()
+        );
     }
 }

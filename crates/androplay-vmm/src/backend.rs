@@ -317,6 +317,21 @@ impl InstanceManager {
                                         ),
                                     }
                                 }
+                                if high_priority {
+                                    match adb.optimize_guest_performance(&dev.serial) {
+                                        Ok(msg) => info!(
+                                            instance_id = %instance_id,
+                                            serial = %dev.serial,
+                                            "{msg}"
+                                        ),
+                                        Err(err) => warn!(
+                                            instance_id = %instance_id,
+                                            serial = %dev.serial,
+                                            error = %err,
+                                            "guest performance optimization failed"
+                                        ),
+                                    }
+                                }
                                 if let Some(fps) = fps_cap.as_u32() {
                                     let _ = adb.shell(
                                         &dev.serial,
@@ -591,17 +606,23 @@ fn should_enable_vulkan(instance: &InstanceConfig) -> bool {
 pub fn generate_avd_config_ini(instance: &InstanceConfig) -> String {
     let gpu_mode = resolve_android_gpu_mode(instance);
     let cache_mb = instance.graphics.gpu_cache_size_mb.max(64);
+    let heap_mb = if instance.ram_mb >= 8192 { 512 } else { 256 };
+    let vsync_hz = instance.fps_cap.as_u32().unwrap_or(144);
 
     [
         format!("hw.cpu.ncore={}", instance.cpu_cores),
         format!("hw.ramSize={}", instance.ram_mb),
+        format!("vm.heapSize={heap_mb}M"),
         format!("hw.lcd.width={}", instance.width),
         format!("hw.lcd.height={}", instance.height),
         format!("hw.lcd.density={}", instance.dpi),
+        format!("hw.lcd.vsync={vsync_hz}"),
         "hw.gpu.enabled=yes".to_string(),
         format!("hw.gpu.mode={gpu_mode}"),
         "hw.gpu.blacklisted=no".to_string(),
         "hw.gltransport=pipe".to_string(),
+        "hw.gltransport.asg.dataRingSize=131072".to_string(),
+        "hw.gltransport.asg.writeBufferSize=4194304".to_string(),
         format!("disk.cachePartition.size={cache_mb}M"),
         "hw.keyboard=yes".to_string(),
         "hw.keyboard.lid=no".to_string(),

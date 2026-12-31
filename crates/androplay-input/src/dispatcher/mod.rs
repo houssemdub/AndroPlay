@@ -194,4 +194,44 @@ mod tests {
         assert_eq!(*t1.commands.lock().unwrap(), expected);
         assert_eq!(*t2.commands.lock().unwrap(), expected);
     }
+
+    #[test]
+    fn evdev_probe_parses_writable_multitouch_device_and_formats_type_b() {
+        let sample_writable = "\
+Physical size: 1080x1920
+add device 1: /dev/input/event2
+  name: \"qwerty2_touch\"
+  events:
+    ABS (0003): ABS_MT_SLOT           : value 0, min 0, max 9, fuzz 0, flat 0, resolution 0
+                ABS_MT_POSITION_X     : value 0, min 0, max 32767, fuzz 0, flat 0, resolution 0
+                ABS_MT_POSITION_Y     : value 0, min 0, max 32767, fuzz 0, flat 0, resolution 0
+WRITABLE:/dev/input/event2
+";
+        let dev = parse_evdev_probe_output(sample_writable)
+            .expect("should parse writable multitouch device");
+        assert_eq!(dev.path, "/dev/input/event2");
+        assert_eq!(dev.screen_width, 1080);
+        assert_eq!(dev.screen_height, 1920);
+
+        let down_line = dev.format_motionevent_line(MotionAction::Down, 540, 960);
+        assert!(down_line.contains("sendevent /dev/input/event2 3 47 0"));
+        assert!(down_line.contains("sendevent /dev/input/event2 3 57 1"));
+        assert!(down_line.contains("sendevent /dev/input/event2 1 330 1"));
+        assert!(down_line.ends_with("sendevent /dev/input/event2 0 0 0\n"));
+
+        let up_line = dev.format_motionevent_line(MotionAction::Up, 540, 960);
+        assert!(up_line.contains("sendevent /dev/input/event2 3 57 -1"));
+        assert!(up_line.contains("sendevent /dev/input/event2 1 330 0"));
+
+        // Non-writable device (standard non-root AVD) must fall back to None.
+        let sample_unprivileged = "\
+Physical size: 1080x1920
+add device 1: /dev/input/event2
+  name: \"qwerty2_touch\"
+  events:
+    ABS (0003): ABS_MT_POSITION_X     : value 0, min 0, max 32767, fuzz 0, flat 0, resolution 0
+                ABS_MT_POSITION_Y     : value 0, min 0, max 32767, fuzz 0, flat 0, resolution 0
+";
+        assert_eq!(parse_evdev_probe_output(sample_unprivileged), None);
+    }
 }

@@ -711,6 +711,36 @@ fn render_inspector_overview(
     });
 
     render_inspector_window_section(state, ui, inst, running, adb_online);
+
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("Live frame pacing")
+                .size(12.0)
+                .color(pal.muted),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let sampling = state.gfx_stats_rx.is_some();
+            if ui
+                .add_enabled(
+                    running && adb_online && !sampling,
+                    egui::Button::new(if sampling {
+                        "Sampling..."
+                    } else {
+                        "Sample FPS"
+                    }),
+                )
+                .clicked()
+            {
+                state.gfx_stats_package = state.package_to_launch.trim().to_string();
+                state.refresh_gfx_stats();
+            }
+        });
+    });
+    if let Some(stats) = &state.gfx_stats {
+        ui.add_space(4.0);
+        render_gfx_stats_summary(ui, stats, pal.text, pal.muted, semantic(&state.theme));
+    }
 }
 
 fn render_inspector_window_section(
@@ -1571,6 +1601,22 @@ fn render_settings_display(state: &mut AppState, ui: &mut Ui, draft: &mut Instan
             if segmented_pill(ui, &state.theme, draft.fps_cap == cap, label).clicked() {
                 draft.fps_cap = cap;
             }
+        }
+        let host_hz = state.host_info.primary_refresh_hz;
+        if host_hz > 0
+            && ui
+                .button(format!("Match host ({host_hz} Hz)"))
+                .on_hover_text("Match guest FPS cap and VSync to your monitor refresh rate")
+                .clicked()
+        {
+            draft.fps_cap = match host_hz {
+                0..=45 => FpsCap::Fps30,
+                46..=90 => FpsCap::Fps60,
+                91..=144 => FpsCap::Fps120,
+                145..=200 => FpsCap::Fps165,
+                _ => FpsCap::Fps240,
+            };
+            draft.vsync = true;
         }
     });
 

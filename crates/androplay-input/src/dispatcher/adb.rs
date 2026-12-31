@@ -1,6 +1,6 @@
 //! ADB-backed input dispatchers (one-shot, persistent shell, and multi-target sync).
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::io::{BufWriter, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Stdio};
@@ -227,6 +227,189 @@ pub(super) fn enqueue_input_command(
     queue.push_back(item);
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct EvdevTouchDevice {
+    pub(super) path: String,
+    pub(super) min_x: i32,
+    pub(super) max_x: i32,
+    pub(super) min_y: i32,
+    pub(super) max_y: i32,
+    pub(super) screen_width: u32,
+    pub(super) screen_height: u32,
+}
+
+impl EvdevTouchDevice {
+    pub(super) fn scale_xy(&self, px: u32, py: u32) -> (i32, i32) {
+        let sx = self.screen_width.max(1) as i64;
+        let sy = self.screen_height.max(1) as i64;
+        let span_x = (self.max_x - self.min_x) as i64;
+        let span_y = (self.max_y - self.min_y) as i64;
+        let ax = (self.min_x as i64 + (px as i64 * span_x) / sx)
+            .clamp(self.min_x as i64, self.max_x as i64) as i32;
+        let ay = (self.min_y as i64 + (py as i64 * span_y) / sy)
+            .clamp(self.min_y as i64, self.max_y as i64) as i32;
+        (ax, ay)
+    }
+
+    pub(super) fn format_motionevent_line(&self, action: MotionAction, px: u32, py: u32) -> String {
+        let (ax, ay) = self.scale_xy(px, py);
+        let d = &self.path;
+        match action {
+            MotionAction::Down => format!(
+                "sendevent {d} 3 47 0; sendevent {d} 3 57 1; sendevent {d} 3 53 {ax}; sendevent {d} 3 54 {ay}; sendevent {d} 1 330 1; sendevent {d} 0 0 0\n"
+            ),
+            MotionAction::Move => format!(
+                "sendevent {d} 3 47 0; sendevent {d} 3 53 {ax}; sendevent {d} 3 54 {ay}; sendevent {d} 0 0 0\n"
+            ),
+            MotionAction::Up => format!(
+                "sendevent {d} 3 47 0; sendevent {d} 3 57 -1; sendevent {d} 1 330 0; sendevent {d} 0 0 0\n"
+            ),
+        }
+    }
+}
+
+pub(super) fn parse_motion_line(line: &str) -> Option<(MotionAction, u32, u32)> {
+    let mut parts = line.split_whitespace();
+    if parts.next()? != "input" || parts.next()? != "motionevent" {
+        return None;
+    }
+    let action = match parts.next()? {
+        "DOWN" => MotionAction::Down,
+        "MOVE" => MotionAction::Move,
+        "UP" => MotionAction::Up,
+        _ => return None,
+    };
+    let x = parts.next()?.parse::<u32>().ok()?;
+    let y = parts.next()?.parse::<u32>().ok()?;
+    Some((action, x, y))
+}
+
+fn parse_abs_min_max(line: &str) -> Option<(i32, i32)> {
+    let min_idx = line.find("min ")?;
+    let min_rest = &line[min_idx + 4..];
+    let min_val: i32 = min_rest.split([',', ' ']).next()?.trim().parse().ok()?;
+    let max_idx = line.find("max ")?;
+    let max_rest = &line[max_idx + 4..];
+    let max_val: i32 = max_rest.split([',', ' ']).next()?.trim().parse().ok()?;
+    Some((min_val, max_val))
+}
+
+fn parse_wm_size_dims(line: &str) -> Option<(u32, u32)> {
+    let (_, dims) = line.split_once(':')?;
+    let (w_str, h_str) = dims.trim().split_once('x')?;
+    let w = w_str.trim().parse::<u32>().ok()?;
+    let h = h_str.trim().parse::<u32>().ok()?;
+    if w > 0 && h > 0 {
+        Some((w, h))
+    } else {
+        None
+    }
+}
+
+pub(super) fn parse_evdev_probe_output(output: &str) -> Option<EvdevTouchDevice> {
+    let mut physical_size: Option<(u32, u32)> = None;
+    let mut override_size: Option<(u32, u32)> = None;
+    let mut writable: HashSet<&str> = HashSet::new();
+
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("Physical size:") {
+            physical_size = parse_wm_size_dims(trimmed);
+        } else if trimmed.starts_with("Override size:") {
+            override_size = parse_wm_size_dims(trimmed);
+        } else if let Some(dev_path) = trimmed.strip_prefix("WRITABLE:") {
+            writable.insert(dev_path.trim());
+        }
+    }
+
+    let (screen_width, screen_height) = override_size.or(physical_size)?;
+    if writable.is_empty() {
+        return None;
+    }
+
+    let mut current_dev: Option<String> = None;
+    let mut x_range: Option<(i32, i32)> = None;
+    let mut y_range: Option<(i32, i32)> = None;
+
+    let check_candidate = |dev: Option<String>,
+                           xr: Option<(i32, i32)>,
+                           yr: Option<(i32, i32)>|
+     -> Option<EvdevTouchDevice> {
+        let path = dev?;
+        if !writable.contains(path.as_str()) {
+            return None;
+        }
+        let (min_x, max_x) = xr?;
+        let (min_y, max_y) = yr?;
+        if max_x <= min_x || max_y <= min_y {
+            return None;
+        }
+        Some(EvdevTouchDevice {
+            path,
+            min_x,
+            max_x,
+            min_y,
+            max_y,
+            screen_width,
+            screen_height,
+        })
+    };
+
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("add device ") {
+            if let Some(found) = check_candidate(current_dev.take(), x_range.take(), y_range.take())
+            {
+                return Some(found);
+            }
+            if let Some((_, path)) = trimmed.split_once(':') {
+                let path = path.trim();
+                if path.starts_with("/dev/input/event") {
+                    current_dev = Some(path.to_string());
+                }
+            }
+        } else if current_dev.is_some() {
+            if trimmed.contains("ABS_MT_POSITION_X") || trimmed.starts_with("0035") {
+                x_range = parse_abs_min_max(trimmed);
+            } else if trimmed.contains("ABS_MT_POSITION_Y") || trimmed.starts_with("0036") {
+                y_range = parse_abs_min_max(trimmed);
+            }
+        }
+    }
+
+    check_candidate(current_dev, x_range, y_range)
+}
+
+fn probe_evdev_touch_device(adb_path: &PathBuf, serial: &str) -> Option<EvdevTouchDevice> {
+    let mut command = androplay_platform::no_window_command(adb_path);
+    if !serial.trim().is_empty() {
+        command.arg("-s").arg(serial);
+    }
+    command
+        .arg("shell")
+        .arg("wm size 2>/dev/null; getevent -lp 2>/dev/null; for d in /dev/input/event*; do [ -w \"$d\" ] && echo WRITABLE:$d; done");
+    let output = command.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let dev = parse_evdev_probe_output(&stdout);
+    if let Some(ref d) = dev {
+        debug!(
+            serial = %serial,
+            device = %d.path,
+            screen = %format!("{}x{}", d.screen_width, d.screen_height),
+            "enabled evdev Type-B multitouch fast-path"
+        );
+    } else {
+        debug!(
+            serial = %serial,
+            "evdev touch device unavailable or not writable; using input motionevent"
+        );
+    }
+    dev
+}
+
 fn spawn_adb_shell(
     adb_path: &PathBuf,
     serial: &str,
@@ -253,6 +436,7 @@ fn spawn_adb_shell(
 
 fn run_persistent_adb_worker(adb_path: PathBuf, serial: String, state: Arc<PersistentQueueState>) {
     let mut writer_opt: Option<BufWriter<ChildStdin>> = None;
+    let mut evdev_probed: Option<Option<EvdevTouchDevice>> = None;
 
     let kill_active_child = |state: &PersistentQueueState| {
         if let Ok(mut child_guard) = state.active_child.lock() {
@@ -279,6 +463,18 @@ fn run_persistent_adb_worker(adb_path: PathBuf, serial: String, state: Arc<Persi
             continue;
         };
 
+        if evdev_probed.is_none() {
+            evdev_probed = Some(probe_evdev_touch_device(&adb_path, &serial));
+        }
+
+        let payload_line = match evdev_probed.as_ref().and_then(|opt| opt.as_ref()) {
+            Some(dev) => match parse_motion_line(&item.line) {
+                Some((action, x, y)) => dev.format_motionevent_line(action, x, y),
+                None => item.line,
+            },
+            None => item.line,
+        };
+
         let mut written = false;
         if let Some(writer) = writer_opt.as_mut() {
             let alive = state
@@ -287,7 +483,8 @@ fn run_persistent_adb_worker(adb_path: PathBuf, serial: String, state: Arc<Persi
                 .ok()
                 .and_then(|mut g| g.as_mut().map(|c| matches!(c.try_wait(), Ok(None))))
                 .unwrap_or(false);
-            if alive && writer.write_all(item.line.as_bytes()).is_ok() && writer.flush().is_ok() {
+            if alive && writer.write_all(payload_line.as_bytes()).is_ok() && writer.flush().is_ok()
+            {
                 written = true;
             } else {
                 writer_opt = None;
@@ -304,7 +501,7 @@ fn run_persistent_adb_worker(adb_path: PathBuf, serial: String, state: Arc<Persi
                         *child_guard = Some(child);
                     }
                     if let Err(err) = writer
-                        .write_all(item.line.as_bytes())
+                        .write_all(payload_line.as_bytes())
                         .and_then(|_| writer.flush())
                     {
                         warn!(serial = %serial, error = %err, "failed to write to persistent adb shell");

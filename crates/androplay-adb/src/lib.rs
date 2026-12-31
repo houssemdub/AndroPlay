@@ -292,6 +292,28 @@ impl AdbClient {
         ))
     }
 
+    /// Disables window/transition/animator animations and enables the cached-apps freezer
+    /// for snappier guest responsiveness and lower background overhead.
+    pub fn optimize_guest_performance(&self, serial: &str) -> Result<String> {
+        const CMD: &str = "settings put global window_animation_scale 0 2>/dev/null || true; \
+            settings put global transition_animation_scale 0 2>/dev/null || true; \
+            settings put global animator_duration_scale 0 2>/dev/null || true; \
+            settings put global cached_apps_freezer enabled 2>/dev/null || true";
+        self.shell(serial, CMD)?;
+        Ok(format!(
+            "Applied guest animation/freezer performance optimizations on {serial}"
+        ))
+    }
+
+    /// Queries the package name of the currently focused foreground Android application.
+    pub fn get_foreground_package(&self, serial: &str) -> Result<Option<String>> {
+        let output = self.shell(
+            serial,
+            "dumpsys window displays 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' || dumpsys activity activities 2>/dev/null | grep -E 'topResumedActivity|mResumedActivity' || true",
+        )?;
+        Ok(parse_foreground_package(&output))
+    }
+
     /// Applies live Android graphics `setprop` tweaks derived from [`AdvancedGraphicsConfig`]
     /// and returns the executed shell commands.
     pub fn apply_graphics_tweaks(
@@ -442,6 +464,45 @@ pub fn find_node_center(xml: &str, needle: &str) -> Option<(u32, u32)> {
         return Some((x1.saturating_add(x2) / 2, y1.saturating_add(y2) / 2));
     }
     None
+}
+
+/// Parses the foreground Android package name from `dumpsys window displays` or
+/// `dumpsys activity activities` output.
+pub fn parse_foreground_package(output: &str) -> Option<String> {
+    fn extract_package_from_line(line: &str) -> Option<String> {
+        for token in line.split_whitespace() {
+            let clean = token.trim_matches(|c| matches!(c, '{' | '}' | ',' | ')' | '('));
+            if let Some((pkg, activity)) = clean.split_once('/') {
+                if !pkg.is_empty()
+                    && !activity.is_empty()
+                    && pkg.contains('.')
+                    && validate_android_package_name(pkg).is_ok()
+                {
+                    return Some(pkg.to_string());
+                }
+            }
+        }
+        None
+    }
+
+    let mut current_focus = None;
+    let mut focused_app = None;
+    let mut resumed_activity = None;
+
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.contains("mCurrentFocus") && current_focus.is_none() {
+            current_focus = extract_package_from_line(trimmed);
+        } else if trimmed.contains("mFocusedApp") && focused_app.is_none() {
+            focused_app = extract_package_from_line(trimmed);
+        } else if (trimmed.contains("topResumedActivity") || trimmed.contains("mResumedActivity"))
+            && resumed_activity.is_none()
+        {
+            resumed_activity = extract_package_from_line(trimmed);
+        }
+    }
+
+    current_focus.or(focused_app).or(resumed_activity)
 }
 
 /// Parses the stdout of `adb devices -l` into structured [`AdbDevice`] records.
@@ -802,5 +863,36 @@ Number Missed Vsync: 10
             build_fps_tweak_commands(FpsCap::Unlimited, true),
             vec!["setprop debug.sf.latch_unsignaled 0"]
         );
+    }
+
+    #[test]
+    fn parse_foreground_package_extracts_from_window_and_activity_dumpsys() {
+        let window_out = "\
+  mCurrentFocus=Window{a1b2c3d u0 com.xq.archeroii/com.unity3d.player.UnityPlayerActivity}
+  mFocusedApp=ActivityRecord{98765 u0 com.xq.archeroii/com.unity3d.player.UnityPlayerActivity t12}
+";
+        assert_eq!(
+            parse_foreground_package(window_out).as_deref(),
+            Some("com.xq.archeroii")
+        );
+
+        let fallback_focus = "\
+  mCurrentFocus=Window{12345 u0 StatusBar}
+  mFocusedApp=AppWindowToken{abc token=Token{def ActivityRecord{111 u0 com.example.game/.MainActivity t4}}}
+";
+        assert_eq!(
+            parse_foreground_package(fallback_focus).as_deref(),
+            Some("com.example.game")
+        );
+
+        let activity_out =
+            "  topResumedActivity=ActivityRecord{abc u0 com.android.vending/.AssetBrowserActivity t9}";
+        assert_eq!(
+            parse_foreground_package(activity_out).as_deref(),
+            Some("com.android.vending")
+        );
+
+        assert_eq!(parse_foreground_package("mCurrentFocus=null\n"), None);
+        assert_eq!(parse_foreground_package(""), None);
     }
 }

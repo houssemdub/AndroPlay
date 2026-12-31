@@ -170,19 +170,29 @@ mod tests {
 
     #[test]
     fn generate_avd_config_ini_formats_expected_keys() {
-        let instance = InstanceConfig::create_preset_gaming_portrait("AvdTest");
+        let mut instance = InstanceConfig::create_preset_gaming_portrait("AvdTest");
         let ini = generate_avd_config_ini(&instance);
 
         assert!(ini.contains("hw.cpu.ncore=6"));
         assert!(ini.contains("hw.ramSize=8192"));
+        assert!(ini.contains("vm.heapSize=512M"));
         assert!(ini.contains("hw.lcd.width=1080"));
         assert!(ini.contains("hw.lcd.height=1920"));
         assert!(ini.contains("hw.lcd.density=420"));
+        assert!(ini.contains("hw.lcd.vsync=165"));
         assert!(ini.contains("hw.gpu.enabled=yes"));
         assert!(ini.contains("hw.gpu.mode=host"));
         assert!(ini.contains("hw.gpu.blacklisted=no"));
         assert!(ini.contains("hw.gltransport=pipe"));
+        assert!(ini.contains("hw.gltransport.asg.dataRingSize=131072"));
+        assert!(ini.contains("hw.gltransport.asg.writeBufferSize=4194304"));
         assert!(ini.contains("disk.cachePartition.size=1024M"));
+
+        instance.ram_mb = 4096;
+        instance.fps_cap = FpsCap::Unlimited;
+        let low_ram_ini = generate_avd_config_ini(&instance);
+        assert!(low_ram_ini.contains("vm.heapSize=256M"));
+        assert!(low_ram_ini.contains("hw.lcd.vsync=144"));
     }
 
     #[test]
