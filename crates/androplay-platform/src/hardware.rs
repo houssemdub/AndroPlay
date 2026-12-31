@@ -781,6 +781,21 @@ pub fn parse_netsh_interfaces(output: &str) -> Vec<String> {
         }
     }
 
+    // Prioritize real TAP-Windows adapters first, then Bridge, ahead of ovpn-dco / Wintun.
+    tap_or_bridge.sort_by_key(|name| {
+        let lower = name.to_ascii_lowercase();
+        let rank = if lower.contains("data channel offload") || lower.contains("wintun") {
+            3
+        } else if lower.contains("tap") {
+            0
+        } else if lower.contains("bridge") {
+            1
+        } else {
+            2
+        };
+        (rank, lower)
+    });
+
     tap_or_bridge
 }
 

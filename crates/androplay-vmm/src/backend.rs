@@ -229,7 +229,7 @@ impl InstanceManager {
                     .name("androplay-net-opt".to_string())
                     .spawn(move || {
                         let adb = androplay_adb::AdbClient::new(adb_path);
-                        for _ in 0..10 {
+                        for _ in 0..30 {
                             std::thread::sleep(std::time::Duration::from_secs(2));
                             if !flag_net.load(Ordering::Acquire) {
                                 break;
@@ -575,6 +575,7 @@ fn build_android_sdk_plan(
     // Android SDK emulator.exe on Windows does not support `-wifi-tap` with Windows TAP-Windows6
     // (passing `-wifi-tap` causes emulator.exe to exit 1 after netsim startup). Use NAT on Windows
     // AndroidSdk; BridgedTap remains active on QEMU WHPX and non-Windows AndroidSdk.
+    let mut use_fast_netsim = false;
     match &instance.network_mode {
         NetworkMode::BridgedTap {
             interface_name,
@@ -603,12 +604,16 @@ fn build_android_sdk_plan(
             args.push("full".to_string());
             args.push("-netdelay".to_string());
             args.push("none".to_string());
+            args.push("-netfast".to_string());
+            use_fast_netsim = true;
         }
         _ => {
             args.push("-netspeed".to_string());
             args.push("full".to_string());
             args.push("-netdelay".to_string());
             args.push("none".to_string());
+            args.push("-netfast".to_string());
+            use_fast_netsim = true;
         }
     }
 
@@ -629,6 +634,14 @@ fn build_android_sdk_plan(
     args.push("-no-boot-anim".to_string());
     args.push("-skin".to_string());
     args.push(format!("{}x{}", instance.width, instance.height));
+
+    // Place `-netsim-args` at the very end as a single space-separated string per
+    // `emulator -help-netsim-args`. Upgrades netsimd from default 802.11g + legacy C libslirp FFI
+    // to 802.11ax + pure Rust native Slirp.
+    if use_fast_netsim {
+        args.push("-netsim-args".to_string());
+        args.push("--slirp-native --wifi-mode=ax --no-test-beacons".to_string());
+    }
 
     let mut env = Vec::new();
     if let Some(sdk_root) = program.parent().and_then(|p| p.parent()) {
@@ -734,14 +747,29 @@ fn build_qemu_whpx_plan(
         args.push("virtio-gpu-gl-pci".to_string());
     }
 
-    let netdev_arg = match &instance.network_mode {
-        NetworkMode::BridgedTap { interface_name, .. } if !interface_name.trim().is_empty() => {
-            format!(
+    let (netdev_arg, net_device_arg) = match &instance.network_mode {
+        NetworkMode::BridgedTap {
+            interface_name,
+            mac_address,
+        } if !interface_name.trim().is_empty() => {
+            let netdev = format!(
                 "tap,id=net0,ifname={},script=no,downscript=no",
                 interface_name.trim()
-            )
+            );
+            let dev = match mac_address
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+            {
+                Some(mac) => format!("virtio-net-pci,netdev=net0,mac={mac}"),
+                None => "virtio-net-pci,netdev=net0".to_string(),
+            };
+            (netdev, dev)
         }
-        _ => "user,id=net0".to_string(),
+        _ => (
+            "user,id=net0".to_string(),
+            "virtio-net-pci,netdev=net0".to_string(),
+        ),
     };
 
     let escaped_disk = disk_image.replace(',', ",,");
@@ -749,7 +777,7 @@ fn build_qemu_whpx_plan(
         "-netdev".to_string(),
         netdev_arg,
         "-device".to_string(),
-        "virtio-net-pci,netdev=net0".to_string(),
+        net_device_arg,
         "-drive".to_string(),
         format!("file={escaped_disk},if=virtio,format={format},cache=writeback,aio=threads"),
     ]);

@@ -273,13 +273,22 @@ impl AdbClient {
         )
     }
 
-    /// Disables simulated HSPA cellular data and Private DNS overhead so guest traffic
-    /// routes strictly over Wi-Fi without DoT proxy stalls.
+    /// Disables simulated HSPA cellular data, Private DNS, captive-portal checks, and Wi-Fi
+    /// power-save/scanning overhead so guest traffic routes strictly over fast Wi-Fi.
     pub fn optimize_guest_network(&self, serial: &str) -> Result<String> {
-        self.shell(serial, "svc data disable")?;
-        self.shell(serial, "settings put global private_dns_mode off")?;
+        const CMD: &str = "svc data disable 2>/dev/null || true; \
+            settings put global mobile_data 0 2>/dev/null || true; \
+            settings put global mobile_data_always_on 0 2>/dev/null || true; \
+            settings put global private_dns_mode off 2>/dev/null || true; \
+            settings put global captive_portal_mode 0 2>/dev/null || true; \
+            settings put global wifi_sleep_policy 2 2>/dev/null || true; \
+            settings put global wifi_scan_always_enabled 0 2>/dev/null || true; \
+            svc wifi enable 2>/dev/null || true; \
+            setprop net.dns1 1.1.1.1 2>/dev/null || true; \
+            setprop net.dns2 8.8.8.8 2>/dev/null || true";
+        self.shell(serial, CMD)?;
         Ok(format!(
-            "Disabled simulated cellular (HSPA) and Private DNS on {serial}"
+            "Applied guest Wi-Fi/DNS/latency optimizations on {serial}"
         ))
     }
 

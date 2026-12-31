@@ -9,6 +9,10 @@ All notable changes to **AndroPlay** are documented in this file.
   - Embedded `Figtree` and `GeistMono` variable fonts (`assets/fonts/`) and adopted the ArtCraft Dark (`#0d0e11` / `#14161b` / `#1b1f27`, `#4f5eff` accent) and Light (`#f5f6f8` / `#ffffff` / `#eef1f6`, `#3b55e6` accent) palettes with crisp `0px` square geometry, `1px` `StrokeKind::Inside` hairlines, and `2px` active underline/rail indicators across `theme_apply`, `ui_kit`, `top_bar`, `sidebar`, `status_bar`, and all 4 views while preserving WCAG >=4.5:1 contrast.
 
 ### Fixed (`2026-12-31`)
+- **High-Speed Guest Networking & Adapter Prioritization (`androplay-vmm`, `androplay-adb`, `androplay-platform`)**
+  - Added `-netfast` and trailing `-netsim-args "--slirp-native --wifi-mode=ax --no-test-beacons"` to `build_android_sdk_plan` (upgrading `netsimd` from default `802.11g` + legacy C `libslirp` FFI to `802.11ax` + pure Rust native Slirp).
+  - Wired `mac_address` into `virtio-net-pci,netdev=net0,mac=...` in `build_qemu_whpx_plan`, increased the post-boot `androplay-net-opt` readiness poll window from 20s to 60s, and batched `optimize_guest_network` as best-effort commands (`mobile_data 0`, `mobile_data_always_on 0`, `private_dns_mode off`, `captive_portal_mode 0`, `wifi_sleep_policy 2`, `wifi_scan_always_enabled 0`, `svc wifi enable`, `net.dns1/dns2`).
+  - Sorted `parse_netsh_interfaces` so real `TAP-Windows` / `Bridge` adapters rank ahead of `OpenVPN Data Channel Offload` (`ovpn-dco`) and `Wintun`.
 - **Spawned Emulator Window Selection & Centering (`androplay-platform`, `androplay-ui`)**
   - Updated `find_visible_window_for_exact_pid` (`score_window_candidate`) to prefer unowned, non-`WS_EX_TOOLWINDOW`, titled emulator/QEMU display windows over floating Qt toolbars, added `compute_centered_rect`, and wired `telemetry` + `apply_full_height_to_hwnd` / `apply_center_on_spawn_to_hwnd` so every launched instance always spawns centered on the primary screen work area (including horizontal centering for **Full Height**).
 - **TAP Adapter Creation Driver (`androplay-platform`)**

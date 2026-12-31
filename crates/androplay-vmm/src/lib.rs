@@ -259,6 +259,13 @@ mod tests {
         if cfg!(windows) {
             assert!(!sdk_plan.args.contains(&"-wifi-tap".to_string()));
             assert!(sdk_plan.args.windows(2).any(|w| w == ["-netspeed", "full"]));
+            assert!(sdk_plan.args.contains(&"-netfast".to_string()));
+            assert!(sdk_plan.args.windows(2).any(|w| {
+                w == [
+                    "-netsim-args",
+                    "--slirp-native --wifi-mode=ax --no-test-beacons",
+                ]
+            }));
         } else {
             assert!(sdk_plan
                 .args
