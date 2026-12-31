@@ -140,17 +140,42 @@ impl AppState {
         hwnd: isize,
     ) -> std::result::Result<(), String> {
         let work_rect = self.primary_work_rect();
-        let (fallback_w, fallback_h) = self
+        let (guest_w, guest_h) = self
             .config
             .instances
             .iter()
             .find(|i| i.id == id)
-            .map(|i| ((i.width as i32) / 2, (i.height as i32) / 2))
-            .unwrap_or((540, 960));
+            .map(|i| (i.width, i.height))
+            .unwrap_or((720, 1280));
         let (cur_w, cur_h) = get_window_bounds(hwnd)
             .map(|r| (r.width, r.height))
-            .unwrap_or((fallback_w, fallback_h));
-        let rect = androplay_platform::compute_centered_rect(work_rect, cur_w, cur_h);
+            .unwrap_or(((guest_w as i32) / 2, (guest_h as i32) / 2));
+        // If Qt hasn't sized the window yet or sized it larger than the work area,
+        // aspect-fit to 85% of the work area so it never clips outside the screen borders.
+        let (fit_w, fit_h) = if cur_w <= 100
+            || cur_h <= 100
+            || cur_w > work_rect.width
+            || cur_h > work_rect.height
+        {
+            let max_w = ((work_rect.width.max(320) as u32) * 85) / 100;
+            let max_h = ((work_rect.height.max(320) as u32) * 85) / 100;
+            let (fw, fh) = androplay_platform::compute_aspect_fitted_size(
+                max_w, max_h, guest_w, guest_h, false,
+            );
+            (fw as i32, fh as i32)
+        } else {
+            (cur_w, cur_h)
+        };
+        let rect = androplay_platform::compute_centered_rect(work_rect, fit_w, fit_h);
+        if let Ok(existing) = get_window_bounds(hwnd) {
+            if (existing.x - rect.x).abs() <= 4
+                && (existing.y - rect.y).abs() <= 4
+                && (existing.width - rect.width).abs() <= 4
+                && (existing.height - rect.height).abs() <= 4
+            {
+                return Ok(());
+            }
+        }
         set_window_rect(hwnd, rect).map_err(|e| e.to_string())?;
         self.window_resize_w = rect.width.to_string();
         self.window_resize_h = rect.height.to_string();

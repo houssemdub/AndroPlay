@@ -70,7 +70,7 @@ impl AppState {
                 .map(|(id, ts)| (*id, *ts))
                 .collect();
             for (id, started) in pending_ids {
-                if started.elapsed() > Duration::from_secs(20) {
+                if started.elapsed() > Duration::from_secs(6) {
                     self.pending_full_height.remove(&id);
                     continue;
                 }
@@ -78,12 +78,11 @@ impl AppState {
                     self.pending_full_height.remove(&id);
                     continue;
                 };
-                if started.elapsed() < Duration::from_millis(400) {
+                if started.elapsed() < Duration::from_millis(500) {
                     ctx.request_repaint_after(Duration::from_millis(250));
                     continue;
                 }
                 if let Some(hwnd) = find_main_window_by_pid(running.pid) {
-                    self.pending_full_height.remove(&id);
                     let want_full_height = self
                         .config
                         .instances
@@ -99,9 +98,10 @@ impl AppState {
                     if let Err(err) = res {
                         self.log(format!("Failed to position spawned window for {id}: {err}"));
                     }
-                } else {
-                    ctx.request_repaint_after(Duration::from_millis(250));
                 }
+                // Keep enforcing until 6s elapse so Qt's late framebuffer resize/restore
+                // cannot push the window off-screen after initial show.
+                ctx.request_repaint_after(Duration::from_millis(300));
             }
         }
     }
