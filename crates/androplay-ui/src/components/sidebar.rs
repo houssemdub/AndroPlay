@@ -6,7 +6,7 @@ use egui::{
 };
 
 use crate::state::{AppState, NavTab};
-use crate::theme_apply::{palette, semantic};
+use crate::theme_apply::{artcraft, palette, semantic};
 use crate::ui_kit::{draw_nav_icon, subtle_divider};
 
 const COLLAPSED_SIDEBAR_WIDTH: f32 = 64.0;
@@ -15,7 +15,7 @@ const COLLAPSED_SIDEBAR_WIDTH: f32 = 64.0;
 pub fn render_sidebar(state: &mut AppState, ctx: &egui::Context) {
     let width = sidebar_panel_width(state.sidebar_collapsed, state.theme.sidebar_width);
     let pal = palette(&state.theme);
-    let border = pal.outline.gamma_multiply(0.35);
+    let ac = artcraft(&state.theme);
     let running_count = state.cached_running.len();
 
     egui::SidePanel::left("nav_sidebar")
@@ -23,8 +23,8 @@ pub fn render_sidebar(state: &mut AppState, ctx: &egui::Context) {
         .resizable(false)
         .frame(
             Frame::none()
-                .fill(pal.surface)
-                .stroke(Stroke::new(1.0_f32, border))
+                .fill(ac.sunken)
+                .stroke(Stroke::new(1.0_f32, pal.outline))
                 .inner_margin(Margin::symmetric(10.0, 10.0)),
         )
         .show(ctx, |ui| {
@@ -76,22 +76,24 @@ fn render_header_row(ui: &mut Ui, state: &mut AppState, muted: Color32) {
 fn render_nav_button(ui: &mut Ui, state: &mut AppState, tab: NavTab) {
     let active = state.active_tab == tab;
     let pal = palette(&state.theme);
-    let rounding = Rounding::same(4.0);
+    let ac = artcraft(&state.theme);
+    let rounding = Rounding::ZERO;
 
     let (rect, resp) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::click());
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-    if active || resp.hovered() {
-        let fill = pal.raised;
-        ui.painter().rect_filled(rect, rounding, fill);
-    }
     if active {
-        let bar = Rect::from_min_max(
-            Pos2::new(rect.left(), rect.top() + 6.0),
-            Pos2::new(rect.left() + 3.0, rect.bottom() - 6.0),
-        );
         ui.painter()
-            .rect_filled(bar, Rounding::same(1.5), pal.focus);
+            .rect_filled(rect, rounding, ac.segment_selected);
+        ui.painter()
+            .rect_stroke(rect, rounding, Stroke::new(1.0_f32, pal.outline));
+        let bar = Rect::from_min_max(
+            Pos2::new(rect.left(), rect.top()),
+            Pos2::new(rect.left() + 2.5, rect.bottom()),
+        );
+        ui.painter().rect_filled(bar, Rounding::ZERO, ac.accent);
+    } else if resp.hovered() {
+        ui.painter().rect_filled(rect, rounding, ac.hover);
     }
 
     let icon_col = if active {

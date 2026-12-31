@@ -375,7 +375,7 @@ pub fn render_update_prompt_modal(state: &mut AppState, ctx: &egui::Context) {
             egui::Frame::window(&ctx.style())
                 .fill(pal.surface)
                 .stroke(egui::Stroke::new(1.0_f32, pal.outline.gamma_multiply(0.45)))
-                .rounding(egui::Rounding::same(8.0))
+                .rounding(egui::Rounding::ZERO)
                 .inner_margin(egui::Margin::same(16.0)),
         )
         .show(ctx, |ui| {

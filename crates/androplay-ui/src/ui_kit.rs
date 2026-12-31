@@ -7,7 +7,7 @@ use egui::{
 };
 
 use crate::theme_apply::{
-    contrasting_text, palette, rgba_to_color32, semantic, semantic_for_dark_mode,
+    artcraft, contrasting_text, palette, rgba_to_color32, semantic, semantic_for_dark_mode,
 };
 
 /// Embedded AndroPlay PNG logo bytes (`assets/logo.png`).
@@ -47,34 +47,36 @@ pub fn load_logo_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
     Some(ctx.load_texture("androplay_logo", color_image, egui::TextureOptions::LINEAR))
 }
 
-/// Returns an elevated surface card [`egui::Frame`] with an 8px corner radius
-/// and a subtle `1px` outline border (or `FOCUS` border when `selected`).
+/// Returns a flat ArtCraft surface card [`egui::Frame`] with a `0px` corner radius
+/// and a `1px` hairline border (or `accent` border when `selected`).
 pub fn card_frame(theme: &ThemeConfig, selected: bool) -> Frame {
     let pal = palette(theme);
+    let ac = artcraft(theme);
     let border = if selected {
-        Stroke::new(1.5_f32, pal.focus)
+        Stroke::new(1.5_f32, ac.accent)
     } else {
-        Stroke::new(1.0_f32, pal.outline.gamma_multiply(0.35))
+        Stroke::new(1.0_f32, pal.outline)
     };
 
     Frame::none()
         .fill(pal.surface)
         .stroke(border)
-        .rounding(Rounding::same(8.0))
+        .rounding(Rounding::ZERO)
         .inner_margin(Margin::symmetric(14.0, 12.0))
 }
 
-/// Renders the single high-contrast primary action button (`#ECEDEF` / `#17181B` in dark mode,
-/// `#1B1C1F` / `#ECEDEF` in light mode) with smooth hover feedback, disabled styling, and a `4px` corner radius.
+/// Renders the ArtCraft consent/primary CTA button (`#4F5EFF` dark / `#3B55E6` light with white text,
+/// `0px` corner radius, and clean hover/disabled feedback).
 pub fn primary_button(ui: &mut Ui, theme: &ThemeConfig, label: &str) -> Response {
     let pal = palette(theme);
+    let ac = artcraft(theme);
     let enabled = ui.is_enabled();
 
     if !enabled {
         let btn = egui::Button::new(RichText::new(label).color(pal.muted).strong())
-            .fill(pal.raised)
-            .stroke(Stroke::new(1.0_f32, pal.outline.gamma_multiply(0.35)))
-            .rounding(Rounding::same(4.0));
+            .fill(ac.sunken)
+            .stroke(Stroke::new(1.0_f32, pal.outline))
+            .rounding(Rounding::ZERO);
         return ui.add(btn);
     }
 
@@ -83,15 +85,14 @@ pub fn primary_button(ui: &mut Ui, theme: &ThemeConfig, label: &str) -> Response
         .scope(|ui| {
             let widgets = &mut ui.visuals_mut().widgets;
             widgets.inactive.weak_bg_fill = fill;
-            widgets.inactive.bg_stroke = Stroke::NONE;
+            widgets.inactive.bg_stroke = Stroke::new(1.0_f32, fill);
             widgets.hovered.weak_bg_fill = hover_fill;
-            widgets.hovered.bg_stroke = Stroke::NONE;
+            widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ac.hover_border);
             widgets.active.weak_bg_fill = active_fill;
             widgets.active.bg_stroke = Stroke::new(1.5_f32, pal.focus);
 
             ui.add(
-                egui::Button::new(RichText::new(label).color(fg).strong())
-                    .rounding(Rounding::same(4.0)),
+                egui::Button::new(RichText::new(label).color(fg).strong()).rounding(Rounding::ZERO),
             )
         })
         .inner;
@@ -100,22 +101,21 @@ pub fn primary_button(ui: &mut Ui, theme: &ThemeConfig, label: &str) -> Response
 }
 
 fn primary_button_colors(theme: &ThemeConfig) -> (Color32, Color32, Color32, Color32) {
+    let ac = artcraft(theme);
+    let fg = Color32::WHITE;
     if theme.dark_mode {
-        let base = Color32::from_rgb(0xEC, 0xED, 0xEF);
-        let hover = if rgba_to_color32(theme.accent) == base {
-            rgba_to_color32(theme.accent_hover)
-        } else {
-            Color32::from_rgb(0xD6, 0xD9, 0xDF)
-        };
-        let active = Color32::from_rgb(0xC2, 0xC6, 0xCE);
-        let fg = Color32::from_rgb(0x17, 0x18, 0x1B);
-        (base, hover, active, fg)
+        (
+            ac.accent_fill,
+            Color32::from_rgb(0x5E, 0x6D, 0xFF),
+            Color32::from_rgb(0x41, 0x50, 0xE8),
+            fg,
+        )
     } else {
         (
-            Color32::from_rgb(0x1B, 0x1C, 0x1F),
-            Color32::from_rgb(0x2F, 0x32, 0x37),
-            Color32::from_rgb(0x3E, 0x42, 0x49),
-            Color32::from_rgb(0xEC, 0xED, 0xEF),
+            ac.accent_fill,
+            Color32::from_rgb(0x2F, 0x48, 0xD6),
+            Color32::from_rgb(0x26, 0x3D, 0xBF),
+            fg,
         )
     }
 }
@@ -181,53 +181,61 @@ pub fn status_badge(ui: &mut Ui, glyph: &str, label: &str, color: Color32, fille
     Frame::none()
         .fill(fill)
         .stroke(Stroke::new(1.0_f32, stroke_col))
-        .rounding(Rounding::same(4.0))
+        .rounding(Rounding::ZERO)
         .inner_margin(Margin::symmetric(7.0, 2.5))
         .show(ui, |ui| {
             ui.label(
                 RichText::new(content)
-                    .font(FontId::new(11.0, FontFamily::Monospace))
+                    .font(FontId::new(10.5, FontFamily::Monospace))
                     .color(text_col)
                     .strong(),
             );
         });
 }
 
-/// Renders a clean H1 page title and muted subtitle without bracketed tags.
+/// Renders a clean ArtCraft H1 page title and muted subtitle.
 pub fn page_header(ui: &mut Ui, theme: &ThemeConfig, title: &str, subtitle: &str) {
-    let primary = rgba_to_color32(theme.text_primary);
-    let muted = rgba_to_color32(theme.text_muted);
+    let pal = palette(theme);
     let scale = theme.font_scale.clamp(0.75, 1.75);
 
     ui.vertical(|ui| {
         ui.label(
             RichText::new(title)
-                .size(21.0 * scale)
-                .color(primary)
+                .size(24.0 * scale)
+                .color(pal.text)
                 .strong(),
         );
         if !subtitle.is_empty() {
-            ui.label(RichText::new(subtitle).size(12.5 * scale).color(muted));
+            ui.label(RichText::new(subtitle).size(12.5 * scale).color(pal.muted));
         }
     });
 }
 
-/// Renders a single selectable option inside a segmented pill control.
+/// Renders a square ArtCraft segmented cell/tab control with a 2px bottom accent underline when active.
 pub fn segmented_pill(ui: &mut Ui, theme: &ThemeConfig, selected: bool, label: &str) -> Response {
     let pal = palette(theme);
+    let ac = artcraft(theme);
 
     let (fill, border, text_col) = if selected {
-        (pal.raised, pal.focus, pal.text)
+        (ac.segment_selected, ac.line_strong, pal.text)
     } else {
-        (pal.surface, pal.outline.gamma_multiply(0.45), pal.muted)
+        (ac.sunken, pal.outline, pal.muted)
     };
 
     let btn = egui::Button::new(RichText::new(label).size(12.5).color(text_col).strong())
         .fill(fill)
         .stroke(Stroke::new(1.0_f32, border))
-        .rounding(Rounding::same(4.0));
+        .rounding(Rounding::ZERO);
 
-    ui.add(btn).on_hover_cursor(egui::CursorIcon::PointingHand)
+    let resp = ui.add(btn).on_hover_cursor(egui::CursorIcon::PointingHand);
+    if selected {
+        let bar = Rect::from_min_max(
+            Pos2::new(resp.rect.left(), resp.rect.bottom() - 2.0),
+            resp.rect.max,
+        );
+        ui.painter().rect_filled(bar, Rounding::ZERO, ac.accent);
+    }
+    resp
 }
 
 /// Renders a clean sentence-case section heading without bracketed tags.
@@ -291,7 +299,7 @@ pub fn core_affinity_grid(ui: &mut Ui, theme: &ThemeConfig, logical_cores: usize
                 )
                 .fill(fill)
                 .stroke(Stroke::new(1.0_f32, border))
-                .rounding(Rounding::same(4.0))
+                .rounding(Rounding::ZERO)
                 .min_size(Vec2::new(38.0, 24.0));
 
                 let mut resp = ui.add(chip).on_hover_cursor(egui::CursorIcon::PointingHand);

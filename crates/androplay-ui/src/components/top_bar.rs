@@ -5,21 +5,21 @@ use androplay_platform::AdmissionEstimate;
 use egui::{Align, FontId, Frame, Label, Layout, Margin, RichText, Stroke, Vec2};
 
 use crate::state::{AppState, NavTab};
-use crate::theme_apply::{palette, semantic};
+use crate::theme_apply::{artcraft, palette, semantic};
 
-/// Renders the fixed 44px top bar with breadcrumb navigation and quiet capacity info.
+/// Renders the fixed 52px ArtCraft-style top command bar with breadcrumb navigation and capacity info.
 pub fn render_top_bar(state: &mut AppState, ctx: &egui::Context) {
     let pal = palette(&state.theme);
+    let ac = artcraft(&state.theme);
     let sem = semantic(&state.theme);
-    let border = pal.outline.gamma_multiply(0.35);
 
     egui::TopBottomPanel::top("top_command_bar")
-        .exact_height(44.0)
+        .exact_height(52.0)
         .frame(
             Frame::none()
-                .fill(pal.surface)
-                .stroke(Stroke::new(1.0_f32, border))
-                .inner_margin(Margin::symmetric(14.0, 6.0)),
+                .fill(ac.top_bar)
+                .stroke(Stroke::new(1.0_f32, pal.outline))
+                .inner_margin(Margin::symmetric(16.0, 8.0)),
         )
         .show(ctx, |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

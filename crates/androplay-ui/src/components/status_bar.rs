@@ -4,7 +4,7 @@ use androplay_core::ThemeConfig;
 use egui::{Align, Color32, CursorIcon, Frame, Label, Layout, Margin, RichText, Stroke};
 
 use crate::state::{AppState, NavTab, StatusLevel};
-use crate::theme_apply::{palette, semantic};
+use crate::theme_apply::{artcraft, palette, semantic};
 use crate::ui_kit::status_badge;
 
 /// Renders the bottom status notification banner when `state.status_banner` is present.
@@ -14,14 +14,14 @@ pub fn render_status_bar(state: &mut AppState, ctx: &egui::Context) {
     };
 
     let pal = palette(&state.theme);
-    let border = pal.outline.gamma_multiply(0.35);
+    let ac = artcraft(&state.theme);
     let (glyph, label, color) = status_badge_spec(level, &state.theme);
 
     egui::TopBottomPanel::bottom("status_bar")
         .frame(
             Frame::none()
-                .fill(pal.surface)
-                .stroke(Stroke::new(1.0_f32, border))
+                .fill(ac.top_bar)
+                .stroke(Stroke::new(1.0_f32, pal.outline))
                 .inner_margin(Margin::symmetric(14.0, 6.0)),
         )
         .show(ctx, |ui| {
@@ -66,7 +66,7 @@ fn status_badge_spec(
     let sem = semantic(theme);
     match level {
         StatusLevel::Success => ("✓", "OK", sem.running),
-        StatusLevel::Warning => ("▲", "WARN", sem.warn),
+        StatusLevel::Warning => ("!", "WARN", sem.warn),
         StatusLevel::Error => ("✕", "ERR", sem.danger),
         StatusLevel::Info => ("ℹ", "INFO", sem.focus),
     }
@@ -86,7 +86,7 @@ mod tests {
             );
             assert_eq!(
                 status_badge_spec(StatusLevel::Warning, &theme),
-                ("▲", "WARN", sem.warn)
+                ("!", "WARN", sem.warn)
             );
             assert_eq!(
                 status_badge_spec(StatusLevel::Error, &theme),

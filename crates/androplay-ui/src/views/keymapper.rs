@@ -394,7 +394,7 @@ fn render_profile_library_card(state: &mut AppState, ui: &mut Ui, scroll_h: f32)
                     let frame_resp = egui::Frame::none()
                         .fill(fill)
                         .stroke(border)
-                        .rounding(Rounding::same(6.0))
+                        .rounding(Rounding::ZERO)
                         .inner_margin(Margin::symmetric(8.0, 6.0))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());

@@ -125,7 +125,7 @@ fn render_instances_header(state: &mut AppState, ui: &mut Ui) {
         );
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.menu_button("New instance ▾", |ui| {
+            ui.menu_button("New instance +", |ui| {
                 if ui.button("Gaming portrait").clicked() {
                     let name = format!("Gaming Portrait {}", state.config.instances.len() + 1);
                     state.add_instance(InstanceConfig::create_preset_gaming_portrait(name));
@@ -172,7 +172,7 @@ fn render_undo_delete_bar(state: &mut AppState, ui: &mut Ui) {
     Frame::none()
         .fill(pal.surface)
         .stroke(Stroke::new(1.0_f32, pal.outline.gamma_multiply(0.45)))
-        .rounding(Rounding::same(8.0))
+        .rounding(Rounding::ZERO)
         .inner_margin(Margin::symmetric(12.0, 8.0))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -209,7 +209,7 @@ fn render_empty_instances_state(state: &mut AppState, ui: &mut Ui) {
             Frame::none()
                 .fill(pal.surface)
                 .stroke(Stroke::new(1.0_f32, pal.outline.gamma_multiply(0.35)))
-                .rounding(Rounding::same(8.0))
+                .rounding(Rounding::ZERO)
                 .inner_margin(Margin::same(20.0))
                 .show(ui, |ui| {
                     ui.label(
@@ -326,7 +326,7 @@ fn render_instance_row(
     let row_resp = Frame::none()
         .fill(Color32::TRANSPARENT)
         .stroke(Stroke::NONE)
-        .rounding(Rounding::same(6.0))
+        .rounding(Rounding::ZERO)
         .inner_margin(Margin::symmetric(10.0, 8.0))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -469,7 +469,7 @@ fn render_instance_row(
         bg_idx,
         egui::Shape::Rect(egui::epaint::RectShape::new(
             row_resp.response.rect,
-            Rounding::same(6.0),
+            Rounding::ZERO,
             fill,
             border,
         )),
@@ -494,23 +494,23 @@ fn render_instance_thumbnail(state: &AppState, ui: &mut Ui, inst: &InstanceConfi
 
     if let Some(tex) = state.thumbnails.get(&inst.id) {
         egui::Image::new((tex.id(), size))
-            .rounding(Rounding::same(4.0))
+            .rounding(Rounding::ZERO)
             .paint_at(ui, rect);
         ui.painter().rect_stroke(
             rect,
-            Rounding::same(4.0),
+            Rounding::ZERO,
             Stroke::new(1.0_f32, pal.outline.gamma_multiply(0.45)),
         );
     } else {
         let painter = ui.painter();
-        painter.rect_filled(rect, Rounding::same(4.0), pal.surface);
+        painter.rect_filled(rect, Rounding::ZERO, pal.surface);
         painter.rect_stroke(
             rect,
-            Rounding::same(4.0),
+            Rounding::ZERO,
             Stroke::new(1.0_f32, pal.outline.gamma_multiply(0.6)),
         );
         let inner = rect.shrink(3.0);
-        painter.rect_filled(inner, Rounding::same(2.0), pal.bg);
+        painter.rect_filled(inner, Rounding::ZERO, pal.bg);
     }
 }
 
@@ -520,7 +520,7 @@ fn render_side_inspector(state: &mut AppState, ui: &mut Ui) {
     Frame::none()
         .fill(pal.surface)
         .stroke(Stroke::new(1.0_f32, pal.outline.gamma_multiply(0.35)))
-        .rounding(Rounding::same(8.0))
+        .rounding(Rounding::ZERO)
         .inner_margin(Margin::same(16.0))
         .show(ui, |ui| {
             ui.set_min_height(ui.available_height());

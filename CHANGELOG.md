@@ -2,7 +2,15 @@
 
 All notable changes to **AndroPlay** are documented in this file.
 
-## [Unreleased] — Updated 2026-12-29 20:15 +01:00
+## [Unreleased] — Updated 2026-12-31
+
+### Changed (`2026-12-31`)
+- **ArtCraft Launcher Visual Overhaul (`androplay-ui`)**
+  - Embedded `Figtree` and `GeistMono` variable fonts (`assets/fonts/`) and adopted the ArtCraft Dark (`#0d0e11` / `#14161b` / `#1b1f27`, `#4f5eff` accent) and Light (`#f5f6f8` / `#ffffff` / `#eef1f6`, `#3b55e6` accent) palettes with crisp `0px` square geometry, `1px` `StrokeKind::Inside` hairlines, and `2px` active underline/rail indicators across `theme_apply`, `ui_kit`, `top_bar`, `sidebar`, `status_bar`, and all 4 views while preserving WCAG >=4.5:1 contrast.
+
+### Fixed (`2026-12-31`)
+- **TAP Adapter Creation Driver (`androplay-platform`)**
+  - Updated `format_tapctl_create_args` to pass `--hwid root\tap0901` so `tapctl.exe create` installs the QEMU-compatible TAP-Windows V9 driver instead of `ovpn-dco`.
 
 ### Added (`2026-12-31`)
 - **Full-Height Instance Window & Launch Diagnostics (`androplay-core`, `androplay-platform`, `androplay-vmm`, `androplay-ui`)**

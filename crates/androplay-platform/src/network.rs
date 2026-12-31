@@ -48,10 +48,10 @@ pub fn find_tapctl_path() -> Option<PathBuf> {
     None
 }
 
-/// Formats the argument string passed to `tapctl.exe create --name "<name>"`.
+/// Formats the argument string passed to `tapctl.exe create --hwid root\tap0901 --name "<name>"`.
 pub fn format_tapctl_create_args(name: &str) -> Result<String> {
     let valid = validate_adapter_name(name)?;
-    Ok(format!("create --name \"{valid}\""))
+    Ok(format!("create --hwid root\\tap0901 --name \"{valid}\""))
 }
 
 /// Runs `exe` with `args_line` elevated via UAC (`ShellExecuteExW` `"runas"`) and waits for exit.
@@ -168,7 +168,7 @@ mod tests {
     fn format_tapctl_create_args_quotes_validated_name() {
         assert_eq!(
             format_tapctl_create_args("AndroPlay-TAP").unwrap(),
-            "create --name \"AndroPlay-TAP\""
+            "create --hwid root\\tap0901 --name \"AndroPlay-TAP\""
         );
         assert!(format_tapctl_create_args("bad;cmd").is_err());
     }

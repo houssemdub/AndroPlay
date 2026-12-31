@@ -668,10 +668,10 @@ impl KeymapperView {
         };
 
         let readout_painter = ui.painter_at(full_readout_rect);
-        readout_painter.rect_filled(full_readout_rect, Rounding::same(6.0), bg_surface);
+        readout_painter.rect_filled(full_readout_rect, Rounding::ZERO, bg_surface);
         readout_painter.rect_stroke(
             full_readout_rect,
-            Rounding::same(6.0),
+            Rounding::ZERO,
             Stroke::new(
                 1.0_f32,
                 Color32::from_rgba_unmultiplied(pal.muted.r(), pal.muted.g(), pal.muted.b(), 60),
@@ -1596,8 +1596,8 @@ fn draw_gamepad_badge(
         ),
     );
     let rect = Rect::from_center_size(clamped_center, Vec2::new(width, 14.0));
-    painter.rect_filled(rect, Rounding::same(4.0), bg_surface);
-    painter.rect_stroke(rect, Rounding::same(4.0), Stroke::new(1.0_f32, accent));
+    painter.rect_filled(rect, Rounding::ZERO, bg_surface);
+    painter.rect_stroke(rect, Rounding::ZERO, Stroke::new(1.0_f32, accent));
     painter.text(
         rect.center(),
         Align2::CENTER_CENTER,

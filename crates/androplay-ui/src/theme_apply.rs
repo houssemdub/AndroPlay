@@ -10,6 +10,9 @@ use egui::{
     TextStyle, Vec2, Visuals,
 };
 
+const FIGTREE_FONT_BYTES: &[u8] = include_bytes!("../../../assets/fonts/Figtree-Variable.ttf");
+const GEIST_MONO_FONT_BYTES: &[u8] = include_bytes!("../../../assets/fonts/GeistMono-Variable.ttf");
+
 const PROPORTIONAL_FONT_CANDIDATES: &[&str] = &[
     r"C:\Windows\Fonts\SegUIVar.ttf",
     r"C:\Windows\Fonts\segoeui.ttf",
@@ -19,22 +22,37 @@ const MONOSPACE_FONT_CANDIDATES: &[&str] = &[
     r"C:\Windows\Fonts\consola.ttf",
 ];
 
-/// Returns the clamped outer card corner radius for `theme` (`4.0..=14.0` px).
+/// Returns the clamped outer card corner radius for `theme` (square `0.0` px in ArtCraft style).
 pub fn card_radius(theme: &ThemeConfig) -> f32 {
-    theme.border_radius.clamp(4.0, 14.0)
+    let _ = theme;
+    0.0
 }
 
-/// Returns the widget/button corner radius scaled from [`card_radius`] (`4.0..=8.0` px, `6.0` at default `10.0`).
+/// Returns the widget/button corner radius (square `0.0` px in ArtCraft style).
 #[allow(dead_code)]
 pub fn widget_radius(theme: &ThemeConfig) -> f32 {
-    (card_radius(theme) * 0.6).clamp(4.0, 8.0)
+    let _ = theme;
+    0.0
 }
 
-/// Attempts to load native Windows proportional and monospace fonts from disk,
-/// prepending them to `FontDefinitions::default()` without panicking if missing.
+/// Installs the embedded ArtCraft typography (`Figtree` + `GeistMono`) with native Windows fallbacks.
 pub fn install_native_fonts(ctx: &egui::Context) {
-    let fonts =
+    let mut fonts =
         build_native_font_definitions(PROPORTIONAL_FONT_CANDIDATES, MONOSPACE_FONT_CANDIDATES);
+    fonts.font_data.insert(
+        "figtree".to_owned(),
+        Arc::new(FontData::from_static(FIGTREE_FONT_BYTES)),
+    );
+    fonts.font_data.insert(
+        "geist_mono".to_owned(),
+        Arc::new(FontData::from_static(GEIST_MONO_FONT_BYTES)),
+    );
+    if let Some(list) = fonts.families.get_mut(&FontFamily::Proportional) {
+        list.insert(0, "figtree".to_owned());
+    }
+    if let Some(list) = fonts.families.get_mut(&FontFamily::Monospace) {
+        list.insert(0, "geist_mono".to_owned());
+    }
     ctx.set_fonts(fonts);
 }
 
@@ -136,27 +154,87 @@ pub struct Palette {
     pub focus: Color32,
 }
 
-/// Returns the active [`Palette`] for `theme.dark_mode`.
+/// Extended ArtCraft Launcher surface, border, and accent tokens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArtCraftTokens {
+    /// Top header bar fill (`#111216` dark / `#FFFFFF` light).
+    pub top_bar: Color32,
+    /// Sunken wells, inputs, badges, and nav rail (`#161920` dark / `#F7F8FA` light).
+    pub sunken: Color32,
+    /// Toolbar/control fill (`#1B1F27` dark / `#F7F8FA` light).
+    pub control: Color32,
+    /// Hover fill (`#222733` dark / `#EEF1F6` light).
+    pub hover: Color32,
+    /// Strong border on buttons/dialogs (`#404957` dark / `#C9D0DD` light).
+    pub line_strong: Color32,
+    /// Hovered control border (`#525D70` dark / `#AEB7C8` light).
+    pub hover_border: Color32,
+    /// Active segment / tab fill (`#1E222D` dark / `#FFFFFF` light).
+    pub segment_selected: Color32,
+    /// Brand accent indicator (`#5468FF` dark / `#3B55E6` light).
+    pub accent: Color32,
+    /// High-contrast solid primary CTA fill (`#4F5EFF` dark / `#3B55E6` light).
+    pub accent_fill: Color32,
+    /// Faint text / footer meta (`#7D8390` dark / `#6D717E` light).
+    pub faint: Color32,
+    /// Divider hairline (`#222630` dark / `#E7EBFA` light).
+    pub divider: Color32,
+}
+
+/// Returns the ArtCraft Launcher token set for `theme.dark_mode`.
+pub fn artcraft(theme: &ThemeConfig) -> ArtCraftTokens {
+    if theme.dark_mode {
+        ArtCraftTokens {
+            top_bar: Color32::from_rgb(0x11, 0x12, 0x16),
+            sunken: Color32::from_rgb(0x16, 0x19, 0x20),
+            control: Color32::from_rgb(0x1B, 0x1F, 0x27),
+            hover: Color32::from_rgb(0x22, 0x27, 0x33),
+            line_strong: Color32::from_rgb(0x40, 0x49, 0x57),
+            hover_border: Color32::from_rgb(0x52, 0x5D, 0x70),
+            segment_selected: Color32::from_rgb(0x1E, 0x22, 0x2D),
+            accent: Color32::from_rgb(0x54, 0x68, 0xFF),
+            accent_fill: Color32::from_rgb(0x4F, 0x5E, 0xFF),
+            faint: Color32::from_rgb(0x7D, 0x83, 0x90),
+            divider: Color32::from_rgb(0x22, 0x26, 0x30),
+        }
+    } else {
+        ArtCraftTokens {
+            top_bar: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+            sunken: Color32::from_rgb(0xF7, 0xF8, 0xFA),
+            control: Color32::from_rgb(0xF7, 0xF8, 0xFA),
+            hover: Color32::from_rgb(0xEE, 0xF1, 0xF6),
+            line_strong: Color32::from_rgb(0xC9, 0xD0, 0xDD),
+            hover_border: Color32::from_rgb(0xAE, 0xB7, 0xC8),
+            segment_selected: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+            accent: Color32::from_rgb(0x3B, 0x55, 0xE6),
+            accent_fill: Color32::from_rgb(0x3B, 0x55, 0xE6),
+            faint: Color32::from_rgb(0x6D, 0x71, 0x7E),
+            divider: Color32::from_rgb(0xE7, 0xEB, 0xF1),
+        }
+    }
+}
+
+/// Returns the active [`Palette`] for `theme.dark_mode` (ArtCraft Launcher palette).
 pub fn palette(theme: &ThemeConfig) -> Palette {
     if theme.dark_mode {
         Palette {
-            bg: Color32::from_rgb(0x1B, 0x1C, 0x1F),
-            surface: Color32::from_rgb(0x25, 0x27, 0x2B),
-            raised: Color32::from_rgb(0x2F, 0x32, 0x37),
-            outline: Color32::from_rgb(0x7D, 0x82, 0x8C),
-            text: Color32::from_rgb(0xEC, 0xED, 0xEF),
-            muted: Color32::from_rgb(0xA9, 0xAD, 0xB5),
-            focus: Color32::from_rgb(0x8A, 0xB0, 0xFF),
+            bg: Color32::from_rgb(0x0D, 0x0E, 0x11),
+            surface: Color32::from_rgb(0x14, 0x16, 0x1B),
+            raised: Color32::from_rgb(0x1B, 0x1F, 0x27),
+            outline: Color32::from_rgb(0x2B, 0x30, 0x39),
+            text: Color32::from_rgb(0xF2, 0xF3, 0xF5),
+            muted: Color32::from_rgb(0xA0, 0xA3, 0xAC),
+            focus: Color32::from_rgb(0x8E, 0xA2, 0xFF),
         }
     } else {
         Palette {
             bg: Color32::from_rgb(0xF5, 0xF6, 0xF8),
             surface: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-            raised: Color32::from_rgb(0xEA, 0xEC, 0xF0),
-            outline: Color32::from_rgb(0x7D, 0x82, 0x8C),
-            text: Color32::from_rgb(0x17, 0x18, 0x1B),
-            muted: Color32::from_rgb(0x5C, 0x60, 0x6A),
-            focus: Color32::from_rgb(0x2B, 0x6C, 0xE6),
+            raised: Color32::from_rgb(0xEE, 0xF1, 0xF6),
+            outline: Color32::from_rgb(0xD3, 0xD8, 0xE2),
+            text: Color32::from_rgb(0x1A, 0x1D, 0x24),
+            muted: Color32::from_rgb(0x5B, 0x5F, 0x69),
+            focus: Color32::from_rgb(0x3B, 0x55, 0xE6),
         }
     }
 }
@@ -179,21 +257,21 @@ pub fn semantic(theme: &ThemeConfig) -> SemanticColors {
     semantic_for_dark_mode(theme.dark_mode)
 }
 
-/// Returns [`SemanticColors`] for the given `dark_mode` boolean.
+/// Returns [`SemanticColors`] for the given `dark_mode` boolean (ArtCraft Launcher semantics).
 pub const fn semantic_for_dark_mode(dark_mode: bool) -> SemanticColors {
     if dark_mode {
         SemanticColors {
-            running: Color32::from_rgb(0x5B, 0xC9, 0x8C),
-            warn: Color32::from_rgb(0xE2, 0xA9, 0x3B),
-            danger: Color32::from_rgb(0xF0, 0x80, 0x7A),
-            focus: Color32::from_rgb(0x8A, 0xB0, 0xFF),
+            running: Color32::from_rgb(0x3F, 0xD6, 0xB8),
+            warn: Color32::from_rgb(0xFF, 0xBE, 0x4F),
+            danger: Color32::from_rgb(0xF5, 0x8F, 0x99),
+            focus: Color32::from_rgb(0x8E, 0xA2, 0xFF),
         }
     } else {
         SemanticColors {
-            running: Color32::from_rgb(0x15, 0x80, 0x3D),
-            warn: Color32::from_rgb(0xB4, 0x53, 0x09),
-            danger: Color32::from_rgb(0xB9, 0x1C, 0x1C),
-            focus: Color32::from_rgb(0x1D, 0x4E, 0xD8),
+            running: Color32::from_rgb(0x0A, 0x75, 0x63),
+            warn: Color32::from_rgb(0x9A, 0x61, 0x00),
+            danger: Color32::from_rgb(0xB4, 0x23, 0x35),
+            focus: Color32::from_rgb(0x2A, 0x44, 0xB8),
         }
     }
 }
@@ -223,29 +301,32 @@ pub fn build_visuals(theme: &ThemeConfig) -> Visuals {
     };
 
     let pal = palette(theme);
-    let widget_rounding = Rounding::same(4.0);
-    let rail_fill = if theme.dark_mode {
-        Color32::from_rgb(0x4A, 0x4E, 0x57)
-    } else {
-        Color32::from_rgb(0xC8, 0xCD, 0xD6)
-    };
-    let subtle_border = pal.outline.gamma_multiply(0.35);
+    let ac = artcraft(theme);
+    let widget_rounding = Rounding::ZERO;
+    let rail_fill = ac.sunken;
+    let subtle_border = pal.outline;
 
     visuals.dark_mode = theme.dark_mode;
     visuals.override_text_color = Some(pal.text);
     visuals.panel_fill = pal.surface;
     visuals.window_fill = pal.bg;
-    visuals.faint_bg_color = pal.raised;
+    visuals.faint_bg_color = ac.sunken;
     visuals.extreme_bg_color = pal.bg;
-    visuals.code_bg_color = pal.surface;
+    visuals.code_bg_color = ac.sunken;
     visuals.hyperlink_color = pal.focus;
     visuals.slider_trailing_fill = true;
 
-    visuals.window_rounding = Rounding::same(card_radius(theme));
+    visuals.window_rounding = Rounding::ZERO;
     visuals.menu_rounding = widget_rounding;
-    visuals.window_stroke = Stroke::new(1.0_f32, subtle_border);
+    visuals.window_stroke = Stroke::new(1.0_f32, ac.line_strong);
+    visuals.popup_shadow = egui::epaint::Shadow {
+        offset: Vec2::new(0.0, 8.0),
+        blur: 24.0,
+        spread: 0.0,
+        color: Color32::from_black_alpha(if theme.dark_mode { 140 } else { 36 }),
+    };
 
-    visuals.selection.bg_fill = pal.focus.gamma_multiply(0.35);
+    visuals.selection.bg_fill = ac.accent_fill.gamma_multiply(0.35);
     visuals.selection.stroke = Stroke::new(1.0_f32, pal.focus);
 
     visuals.widgets.noninteractive.bg_fill = pal.surface;
@@ -255,14 +336,14 @@ pub fn build_visuals(theme: &ThemeConfig) -> Visuals {
     visuals.widgets.noninteractive.rounding = widget_rounding;
 
     visuals.widgets.inactive.bg_fill = rail_fill;
-    visuals.widgets.inactive.weak_bg_fill = pal.surface;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, pal.outline);
+    visuals.widgets.inactive.weak_bg_fill = ac.control;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, ac.line_strong);
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, pal.text);
     visuals.widgets.inactive.rounding = widget_rounding;
 
-    visuals.widgets.hovered.bg_fill = pal.raised;
-    visuals.widgets.hovered.weak_bg_fill = pal.raised;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, pal.focus);
+    visuals.widgets.hovered.bg_fill = ac.hover;
+    visuals.widgets.hovered.weak_bg_fill = ac.hover;
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ac.hover_border);
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, pal.text);
     visuals.widgets.hovered.rounding = widget_rounding;
 
@@ -272,8 +353,8 @@ pub fn build_visuals(theme: &ThemeConfig) -> Visuals {
     visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, pal.text);
     visuals.widgets.active.rounding = widget_rounding;
 
-    visuals.widgets.open.bg_fill = pal.raised;
-    visuals.widgets.open.weak_bg_fill = pal.raised;
+    visuals.widgets.open.bg_fill = ac.segment_selected;
+    visuals.widgets.open.weak_bg_fill = ac.segment_selected;
     visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, pal.focus);
     visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, pal.text);
     visuals.widgets.open.rounding = widget_rounding;
@@ -322,10 +403,10 @@ pub fn apply_theme(ctx: &egui::Context, theme: &ThemeConfig) {
 
     style.spacing.scroll = egui::style::ScrollStyle {
         floating: false,
-        bar_width: 8.0,
+        bar_width: 4.0,
         handle_min_length: 28.0,
-        bar_inner_margin: 2.0,
-        bar_outer_margin: 2.0,
+        bar_inner_margin: 3.0,
+        bar_outer_margin: 3.0,
         ..Default::default()
     };
 
@@ -350,20 +431,20 @@ mod tests {
         let dark_pal = palette(&dark);
         assert!(dark_vis.dark_mode);
         assert!(dark_vis.slider_trailing_fill);
-        assert_eq!(dark_vis.window_fill, Color32::from_rgb(0x1B, 0x1C, 0x1F));
-        assert_eq!(dark_vis.panel_fill, Color32::from_rgb(0x25, 0x27, 0x2B));
+        assert_eq!(dark_vis.window_fill, Color32::from_rgb(0x0D, 0x0E, 0x11));
+        assert_eq!(dark_vis.panel_fill, Color32::from_rgb(0x14, 0x16, 0x1B));
         assert_eq!(
             dark_vis.selection.bg_fill,
-            dark_pal.focus.gamma_multiply(0.35)
+            artcraft(&dark).accent_fill.gamma_multiply(0.35)
         );
         assert_eq!(
             dark_vis.selection.stroke,
             Stroke::new(1.0_f32, dark_pal.focus)
         );
-        assert_eq!(dark_vis.menu_rounding, Rounding::same(4.0));
+        assert_eq!(dark_vis.menu_rounding, Rounding::ZERO);
         assert_eq!(
             dark_vis.widgets.inactive.bg_fill,
-            Color32::from_rgb(0x4A, 0x4E, 0x57)
+            Color32::from_rgb(0x16, 0x19, 0x20)
         );
 
         let light = ThemeConfig::clean_light();
@@ -378,16 +459,12 @@ mod tests {
     fn radius_hierarchy_clamps_cards_and_widgets() {
         let mut theme = ThemeConfig::obsidian_neon();
         theme.border_radius = 0.0;
-        assert_eq!(card_radius(&theme), 4.0);
-        assert_eq!(widget_radius(&theme), 4.0);
+        assert_eq!(card_radius(&theme), 0.0);
+        assert_eq!(widget_radius(&theme), 0.0);
 
         theme.border_radius = 10.0;
-        assert_eq!(card_radius(&theme), 10.0);
-        assert_eq!(widget_radius(&theme), 6.0);
-
-        theme.border_radius = 24.0;
-        assert_eq!(card_radius(&theme), 14.0);
-        assert_eq!(widget_radius(&theme), 8.0);
+        assert_eq!(card_radius(&theme), 0.0);
+        assert_eq!(widget_radius(&theme), 0.0);
     }
 
     #[test]
@@ -474,7 +551,7 @@ mod tests {
         apply_theme(&ctx, &theme);
         let style = ctx.style();
         assert!(!style.spacing.scroll.floating);
-        assert!((style.spacing.scroll.bar_width - 8.0).abs() < f32::EPSILON);
+        assert!((style.spacing.scroll.bar_width - 4.0).abs() < f32::EPSILON);
         assert!((style.spacing.scroll.handle_min_length - 28.0).abs() < f32::EPSILON);
     }
 
