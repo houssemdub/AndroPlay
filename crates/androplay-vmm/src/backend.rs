@@ -636,11 +636,11 @@ fn build_android_sdk_plan(
     args.push(format!("{}x{}", instance.width, instance.height));
 
     // Place `-netsim-args` at the very end as a single space-separated string per
-    // `emulator -help-netsim-args`. Upgrades netsimd from default 802.11g + legacy C libslirp FFI
-    // to 802.11ax + pure Rust native Slirp.
+    // `emulator -help-netsim-args`. Enables the pure Rust native Slirp engine with TokioHost
+    // while keeping default AP mode so resumed `default_boot` snapshots stay connected to Wi-Fi.
     if use_fast_netsim {
         args.push("-netsim-args".to_string());
-        args.push("--slirp-native --wifi-mode=ax --no-test-beacons".to_string());
+        args.push("--slirp-native --no-test-beacons".to_string());
     }
 
     let mut env = Vec::new();
@@ -661,6 +661,7 @@ fn build_android_sdk_plan(
         "MESA_SHADER_CACHE_MAX_SIZE".to_string(),
         format!("{}M", instance.graphics.gpu_cache_size_mb),
     ));
+    env.push(("QEMU_AUDIO_DAC_FIXED_FREQ".to_string(), "48000".to_string()));
     env.push((
         "ANDROID_EMU_ENABLE_VULKAN".to_string(),
         if use_vulkan {

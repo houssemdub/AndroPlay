@@ -449,7 +449,7 @@ pub fn apply_process_tuning(
 ) -> Result<()> {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{
-        OpenProcess, SetPriorityClass, SetProcessAffinityMask, HIGH_PRIORITY_CLASS,
+        OpenProcess, SetPriorityClass, SetProcessAffinityMask, ABOVE_NORMAL_PRIORITY_CLASS,
         NORMAL_PRIORITY_CLASS, PROCESS_QUERY_INFORMATION, PROCESS_SET_INFORMATION,
     };
 
@@ -487,8 +487,10 @@ pub fn apply_process_tuning(
         }
     }
 
+    // Use ABOVE_NORMAL instead of HIGH_PRIORITY_CLASS so VM threads never starve
+    // Windows audiodg.exe and cause crackling/static noise in headphones.
     let priority_class = if high_priority {
-        HIGH_PRIORITY_CLASS
+        ABOVE_NORMAL_PRIORITY_CLASS
     } else {
         NORMAL_PRIORITY_CLASS
     };
