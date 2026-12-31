@@ -266,16 +266,50 @@ pub fn find_main_window_by_pid(pid: u32) -> Option<isize> {
     }
 }
 
+/// Scores a candidate visible window for [`find_main_window_by_pid`].
+///
+/// Prefers unowned, non-toolwindow, titled windows (especially Android Emulator /
+/// QEMU display windows) over floating Qt toolbars or auxiliary palettes.
+fn score_window_candidate(
+    title: &str,
+    is_toolwindow: bool,
+    has_owner: bool,
+    width: i32,
+    height: i32,
+) -> Option<i64> {
+    if width <= 50 || height <= 50 {
+        return None;
+    }
+    let mut score: i64 = 0;
+    if !is_toolwindow {
+        score += 1_000_000_000;
+    }
+    if !has_owner {
+        score += 500_000_000;
+    }
+    if !title.is_empty() {
+        score += 500_000_000;
+    }
+    if title.contains("Android Emulator") || title.contains("QEMU") {
+        score += 500_000_000;
+    }
+    let area = (width as i64).saturating_mul(height as i64);
+    score += area.min(400_000_000);
+    Some(score)
+}
+
 #[cfg(windows)]
 fn find_visible_window_for_exact_pid(pid: u32) -> Option<isize> {
-    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowThreadProcessId, IsWindowVisible,
+        EnumWindows, GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextW,
+        GetWindowThreadProcessId, IsWindowVisible, GWL_EXSTYLE, GW_OWNER, WS_EX_TOOLWINDOW,
     };
 
     struct SearchState {
         target_pid: u32,
-        hwnd: isize,
+        best_hwnd: isize,
+        best_score: i64,
     }
 
     unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -285,22 +319,54 @@ fn find_visible_window_for_exact_pid(pid: u32) -> Option<isize> {
         }
         let mut window_pid: u32 = 0;
         GetWindowThreadProcessId(hwnd, &mut window_pid);
-        if window_pid == state.target_pid {
-            state.hwnd = hwnd as isize;
-            return 0;
+        if window_pid != state.target_pid {
+            return 1;
+        }
+
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        if GetWindowRect(hwnd, &mut rect) == 0 {
+            return 1;
+        }
+        let width = rect.right - rect.left;
+        let height = rect.bottom - rect.top;
+
+        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        let is_toolwindow = (ex_style & WS_EX_TOOLWINDOW) != 0;
+        let has_owner = !GetWindow(hwnd, GW_OWNER).is_null();
+
+        let mut title_buf = [0u16; 256];
+        let len = GetWindowTextW(hwnd, title_buf.as_mut_ptr(), title_buf.len() as i32);
+        let title = if len > 0 {
+            String::from_utf16_lossy(&title_buf[..len as usize])
+        } else {
+            String::new()
+        };
+
+        if let Some(score) = score_window_candidate(&title, is_toolwindow, has_owner, width, height)
+        {
+            if score > state.best_score {
+                state.best_score = score;
+                state.best_hwnd = hwnd as isize;
+            }
         }
         1
     }
 
     let mut state = SearchState {
         target_pid: pid,
-        hwnd: 0,
+        best_hwnd: 0,
+        best_score: i64::MIN,
     };
     unsafe {
         EnumWindows(Some(enum_proc), (&mut state as *mut SearchState) as LPARAM);
     }
-    if state.hwnd != 0 {
-        Some(state.hwnd)
+    if state.best_hwnd != 0 {
+        Some(state.best_hwnd)
     } else {
         None
     }
@@ -927,5 +993,24 @@ mod tests {
             .iter()
             .all(|m| m.work_rect.width > 0 && m.work_rect.height > 0));
         assert!(monitors.iter().any(|m| m.is_primary));
+    }
+
+    #[test]
+    fn score_window_candidate_prefers_emulator_display_over_toolbar() {
+        let toolbar = score_window_candidate("", true, true, 56, 700).unwrap();
+        let display = score_window_candidate(
+            "Android Emulator - Gaming_Dub_3:5554",
+            false,
+            false,
+            540,
+            960,
+        )
+        .unwrap();
+        assert!(display > toolbar);
+        // Even if the toolbar was stretched large, the titled unowned display window still wins.
+        let stretched_toolbar = score_window_candidate("", true, true, 1200, 1400).unwrap();
+        assert!(display > stretched_toolbar);
+        // Tiny helper windows are ignored.
+        assert!(score_window_candidate("", false, false, 16, 16).is_none());
     }
 }
