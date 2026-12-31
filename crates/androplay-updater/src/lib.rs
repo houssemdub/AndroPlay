@@ -111,10 +111,20 @@ pub fn parse_semver_triplet(raw: &str) -> Option<(u64, u64, u64)> {
 }
 
 /// Returns `true` when `latest` parses to a strictly higher `(major, minor, patch)`
-/// triplet than `current`.
+/// triplet than `current` (or upgrades a `-prerelease` to the matching stable release).
 pub fn is_newer_version(current: &str, latest: &str) -> bool {
+    let cur_is_pre = current
+        .trim()
+        .split('+')
+        .next()
+        .is_some_and(|s| s.contains('-'));
+    let lat_is_pre = latest
+        .trim()
+        .split('+')
+        .next()
+        .is_some_and(|s| s.contains('-'));
     match (parse_semver_triplet(current), parse_semver_triplet(latest)) {
-        (Some(cur), Some(lat)) => lat > cur,
+        (Some(cur), Some(lat)) => (lat, !lat_is_pre) > (cur, !cur_is_pre),
         _ => false,
     }
 }
@@ -124,6 +134,11 @@ pub fn is_newer_version(current: &str, latest: &str) -> bool {
 pub fn parse_github_release_json(json_str: &str) -> Result<ReleaseInfo> {
     let root: Value =
         serde_json::from_str(json_str).context("failed to parse GitHub release JSON")?;
+    if root.get("draft").and_then(Value::as_bool).unwrap_or(false) {
+        return Err(UpdaterError::Verification(
+            "GitHub release is a draft and cannot be installed".to_string(),
+        ));
+    }
     let tag_name = root
         .get("tag_name")
         .and_then(Value::as_str)
@@ -339,6 +354,17 @@ pub fn download_and_verify_update(
         .with_context(|| format!("failed to create update staging dir {}", dest_dir.display()))?;
     let dest_path = dest_dir.join(file_name);
 
+    if !msi
+        .download_url
+        .to_ascii_lowercase()
+        .starts_with("https://")
+    {
+        return Err(UpdaterError::Verification(format!(
+            "refusing to download update over non-HTTPS URL: {}",
+            msi.download_url
+        )));
+    }
+
     let response = ureq::get(&msi.download_url)
         .set("User-Agent", &format!("AndroPlay/{APP_VERSION}"))
         .timeout(Duration::from_secs(DOWNLOAD_TIMEOUT_SECS))
@@ -474,7 +500,9 @@ mod tests {
         assert!(is_newer_version("0.1.0", "v0.2.0"));
         assert!(is_newer_version("0.9.9", "1.0.0"));
         assert!(is_newer_version("1.2.3", "V1.2.4-rc1"));
+        assert!(is_newer_version("0.2.0-rc.1", "0.2.0"));
 
+        assert!(!is_newer_version("0.2.0", "0.2.0-rc.1"));
         assert!(!is_newer_version("0.2.0", "0.2.0"));
         assert!(!is_newer_version("v0.2.0", "0.2.0"));
         assert!(!is_newer_version("0.3.0", "0.2.9"));

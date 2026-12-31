@@ -269,7 +269,7 @@ impl AdbClient {
     fn dump_ui_xml(&self, serial: &str) -> Result<String> {
         self.shell(
             serial,
-            "uiautomator dump /sdcard/ap_ui.xml >/dev/null && cat /sdcard/ap_ui.xml",
+            "rm -f /sdcard/ap_ui.xml && uiautomator dump /sdcard/ap_ui.xml >/dev/null && cat /sdcard/ap_ui.xml",
         )
     }
 
@@ -335,9 +335,10 @@ impl AdbClient {
                 stderr
             )));
         }
-        if output.stdout.is_empty() {
+        const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+        if output.stdout.len() < PNG_MAGIC.len() || !output.stdout.starts_with(PNG_MAGIC) {
             return Err(AdbError::DeviceError(format!(
-                "adb screencap returned empty PNG payload for {serial}"
+                "adb screencap returned invalid or empty PNG payload for {serial}"
             )));
         }
 

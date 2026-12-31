@@ -227,7 +227,7 @@ impl AppConfig {
         Ok(parsed)
     }
 
-    /// Serializes `AppConfig` to TOML and writes it to `path`, creating parent
+    /// Serializes `AppConfig` to TOML and atomically writes it to `path`, creating parent
     /// directories as needed.
     pub fn save(&self, path: &Path) -> Result<()> {
         if let Some(parent) = path.parent() {
@@ -236,8 +236,18 @@ impl AppConfig {
             })?;
         }
         let encoded = toml::to_string_pretty(self).context("failed to serialize AppConfig")?;
-        fs::write(path, encoded)
-            .with_context(|| format!("failed to write config to {}", path.display()))?;
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("config.toml");
+        let tmp_path = path.with_file_name(format!(".{file_name}.{}.tmp", Uuid::new_v4()));
+        fs::write(&tmp_path, encoded)
+            .with_context(|| format!("failed to write temp config to {}", tmp_path.display()))?;
+        if let Err(err) = fs::rename(&tmp_path, path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err)
+                .with_context(|| format!("failed to replace config at {}", path.display()))?;
+        }
         Ok(())
     }
 }

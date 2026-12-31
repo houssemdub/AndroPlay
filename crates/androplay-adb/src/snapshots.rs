@@ -45,6 +45,14 @@ fn validate_snapshot_name(name: &str) -> Result<&str> {
             "snapshot name cannot be empty".to_string(),
         ));
     }
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        return Err(AdbError::InvalidInput(format!(
+            "snapshot name '{trimmed}' may only contain ASCII letters, digits, '.', '_', or '-'"
+        )));
+    }
     Ok(trimmed)
 }
 
@@ -116,5 +124,16 @@ OK
                 },
             ]
         );
+    }
+
+    #[test]
+    fn validate_snapshot_name_rejects_spaces_and_injection() {
+        assert_eq!(
+            validate_snapshot_name("snap_1.0-ok").unwrap(),
+            "snap_1.0-ok"
+        );
+        assert!(validate_snapshot_name("").is_err());
+        assert!(validate_snapshot_name("bad name").is_err());
+        assert!(validate_snapshot_name("bad\nkill").is_err());
     }
 }

@@ -122,6 +122,8 @@ fn render_nav_button(ui: &mut Ui, state: &mut AppState, tab: NavTab) {
             .clicked()
         {
             state.active_tab = tab;
+            state.show_instance_settings = false;
+            state.settings_draft = None;
         }
         return;
     }
@@ -146,6 +148,8 @@ fn render_nav_button(ui: &mut Ui, state: &mut AppState, tab: NavTab) {
     );
     if resp.clicked() {
         state.active_tab = tab;
+        state.show_instance_settings = false;
+        state.settings_draft = None;
     }
 }
 

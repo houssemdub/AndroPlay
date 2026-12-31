@@ -27,7 +27,7 @@ impl AndroPlayApp {
                 i.key_pressed(egui::Key::F11),
             )
         });
-        if esc {
+        if esc && !ctx.wants_keyboard_input() {
             if self.state.show_instance_settings {
                 self.state.show_instance_settings = false;
                 self.state.settings_draft = None;

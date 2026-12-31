@@ -34,10 +34,18 @@ pub fn collect_entries(
     for repo in config.repos.iter().filter(|r| r.enabled) {
         let loaded = if refresh {
             fetch_repo_entries(repo)
-        } else if let Some(cached) = load_cached_entries(repo.id)? {
-            Ok(cached)
         } else {
-            fetch_repo_entries(repo)
+            match load_cached_entries(repo.id) {
+                Ok(Some(cached)) => Ok(cached),
+                Ok(None) => fetch_repo_entries(repo),
+                Err(err) => {
+                    on_warning(format!(
+                        "corrupt cache for '{}', refetching: {err}",
+                        repo.name
+                    ));
+                    fetch_repo_entries(repo)
+                }
+            }
         };
         match loaded {
             Ok(entries) => all_entries.extend(entries),
@@ -106,7 +114,10 @@ pub fn download_verify_install(
     let downloaded = download_file_with_progress(url, dest_path, cancel, on_progress)
         .with_context(|| format!("failed to download {url}"))?;
     if let Some(expected) = expected_sha256.filter(|s| !s.trim().is_empty()) {
-        verify_sha256(&downloaded, expected)?;
+        if let Err(err) = verify_sha256(&downloaded, expected) {
+            let _ = std::fs::remove_file(&downloaded);
+            return Err(err.into());
+        }
     }
     Ok(install_bundle_via_adb(client, serial, &downloaded)?)
 }

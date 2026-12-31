@@ -403,11 +403,30 @@ impl InputDispatcher for PersistentAdbShellDispatcher {
 
 impl Drop for PersistentAdbShellDispatcher {
     fn drop(&mut self) {
-        {
+        let had_pending = {
             let mut guard = self.state.inner.lock().unwrap_or_else(|e| e.into_inner());
             guard.closed = true;
             guard.queue.retain(|item| !item.coalesceable);
+            let pending = !guard.queue.is_empty();
             self.state.cv.notify_all();
+            pending
+        };
+        // Give the worker a short window to flush non-coalesceable MotionAction::Up events
+        // so virtual fingers don't remain stuck DOWN on Android.
+        if had_pending {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
+            while std::time::Instant::now() < deadline {
+                let empty = self
+                    .state
+                    .inner
+                    .lock()
+                    .map(|g| g.queue.is_empty())
+                    .unwrap_or(true);
+                if empty {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
         }
         // Kill any stalled adb child process so a blocked write_all/flush unblocks immediately.
         if let Ok(mut child_guard) = self.state.active_child.lock() {

@@ -158,8 +158,33 @@ fn probe_windows_capabilities() -> (Vec<GpuAdapterInfo>, Vec<String>, u32, bool)
         let wide: Vec<u16> = "WinHvPlatform.dll\0".encode_utf16().collect();
         let module = LoadLibraryW(wide.as_ptr());
         if !module.is_null() {
+            type WhvGetCapabilityFn = unsafe extern "system" fn(
+                capability_code: u32,
+                capability_buffer: *mut std::ffi::c_void,
+                capability_buffer_size_in_bytes: u32,
+                written_size_in_bytes: *mut u32,
+            ) -> i32;
+            const WHV_CAPABILITY_CODE_HYPERVISOR_PRESENT: u32 = 0x0000_0000;
+            let proc = windows_sys::Win32::System::LibraryLoader::GetProcAddress(
+                module,
+                c"WHvGetCapability".as_ptr().cast(),
+            );
+            let present = if let Some(func) = proc {
+                let get_cap: WhvGetCapabilityFn = std::mem::transmute(func);
+                let mut hypervisor_present: i32 = 0;
+                let mut written: u32 = 0;
+                let hr = get_cap(
+                    WHV_CAPABILITY_CODE_HYPERVISOR_PRESENT,
+                    (&mut hypervisor_present as *mut i32).cast(),
+                    std::mem::size_of::<i32>() as u32,
+                    &mut written,
+                );
+                hr >= 0 && hypervisor_present != 0
+            } else {
+                false
+            };
             FreeLibrary(module);
-            true
+            present
         } else {
             false
         }

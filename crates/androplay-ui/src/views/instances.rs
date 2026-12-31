@@ -1059,7 +1059,7 @@ fn render_instance_settings_view(state: &mut AppState, ui: &mut Ui) {
 
     let pal = palette(&state.theme);
     let mut action = SettingsAction::None;
-    let custom_mode_id = ui.make_persistent_id(("perf_custom_selected", draft.id));
+    let custom_mode_id = egui::Id::new(("perf_custom_selected", draft.id));
 
     egui::TopBottomPanel::top("instance_settings_header_panel")
         .show_separator_line(false)
@@ -1205,7 +1205,7 @@ fn render_settings_performance(state: &mut AppState, ui: &mut Ui, draft: &mut In
     let physical_cores = state.host_info.physical_cores;
     let max_cores = (logical_cores as u32).max(1);
     let max_ram_gb = (state.host_info.total_ram_mb / 1024).clamp(4, 64) as u32;
-    let custom_mode_id = ui.make_persistent_id(("perf_custom_selected", draft.id));
+    let custom_mode_id = egui::Id::new(("perf_custom_selected", draft.id));
     let mut custom_selected = ui
         .ctx()
         .data(|d| d.get_temp::<bool>(custom_mode_id))

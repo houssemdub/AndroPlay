@@ -132,7 +132,7 @@ pub fn compute_full_height_rect(
     };
     let (w, h) = compute_aspect_fitted_size(max_w, max_h, gw, gh, true);
     let w_i32 = (w as i32).min(work_rect.width.max(1));
-    let h_i32 = work_rect.height.max(h as i32).min(work_rect.height.max(1));
+    let h_i32 = (h as i32).min(work_rect.height.max(1));
     let max_x = work_rect.x + (work_rect.width - w_i32).max(0);
     let x = match current_x {
         Some(cx) => cx.clamp(work_rect.x, max_x),
@@ -456,9 +456,26 @@ pub fn arrange_windows_grid(pids: &[u32]) -> Result<usize> {
             return Ok(0);
         }
 
-        let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
-        let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
-        let rects = compute_grid_rects(hwnds.len(), screen_w, screen_h);
+        let work_rect = enumerate_monitors()
+            .into_iter()
+            .find(|m| m.is_primary)
+            .map(|m| m.work_rect)
+            .unwrap_or_else(|| WindowRect {
+                x: 0,
+                y: 0,
+                width: unsafe { GetSystemMetrics(SM_CXSCREEN) },
+                height: unsafe { GetSystemMetrics(SM_CYSCREEN) },
+            });
+        let rects: Vec<WindowRect> =
+            compute_grid_rects(hwnds.len(), work_rect.width, work_rect.height)
+                .into_iter()
+                .map(|r| WindowRect {
+                    x: work_rect.x + r.x,
+                    y: work_rect.y + r.y,
+                    width: r.width,
+                    height: r.height,
+                })
+                .collect();
 
         let mut positioned = 0usize;
         for (hwnd_raw, rect) in hwnds.into_iter().zip(rects) {

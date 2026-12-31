@@ -34,6 +34,10 @@ impl AppState {
         if !exited.is_empty() {
             for (id, elapsed, exit_code) in exited {
                 self.pending_full_height.remove(&id);
+                self.borderless_instances.remove(&id);
+                self.efficiency_instances.remove(&id);
+                self.always_on_top_instances.remove(&id);
+                self.fullscreen_instances.remove(&id);
                 if let Some(inst) = self.config.instances.iter_mut().find(|i| i.id == id) {
                     inst.total_runtime_secs = inst.total_runtime_secs.saturating_add(elapsed);
                     let name = inst.name.clone();

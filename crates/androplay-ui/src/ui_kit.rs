@@ -106,8 +106,8 @@ fn primary_button_colors(theme: &ThemeConfig) -> (Color32, Color32, Color32, Col
     if theme.dark_mode {
         (
             ac.accent_fill,
-            Color32::from_rgb(0x5E, 0x6D, 0xFF),
-            Color32::from_rgb(0x41, 0x50, 0xE8),
+            Color32::from_rgb(0x43, 0x52, 0xEB),
+            Color32::from_rgb(0x36, 0x45, 0xD6),
             fg,
         )
     } else {
@@ -340,8 +340,9 @@ pub fn compact_gpu_label(gpu_name: &str) -> String {
         .replace("AMD Radeon ", "")
         .replace("Intel(R) ", "");
     let trimmed = cleaned.trim();
-    if trimmed.len() > 24 {
-        format!("{}…", &trimmed[..23])
+    if trimmed.chars().count() > 24 {
+        let prefix: String = trimmed.chars().take(23).collect();
+        format!("{prefix}…")
     } else {
         trimmed.to_string()
     }
@@ -503,6 +504,9 @@ mod tests {
     #[test]
     fn compact_gpu_label_strips_vendor_prefix() {
         assert_eq!(compact_gpu_label("NVIDIA GeForce RTX 3080"), "RTX 3080");
+        // Multi-byte UTF-8 boundary must not panic.
+        let utf8_name = "NVIDIA GeForce SuperGraphics™™™™™™™™™™™™™™™™";
+        assert!(compact_gpu_label(utf8_name).ends_with('…'));
     }
 
     #[test]

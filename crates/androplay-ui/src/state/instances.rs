@@ -93,6 +93,7 @@ impl AppState {
         let name = inst.name.clone();
         self.config.instances.push(inst);
         self.selected_instance = self.config.instances.len() - 1;
+        self.save_config();
         self.notify(StatusLevel::Success, format!("Created instance '{name}'"));
     }
 

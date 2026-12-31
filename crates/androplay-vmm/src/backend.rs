@@ -753,10 +753,8 @@ fn build_qemu_whpx_plan(
             interface_name,
             mac_address,
         } if !interface_name.trim().is_empty() => {
-            let netdev = format!(
-                "tap,id=net0,ifname={},script=no,downscript=no",
-                interface_name.trim()
-            );
+            let escaped_ifname = interface_name.trim().replace(',', ",,");
+            let netdev = format!("tap,id=net0,ifname={escaped_ifname},script=no,downscript=no");
             let dev = match mac_address
                 .as_deref()
                 .map(str::trim)

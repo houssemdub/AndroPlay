@@ -304,6 +304,11 @@ pub fn install_bundle_via_adb(
 
             let mut output = client.install_multiple_apks(serial, &extracted.apks)?;
             for (local_obb, remote_obb) in &extracted.obb_files {
+                if let Some((parent, _)) = remote_obb.rsplit_once('/') {
+                    if !parent.is_empty() && !parent.contains('\'') {
+                        let _ = client.shell(serial, &format!("mkdir -p '{parent}'"));
+                    }
+                }
                 let push_out = client.push_path(serial, local_obb, remote_obb)?;
                 if !push_out.is_empty() {
                     output.push('\n');
