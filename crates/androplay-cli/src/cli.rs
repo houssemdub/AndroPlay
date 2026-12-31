@@ -94,7 +94,7 @@ pub enum Commands {
     /// Create a Windows TAP network bridge adapter (installs TAP-Windows via winget if missing).
     CreateBridge {
         /// Name for the created TAP adapter.
-        #[arg(long, default_value = "AndroPlay TAP")]
+        #[arg(long, default_value = "AndroPlay-TAP")]
         name: String,
     },
 }
@@ -796,7 +796,7 @@ mod tests {
     fn parse_create_bridge_default_and_custom_name() {
         let def = Cli::try_parse_from(["androplay-cli", "create-bridge"]).unwrap();
         match def.command {
-            Commands::CreateBridge { name } => assert_eq!(name, "AndroPlay TAP"),
+            Commands::CreateBridge { name } => assert_eq!(name, "AndroPlay-TAP"),
             _ => panic!("expected CreateBridge"),
         }
 

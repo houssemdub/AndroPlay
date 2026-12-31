@@ -120,5 +120,5 @@ androplay-cli.exe update install --yes
 Creates a Windows TAP network bridge adapter (installing OpenVPN TAP-Windows via `winget` if `tapctl.exe` is not yet present).
 ```powershell
 androplay-cli.exe create-bridge
-androplay-cli.exe create-bridge --name "AndroPlay TAP"
+androplay-cli.exe create-bridge --name "AndroPlay-TAP"
 ```

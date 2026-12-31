@@ -122,14 +122,22 @@ impl InstanceManager {
 
         if let NetworkMode::BridgedTap { interface_name, .. } = &instance.network_mode {
             let trimmed = interface_name.trim();
-            if !trimmed.is_empty()
-                && !androplay_platform::enumerate_tap_adapters()
+            if !trimmed.is_empty() {
+                if instance.backend == BackendKind::AndroidSdk
+                    && trimmed.contains(char::is_whitespace)
+                {
+                    return Err(VmmError::MissingNetworkAdapter(format!(
+                        "Android SDK emulator `-wifi-tap` does not support spaces in adapter name '{trimmed}'. Click 'Create Bridge Adapter' to create 'AndroPlay-TAP', or switch Network to NAT (Default)."
+                    )));
+                }
+                if !androplay_platform::enumerate_tap_adapters()
                     .iter()
                     .any(|a| a.eq_ignore_ascii_case(trimmed))
-            {
-                return Err(VmmError::MissingNetworkAdapter(format!(
-                    "TAP/Bridge adapter '{trimmed}' was not found on this PC. Create it via Settings -> Performance -> Create Bridge Adapter (or `androplay-cli create-bridge`), or switch Network to NAT (Default)."
-                )));
+                {
+                    return Err(VmmError::MissingNetworkAdapter(format!(
+                        "TAP/Bridge adapter '{trimmed}' was not found on this PC. Create it via Settings -> Performance -> Create Bridge Adapter (or `androplay-cli create-bridge`), or switch Network to NAT (Default)."
+                    )));
+                }
             }
         }
 

@@ -1408,11 +1408,13 @@ fn render_settings_performance(state: &mut AppState, ui: &mut Ui, draft: &mut In
                     if ui
                         .add_enabled(!creating_tap, egui::Button::new(btn_label))
                         .on_hover_text(
-                            "Creates an 'AndroPlay TAP' bridged adapter (installs OpenVPN TAP-Windows via winget if needed).",
+                            "Creates an 'AndroPlay-TAP' bridged adapter (installs OpenVPN TAP-Windows via winget if needed).",
                         )
                         .clicked()
                     {
-                        let requested = if interface_name.trim().is_empty() {
+                        let requested = if interface_name.trim().is_empty()
+                            || interface_name.trim().contains(' ')
+                        {
                             androplay_platform::DEFAULT_TAP_ADAPTER_NAME.to_string()
                         } else {
                             interface_name.trim().to_string()

@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use crate::error::{bail, Result};
 use crate::hardware::enumerate_tap_adapters;
 
-/// Default name used when creating an AndroPlay TAP bridge adapter.
-pub const DEFAULT_TAP_ADAPTER_NAME: &str = "AndroPlay TAP";
+/// Default name used when creating an AndroPlay TAP bridge adapter (no spaces, for QEMU/emulator CLI compatibility).
+pub const DEFAULT_TAP_ADAPTER_NAME: &str = "AndroPlay-TAP";
 
 /// Validates a Windows network adapter name (non-empty, max 64 chars, `[A-Za-z0-9 _-]`).
 pub fn validate_adapter_name(name: &str) -> Result<&str> {
@@ -153,8 +153,8 @@ mod tests {
     #[test]
     fn validate_adapter_name_accepts_safe_names_and_rejects_metacharacters() {
         assert_eq!(
-            validate_adapter_name(" AndroPlay TAP ").unwrap(),
-            "AndroPlay TAP"
+            validate_adapter_name(" AndroPlay-TAP ").unwrap(),
+            "AndroPlay-TAP"
         );
         assert_eq!(validate_adapter_name("tap_0-br").unwrap(), "tap_0-br");
         assert!(validate_adapter_name("").is_err());
@@ -167,8 +167,8 @@ mod tests {
     #[test]
     fn format_tapctl_create_args_quotes_validated_name() {
         assert_eq!(
-            format_tapctl_create_args("AndroPlay TAP").unwrap(),
-            "create --name \"AndroPlay TAP\""
+            format_tapctl_create_args("AndroPlay-TAP").unwrap(),
+            "create --name \"AndroPlay-TAP\""
         );
         assert!(format_tapctl_create_args("bad;cmd").is_err());
     }
