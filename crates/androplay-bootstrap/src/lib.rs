@@ -17,6 +17,7 @@ use error::ResultExt;
 use androplay_vmm::{default_avd_root, generate_avd_config_ini, RuntimeDiscovery};
 
 const WINGET_QEMU_ID: &str = "SoftwareFreedomConservancy.QEMU";
+const WINGET_OPENVPN_ID: &str = "OpenVPNTechnologies.OpenVPN";
 
 /// Returns the AndroPlay-managed Android SDK directory (`%LOCALAPPDATA%\AndroPlay\sdk`).
 pub fn androplay_sdk_dir() -> PathBuf {
@@ -58,13 +59,12 @@ fn hide_console_window(command: &mut Command) {
     androplay_platform::apply_no_window(command);
 }
 
-/// Installs QEMU silently via `winget` and returns the command output on success.
-pub fn install_qemu_via_winget() -> Result<String> {
+fn install_winget_package(package_id: &str, label: &str) -> Result<String> {
     let mut cmd = Command::new("winget");
     cmd.args([
         "install",
         "--id",
-        WINGET_QEMU_ID,
+        package_id,
         "-e",
         "--accept-package-agreements",
         "--accept-source-agreements",
@@ -73,7 +73,7 @@ pub fn install_qemu_via_winget() -> Result<String> {
     hide_console_window(&mut cmd);
     let output = cmd
         .output()
-        .context("failed to execute winget to install QEMU")?;
+        .with_context(|| format!("failed to execute winget to install {label}"))?;
 
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -87,10 +87,43 @@ pub fn install_qemu_via_winget() -> Result<String> {
     }
 
     Ok(if stdout.is_empty() {
-        format!("Installed {WINGET_QEMU_ID} via winget.")
+        format!("Installed {package_id} via winget.")
     } else {
         stdout
     })
+}
+
+/// Installs QEMU silently via `winget` and returns the command output on success.
+pub fn install_qemu_via_winget() -> Result<String> {
+    install_winget_package(WINGET_QEMU_ID, "QEMU")
+}
+
+/// Installs OpenVPN TAP-Windows (`tapctl.exe`) silently via `winget`.
+pub fn install_tap_driver_via_winget() -> Result<String> {
+    install_winget_package(WINGET_OPENVPN_ID, "OpenVPN TAP-Windows")
+}
+
+/// Ensures a Windows TAP bridge adapter named `name` exists, installing OpenVPN TAP-Windows
+/// via `winget` if `tapctl.exe` is not yet present, then creating the adapter (with UAC prompt).
+pub fn ensure_tap_adapter(name: &str) -> Result<String> {
+    let target = if name.trim().is_empty() {
+        androplay_platform::DEFAULT_TAP_ADAPTER_NAME
+    } else {
+        androplay_platform::validate_adapter_name(name)?
+    };
+
+    if androplay_platform::enumerate_tap_adapters()
+        .iter()
+        .any(|existing| existing.eq_ignore_ascii_case(target))
+    {
+        return Ok(target.to_string());
+    }
+
+    if androplay_platform::find_tapctl_path().is_none() {
+        install_tap_driver_via_winget()?;
+    }
+
+    Ok(androplay_platform::create_tap_adapter(target)?)
 }
 
 /// Creates (if missing) and updates an AVD directory under `%USERPROFILE%\.android\avd\<name>.avd`,

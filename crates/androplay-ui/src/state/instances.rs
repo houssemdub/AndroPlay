@@ -96,6 +96,37 @@ impl AppState {
         self.notify(StatusLevel::Success, format!("Created instance '{name}'"));
     }
 
+    /// Creates a Windows TAP bridge adapter in the background (installing OpenVPN TAP-Windows
+    /// via `winget` first if `tapctl.exe` is missing) and refreshes `tap_adapters`.
+    pub fn create_tap_bridge_adapter(&mut self, name: String) {
+        if self.tap_create_rx.is_some() {
+            self.notify(
+                StatusLevel::Info,
+                "Bridge adapter creation is already in progress...",
+            );
+            return;
+        }
+        let target = if name.trim().is_empty() {
+            androplay_platform::DEFAULT_TAP_ADAPTER_NAME.to_string()
+        } else {
+            name.trim().to_string()
+        };
+        let (tx, rx) = mpsc::channel();
+        self.tap_create_rx = Some(rx);
+        self.notify(
+            StatusLevel::Info,
+            format!("Creating network bridge adapter '{target}' (UAC prompt may appear)..."),
+        );
+        std::thread::Builder::new()
+            .name("androplay-tap-create".to_string())
+            .spawn(move || {
+                let res =
+                    androplay_bootstrap::ensure_tap_adapter(&target).map_err(|e| e.to_string());
+                let _ = tx.send(res);
+            })
+            .ok();
+    }
+
     /// Re-scans host runtimes (`adb`, `emulator`, `qemu`, `crosvm`, `wsa`) and triggers async ADB refresh.
     pub fn refresh_runtimes_and_devices(&mut self) {
         self.runtimes = discover_runtimes();

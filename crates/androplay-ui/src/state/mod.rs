@@ -24,8 +24,8 @@ use androplay_bootstrap::{
 };
 use androplay_core::{
     delete_saved_accounts_file, format_duration_hms, AppConfig, AppearanceMode, BackendKind,
-    CpuAffinityMode, FleetSpec, FpsCap, GpuBackend, InstanceConfig, Orientation, SavedWindowBounds,
-    ThemeConfig,
+    CpuAffinityMode, FleetSpec, FpsCap, GpuBackend, InstanceConfig, NetworkMode, Orientation,
+    SavedWindowBounds, ThemeConfig,
 };
 use androplay_input::{
     archero2_default_profile, blank_portrait_preset, poll_all_xinput, GameInputProfile,
@@ -386,6 +386,8 @@ pub struct AppState {
     pub doctor_rx: Option<Receiver<(HostHardwareInfo, RuntimeDiscovery, DoctorReport)>>,
     /// Cached Windows network / TAP adapters for bridged networking selection.
     pub tap_adapters: Vec<String>,
+    /// Channel receiving background TAP/bridge adapter creation results.
+    pub tap_create_rx: Option<Receiver<Result<String, String>>>,
     /// Channel receiving background AVD disk clone results.
     pub avd_clone_rx: Option<Receiver<AvdCloneResult>>,
     /// Channel receiving background AVD bootstrap results before launch.
@@ -634,6 +636,7 @@ impl AppState {
             thumbnail_capture_rx: None,
             doctor_rx: None,
             tap_adapters: androplay_platform::enumerate_tap_adapters(),
+            tap_create_rx: None,
             avd_clone_rx: None,
             avd_bootstrap_rx: None,
             async_adb_rx: None,

@@ -332,3 +332,9 @@ pub(crate) fn cmd_down(config_path: &Path, file: &Path) -> Result<()> {
     );
     Ok(())
 }
+
+pub(crate) fn cmd_create_bridge(name: &str) -> Result<()> {
+    let created = androplay_bootstrap::ensure_tap_adapter(name)?;
+    println!("Bridge adapter ready: {created}");
+    Ok(())
+}

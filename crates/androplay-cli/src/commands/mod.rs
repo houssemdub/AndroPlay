@@ -32,6 +32,7 @@ pub fn dispatch(command: Commands, config_path: &Path) -> Result<()> {
         Commands::KeymapExport(args) => keymap::cmd_keymap_export(&args),
         Commands::Store { action } => store::cmd_store(&action),
         Commands::Update { action } => update::cmd_update(action),
+        Commands::CreateBridge { name } => instances::cmd_create_bridge(&name),
     }
 }
 

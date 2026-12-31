@@ -23,6 +23,9 @@ pub enum BootstrapError {
     /// Invalid path or state (e.g. missing source AVD or existing destination AVD).
     #[error("{0}")]
     InvalidState(String),
+    /// Platform helper error (e.g. TAP adapter creation).
+    #[error(transparent)]
+    Platform(#[from] androplay_platform::PlatformError),
 }
 
 /// Crate-local result alias using [`BootstrapError`].

@@ -252,6 +252,45 @@ impl AppState {
             }
         }
 
+        if let Some(rx) = self.tap_create_rx.as_ref() {
+            match rx.try_recv() {
+                Ok(Ok(adapter_name)) => {
+                    self.tap_create_rx = None;
+                    self.tap_adapters = androplay_platform::enumerate_tap_adapters();
+                    if let Some(draft) = self.settings_draft.as_mut() {
+                        if let NetworkMode::BridgedTap {
+                            ref mut interface_name,
+                            ..
+                        } = draft.network_mode
+                        {
+                            *interface_name = adapter_name.clone();
+                        }
+                    }
+                    self.notify(
+                        StatusLevel::Success,
+                        format!("Bridge adapter '{adapter_name}' is ready."),
+                    );
+                }
+                Ok(Err(err)) => {
+                    self.tap_create_rx = None;
+                    self.notify(
+                        StatusLevel::Error,
+                        format!("Failed to create bridge adapter: {err}"),
+                    );
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(250));
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.tap_create_rx = None;
+                    self.notify(
+                        StatusLevel::Error,
+                        "Bridge adapter worker disconnected unexpectedly.",
+                    );
+                }
+            }
+        }
+
         if let Some(rx) = self.doctor_rx.as_ref() {
             match rx.try_recv() {
                 Ok((host, runtimes, report)) => {

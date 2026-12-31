@@ -4,6 +4,7 @@ pub mod error;
 pub mod gpu_tuning;
 pub mod hardware;
 pub mod input;
+pub mod network;
 pub mod process;
 pub mod shell;
 pub mod theme;
@@ -19,6 +20,9 @@ pub use hardware::{
     HostHardwareInfo, JobObjectGuard,
 };
 pub use input::{is_vk_down, key_name_to_vk, send_vk, xinput_get_state, XInputRaw};
+pub use network::{
+    create_tap_adapter, find_tapctl_path, validate_adapter_name, DEFAULT_TAP_ADAPTER_NAME,
+};
 pub use process::{apply_no_window, no_window_command, CREATE_NO_WINDOW};
 pub use shell::{open_url, validate_web_url};
 pub use theme::detect_windows_dark_mode;

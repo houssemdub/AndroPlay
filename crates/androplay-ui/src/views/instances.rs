@@ -1393,12 +1393,32 @@ fn render_settings_performance(state: &mut AppState, ui: &mut Ui, draft: &mut In
                     if ui.button("Scan").clicked() {
                         state.tap_adapters = enumerate_tap_adapters();
                     }
+                    let creating_tap = state.tap_create_rx.is_some();
+                    let btn_label = if creating_tap {
+                        "Creating..."
+                    } else {
+                        "Create Bridge Adapter"
+                    };
+                    if ui
+                        .add_enabled(!creating_tap, egui::Button::new(btn_label))
+                        .on_hover_text(
+                            "Creates an 'AndroPlay TAP' bridged adapter (installs OpenVPN TAP-Windows via winget if needed).",
+                        )
+                        .clicked()
+                    {
+                        let requested = if interface_name.trim().is_empty() {
+                            androplay_platform::DEFAULT_TAP_ADAPTER_NAME.to_string()
+                        } else {
+                            interface_name.trim().to_string()
+                        };
+                        state.create_tap_bridge_adapter(requested);
+                    }
                 });
                 if state.tap_adapters.is_empty() && interface_name.trim().is_empty() {
                     let sem = crate::theme_apply::semantic(&state.theme);
                     ui.label(
                         RichText::new(
-                            "No TAP/Bridge adapter detected (install OpenVPN TAP-Windows or create a Windows Network Bridge). Empty interface falls back to NAT.",
+                            "No TAP/Bridge adapter detected. Click 'Create Bridge Adapter' to set one up automatically, or leave empty for NAT.",
                         )
                         .size(11.0)
                         .color(sem.warn),

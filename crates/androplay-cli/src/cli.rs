@@ -91,6 +91,12 @@ pub enum Commands {
         #[command(subcommand)]
         action: UpdateAction,
     },
+    /// Create a Windows TAP network bridge adapter (installs TAP-Windows via winget if missing).
+    CreateBridge {
+        /// Name for the created TAP adapter.
+        #[arg(long, default_value = "AndroPlay TAP")]
+        name: String,
+    },
 }
 
 /// Arguments for the `probe` subcommand.
@@ -783,6 +789,22 @@ mod tests {
                 action: UpdateAction::Install { yes },
             } => assert!(!yes),
             _ => panic!("expected Update Install"),
+        }
+    }
+
+    #[test]
+    fn parse_create_bridge_default_and_custom_name() {
+        let def = Cli::try_parse_from(["androplay-cli", "create-bridge"]).unwrap();
+        match def.command {
+            Commands::CreateBridge { name } => assert_eq!(name, "AndroPlay TAP"),
+            _ => panic!("expected CreateBridge"),
+        }
+
+        let custom =
+            Cli::try_parse_from(["androplay-cli", "create-bridge", "--name", "MyBridge"]).unwrap();
+        match custom.command {
+            Commands::CreateBridge { name } => assert_eq!(name, "MyBridge"),
+            _ => panic!("expected CreateBridge"),
         }
     }
 }
