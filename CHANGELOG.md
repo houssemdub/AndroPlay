@@ -9,6 +9,8 @@ All notable changes to **AndroPlay** are documented in this file.
   - Embedded `Figtree` and `GeistMono` variable fonts (`assets/fonts/`) and adopted the ArtCraft Dark (`#0d0e11` / `#14161b` / `#1b1f27`, `#4f5eff` accent) and Light (`#f5f6f8` / `#ffffff` / `#eef1f6`, `#3b55e6` accent) palettes with crisp `0px` square geometry, `1px` `StrokeKind::Inside` hairlines, and `2px` active underline/rail indicators across `theme_apply`, `ui_kit`, `top_bar`, `sidebar`, `status_bar`, and all 4 views while preserving WCAG >=4.5:1 contrast.
 
 ### Fixed (`2026-12-31`)
+- **Spawned Emulator Window Selection & Centering (`androplay-platform`, `androplay-ui`)**
+  - Updated `find_visible_window_for_exact_pid` (`score_window_candidate`) to prefer unowned, non-`WS_EX_TOOLWINDOW`, titled emulator/QEMU display windows over floating Qt toolbars, added `compute_centered_rect`, and wired `telemetry` + `apply_full_height_to_hwnd` / `apply_center_on_spawn_to_hwnd` so every launched instance always spawns centered on the primary screen work area (including horizontal centering for **Full Height**).
 - **TAP Adapter Creation Driver (`androplay-platform`)**
   - Updated `format_tapctl_create_args` to pass `--hwid root\tap0901` so `tapctl.exe create` installs the QEMU-compatible TAP-Windows V9 driver instead of `ovpn-dco`.
 

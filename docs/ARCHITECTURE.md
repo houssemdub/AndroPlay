@@ -48,7 +48,7 @@ bootstrap      vmm       input      store      updater
    - Indexes F-Droid (`v1`/`v2`), GitHub Releases, and custom JSON app catalogs, verifies SHA-256 digests, extracts `.xapk` bundles, and installs `.apk`/`.xapk` packages via ADB.
 
 5. **`androplay-ui`**
-   - Native GPU-accelerated `eframe`/`egui` Windows desktop application (`androplay.exe`) with centered startup, neutral graphite design system, and 4 focused tabs (**Instances**, **Controls**, **Apps**, **Settings**) plus unified **Instance Settings**.
+   - Native GPU-accelerated `eframe`/`egui` Windows desktop application (`androplay.exe`) with centered startup, ArtCraft-inspired `0px` square design system (`Figtree` / `GeistMono`), always-centered spawned instance windows (with optional **Full Height**), and 4 focused tabs (**Instances**, **Controls**, **Apps**, **Settings**) plus unified **Instance Settings**.
 
 6. **`androplay-cli`**
    - Scriptable `clap` CLI (`androplay-cli.exe`) for diagnostics (`doctor`), probing, `--json` listing, instance/fleet lifecycle (`up`/`down`/`ps`/`stop`), snapshots, APK installs, store search/install, and keymap export.
