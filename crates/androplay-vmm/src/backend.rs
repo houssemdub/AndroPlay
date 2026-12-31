@@ -291,8 +291,6 @@ impl InstanceManager {
             let instance_id = instance.id;
             let auto_opt_net = instance.auto_optimize_network;
             let fps_cap = instance.fps_cap;
-            let vsync = instance.vsync;
-            let graphics = instance.graphics.clone();
             let _ = std::thread::Builder::new()
                 .name("androplay-boot-tune".to_string())
                 .spawn(move || {
@@ -319,10 +317,12 @@ impl InstanceManager {
                                         ),
                                     }
                                 }
-                                for cmd in androplay_adb::build_fps_tweak_commands(fps_cap, vsync) {
-                                    let _ = adb.shell(&dev.serial, &cmd);
+                                if let Some(fps) = fps_cap.as_u32() {
+                                    let _ = adb.shell(
+                                        &dev.serial,
+                                        &format!("setprop debug.hwui.fps_limit {fps}"),
+                                    );
                                 }
-                                let _ = adb.apply_graphics_tweaks(&dev.serial, &graphics);
                                 break;
                             }
                         }
