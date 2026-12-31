@@ -107,21 +107,14 @@ impl AppState {
         hwnd: isize,
     ) -> std::result::Result<(), String> {
         let work_rect = self.primary_work_rect();
-        let (guest_w, guest_h, saved_x) = self
+        let (guest_w, guest_h) = self
             .config
             .instances
             .iter()
             .find(|i| i.id == id)
-            .map(|i| {
-                (
-                    i.width,
-                    i.height,
-                    i.window_bounds.as_ref().and_then(|b| b.x),
-                )
-            })
-            .unwrap_or((720, 1280, None));
-        let current_x = get_window_bounds(hwnd).ok().map(|r| r.x).or(saved_x);
-        let rect = compute_full_height_rect(work_rect, guest_w, guest_h, current_x);
+            .map(|i| (i.width, i.height))
+            .unwrap_or((720, 1280));
+        let rect = compute_full_height_rect(work_rect, guest_w, guest_h, None);
         set_window_rect(hwnd, rect).map_err(|e| e.to_string())?;
         self.window_resize_w = rect.width.to_string();
         self.window_resize_h = rect.height.to_string();
@@ -138,6 +131,29 @@ impl AppState {
             }
             self.persist_window_bounds_quiet();
         }
+        Ok(())
+    }
+
+    pub(super) fn apply_center_on_spawn_to_hwnd(
+        &mut self,
+        id: Uuid,
+        hwnd: isize,
+    ) -> std::result::Result<(), String> {
+        let work_rect = self.primary_work_rect();
+        let (fallback_w, fallback_h) = self
+            .config
+            .instances
+            .iter()
+            .find(|i| i.id == id)
+            .map(|i| ((i.width as i32) / 2, (i.height as i32) / 2))
+            .unwrap_or((540, 960));
+        let (cur_w, cur_h) = get_window_bounds(hwnd)
+            .map(|r| (r.width, r.height))
+            .unwrap_or((fallback_w, fallback_h));
+        let rect = androplay_platform::compute_centered_rect(work_rect, cur_w, cur_h);
+        set_window_rect(hwnd, rect).map_err(|e| e.to_string())?;
+        self.window_resize_w = rect.width.to_string();
+        self.window_resize_h = rect.height.to_string();
         Ok(())
     }
 

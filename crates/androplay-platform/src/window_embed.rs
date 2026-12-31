@@ -146,6 +146,22 @@ pub fn compute_full_height_rect(
     }
 }
 
+/// Computes a [`WindowRect`] centered inside `work_rect`, clamping dimensions so it fits cleanly.
+pub fn compute_centered_rect(work_rect: WindowRect, width: i32, height: i32) -> WindowRect {
+    let w = width.max(MIN_WINDOW_DIM as i32).min(work_rect.width.max(1));
+    let h = height
+        .max(MIN_WINDOW_DIM as i32)
+        .min(work_rect.height.max(1));
+    let x = work_rect.x + (work_rect.width - w).max(0) / 2;
+    let y = work_rect.y + (work_rect.height - h).max(0) / 2;
+    WindowRect {
+        x,
+        y,
+        width: w,
+        height: h,
+    }
+}
+
 /// Computes the exact [`WindowRect`] for `region` inside `work_rect`.
 pub fn compute_snap_rect(
     region: SnapRegion,
@@ -1012,5 +1028,26 @@ mod tests {
         assert!(display > stretched_toolbar);
         // Tiny helper windows are ignored.
         assert!(score_window_candidate("", false, false, 16, 16).is_none());
+    }
+
+    #[test]
+    fn compute_centered_rect_centers_and_clamps_to_work_rect() {
+        let work = WindowRect {
+            x: 0,
+            y: 40,
+            width: 1920,
+            height: 1000,
+        };
+        let centered = compute_centered_rect(work, 540, 960);
+        assert_eq!(centered.x, (1920 - 540) / 2);
+        assert_eq!(centered.y, 40 + (1000 - 960) / 2);
+        assert_eq!(centered.width, 540);
+        assert_eq!(centered.height, 960);
+
+        let oversized = compute_centered_rect(work, 3000, 2000);
+        assert_eq!(oversized.x, 0);
+        assert_eq!(oversized.y, 40);
+        assert_eq!(oversized.width, 1920);
+        assert_eq!(oversized.height, 1000);
     }
 }

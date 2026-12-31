@@ -78,12 +78,26 @@ impl AppState {
                     self.pending_full_height.remove(&id);
                     continue;
                 };
+                if started.elapsed() < Duration::from_millis(400) {
+                    ctx.request_repaint_after(Duration::from_millis(250));
+                    continue;
+                }
                 if let Some(hwnd) = find_main_window_by_pid(running.pid) {
                     self.pending_full_height.remove(&id);
-                    if let Err(err) = self.apply_full_height_to_hwnd(id, hwnd) {
-                        self.log(format!(
-                            "Failed to apply full-height window sizing for {id}: {err}"
-                        ));
+                    let want_full_height = self
+                        .config
+                        .instances
+                        .iter()
+                        .find(|i| i.id == id)
+                        .and_then(|i| i.window_bounds.as_ref())
+                        .is_some_and(|b| b.full_height);
+                    let res = if want_full_height {
+                        self.apply_full_height_to_hwnd(id, hwnd)
+                    } else {
+                        self.apply_center_on_spawn_to_hwnd(id, hwnd)
+                    };
+                    if let Err(err) = res {
+                        self.log(format!("Failed to position spawned window for {id}: {err}"));
                     }
                 } else {
                     ctx.request_repaint_after(Duration::from_millis(250));
