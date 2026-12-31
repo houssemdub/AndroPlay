@@ -53,6 +53,40 @@ pub struct RunningInstance {
     /// Monotonic host instant when the process was started; `None` after deserialization.
     #[serde(skip)]
     pub started_instant: Option<std::time::Instant>,
+    /// Forwarded host TCP port mapped to guest ADB `:5555` (for `QemuWhpx` NAT mode).
+    #[serde(default)]
+    pub adb_port: Option<u16>,
+    /// Localhost QMP control TCP port (for graceful `system_powerdown` on `QemuWhpx`).
+    #[serde(default)]
+    pub qmp_port: Option<u16>,
+}
+
+fn pick_free_tcp_port() -> Option<u16> {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).ok()?;
+    listener.local_addr().ok().map(|a| a.port())
+}
+
+/// Sends a best-effort QMP `system_powerdown` command to a running QEMU instance.
+fn qmp_system_powerdown(qmp_port: u16) -> std::io::Result<()> {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::{SocketAddr, TcpStream};
+    use std::time::Duration;
+
+    let addr = SocketAddr::from(([127, 0, 0, 1], qmp_port));
+    let stream = TcpStream::connect_timeout(&addr, Duration::from_millis(500))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut writer = stream;
+    let mut line = String::new();
+    let _ = reader.read_line(&mut line);
+    writer.write_all(b"{\"execute\":\"qmp_capabilities\"}\r\n")?;
+    writer.flush()?;
+    line.clear();
+    let _ = reader.read_line(&mut line);
+    writer.write_all(b"{\"execute\":\"system_powerdown\"}\r\n")?;
+    writer.flush()?;
+    Ok(())
 }
 
 impl RunningInstance {
@@ -135,7 +169,22 @@ impl InstanceManager {
             }
         }
 
-        let plan = build_launch_plan(instance, discovery)?;
+        let (allocated_adb_port, allocated_qmp_port) = if instance.backend == BackendKind::QemuWhpx
+        {
+            (pick_free_tcp_port(), pick_free_tcp_port())
+        } else {
+            (None, None)
+        };
+        let plan = if instance.backend == BackendKind::QemuWhpx {
+            build_qemu_whpx_plan_with_ports(
+                instance,
+                discovery,
+                allocated_adb_port,
+                allocated_qmp_port,
+            )?
+        } else {
+            build_launch_plan(instance, discovery)?
+        };
         if let Err(err) = androplay_platform::gpu_tuning::set_windows_gpu_preference(
             &plan.program,
             instance.graphics.gpu_power_mode,
@@ -289,6 +338,8 @@ impl InstanceManager {
             backend: instance.backend,
             started_at: Utc::now().to_rfc3339(),
             started_instant: Some(std::time::Instant::now()),
+            adb_port: allocated_adb_port,
+            qmp_port: allocated_qmp_port,
         };
 
         self.processes.insert(
@@ -312,11 +363,28 @@ impl InstanceManager {
         };
         managed.alive_flag.store(false, Ordering::Release);
 
+        // Attempt graceful QEMU QMP `system_powerdown` before force-killing.
+        if let Some(qmp_port) = managed.info.qmp_port {
+            if let Err(err) = qmp_system_powerdown(qmp_port) {
+                warn!(instance_id = %instance_id, qmp_port, error = %err, "QMP powerdown failed");
+            } else {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(2500);
+                while std::time::Instant::now() < deadline {
+                    if let Ok(Some(_)) = managed.child.try_wait() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(120));
+                }
+            }
+        }
+
         #[cfg(windows)]
         {
-            let _ = androplay_platform::no_window_command("taskkill")
-                .args(["/F", "/T", "/PID", &managed.info.pid.to_string()])
-                .output();
+            if !matches!(managed.child.try_wait(), Ok(Some(_))) {
+                let _ = androplay_platform::no_window_command("taskkill")
+                    .args(["/F", "/T", "/PID", &managed.info.pid.to_string()])
+                    .output();
+            }
         }
 
         if let Err(err) = managed.child.kill() {
@@ -708,6 +776,15 @@ fn build_qemu_whpx_plan(
     instance: &InstanceConfig,
     discovery: &RuntimeDiscovery,
 ) -> Result<LaunchPlan> {
+    build_qemu_whpx_plan_with_ports(instance, discovery, Some(5555), None)
+}
+
+fn build_qemu_whpx_plan_with_ports(
+    instance: &InstanceConfig,
+    discovery: &RuntimeDiscovery,
+    adb_port: Option<u16>,
+    qmp_port: Option<u16>,
+) -> Result<LaunchPlan> {
     let program = discovery
         .qemu_path
         .clone()
@@ -719,7 +796,8 @@ fn build_qemu_whpx_plan(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or("android.qcow2");
 
-    let format = if disk_image.ends_with(".img") || disk_image.ends_with(".raw") {
+    let lower_disk = disk_image.to_ascii_lowercase();
+    let format = if lower_disk.ends_with(".img") || lower_disk.ends_with(".raw") {
         "raw"
     } else {
         "qcow2"
@@ -729,6 +807,8 @@ fn build_qemu_whpx_plan(
         || matches!(instance.gpu, GpuBackend::VirtioGpu | GpuBackend::VulkanHost);
 
     let mut args = vec![
+        "-machine".to_string(),
+        "q35".to_string(),
         "-accel".to_string(),
         "whpx".to_string(),
         "-cpu".to_string(),
@@ -737,6 +817,16 @@ fn build_qemu_whpx_plan(
         instance.cpu_cores.to_string(),
         "-m".to_string(),
         instance.ram_mb.to_string(),
+        "-device".to_string(),
+        "qemu-xhci".to_string(),
+        "-device".to_string(),
+        "usb-tablet".to_string(),
+        "-audiodev".to_string(),
+        "dsound,id=snd0".to_string(),
+        "-device".to_string(),
+        "ich9-intel-hda".to_string(),
+        "-device".to_string(),
+        "hda-output,audiodev=snd0".to_string(),
         "-vga".to_string(),
         if gl_gpu { "none" } else { "virtio" }.to_string(),
         "-display".to_string(),
@@ -746,6 +836,11 @@ fn build_qemu_whpx_plan(
     if gl_gpu {
         args.push("-device".to_string());
         args.push("virtio-gpu-gl-pci".to_string());
+    }
+
+    if let Some(qmp) = qmp_port {
+        args.push("-qmp".to_string());
+        args.push(format!("tcp:127.0.0.1:{qmp},server=on,wait=off"));
     }
 
     let (netdev_arg, net_device_arg) = match &instance.network_mode {
@@ -765,10 +860,13 @@ fn build_qemu_whpx_plan(
             };
             (netdev, dev)
         }
-        _ => (
-            "user,id=net0".to_string(),
-            "virtio-net-pci,netdev=net0".to_string(),
-        ),
+        _ => {
+            let port = adb_port.unwrap_or(5555);
+            (
+                format!("user,id=net0,hostfwd=tcp:127.0.0.1:{port}-:5555"),
+                "virtio-net-pci,netdev=net0".to_string(),
+            )
+        }
     };
 
     let escaped_disk = disk_image.replace(',', ",,");
@@ -898,6 +996,8 @@ mod tests {
             backend: BackendKind::QemuWhpx,
             started_at: started.to_rfc3339(),
             started_instant: None,
+            adb_port: None,
+            qmp_port: None,
         };
         let json = serde_json::to_string(&info).unwrap();
         let back: RunningInstance = serde_json::from_str(&json).unwrap();
@@ -913,6 +1013,8 @@ mod tests {
             backend: BackendKind::QemuWhpx,
             started_at: Utc::now().to_rfc3339(),
             started_instant: Some(std::time::Instant::now()),
+            adb_port: None,
+            qmp_port: None,
         };
         assert!(info.elapsed_secs() < 5);
     }

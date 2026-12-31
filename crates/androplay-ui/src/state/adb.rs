@@ -231,12 +231,25 @@ impl AppState {
         }
 
         let Some(path) = rfd::FileDialog::new()
-            .add_filter("Android Package", &["apk", "xapk"])
+            .add_filter("Android Package", &["apk", "xapk", "apkm", "zip"])
             .pick_file()
         else {
             return;
         };
 
+        self.install_bundle_path(path);
+    }
+
+    /// Installs a local `.apk` / `.xapk` / `.apkm` / `.zip` bundle onto the active ADB device
+    /// in the background (reused by both the file picker and global drag-and-drop).
+    pub fn install_bundle_path(&mut self, path: std::path::PathBuf) {
+        if self.store_install_rx.is_some() {
+            self.notify(
+                StatusLevel::Warning,
+                "An installation is already in progress.",
+            );
+            return;
+        }
         let Some((client, serial)) = self.online_adb_client("install package") else {
             return;
         };
@@ -246,10 +259,12 @@ impl AppState {
             .and_then(|n| n.to_str())
             .map(str::to_owned)
             .unwrap_or_else(|| path.display().to_string());
-        let is_xapk = path
+        let is_bundle = path
             .extension()
             .and_then(|e| e.to_str())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("xapk"));
+            .is_some_and(|ext| {
+                matches!(ext.to_ascii_lowercase().as_str(), "xapk" | "apkm" | "zip")
+            });
 
         let (tx, rx) = mpsc::channel();
         self.store_install_rx = Some(rx);
@@ -261,7 +276,7 @@ impl AppState {
         std::thread::Builder::new()
             .name("androplay-apk-install".to_string())
             .spawn(move || {
-                let res = if is_xapk {
+                let res = if is_bundle {
                     install_bundle_via_adb(&client, &serial, &path).map_err(|err| err.to_string())
                 } else {
                     client

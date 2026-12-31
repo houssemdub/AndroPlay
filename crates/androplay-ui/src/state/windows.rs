@@ -3,6 +3,32 @@
 use super::*;
 
 impl AppState {
+    /// Tiles all visible running instance windows into a non-overlapping grid on the
+    /// primary monitor's work area.
+    pub fn tile_running_instances(&mut self) {
+        let pids: Vec<u32> = self
+            .instance_manager
+            .active_instances()
+            .into_iter()
+            .map(|r| r.pid)
+            .collect();
+        if pids.is_empty() {
+            self.notify(StatusLevel::Info, "No running instances to tile.");
+            return;
+        }
+        match androplay_platform::arrange_windows_grid(&pids) {
+            Ok(0) => self.notify(
+                StatusLevel::Warning,
+                "Could not find any visible emulator windows to tile.",
+            ),
+            Ok(count) => self.notify(
+                StatusLevel::Success,
+                format!("Tiled {count} running instance window(s)."),
+            ),
+            Err(err) => self.notify(StatusLevel::Error, format!("Failed to tile windows: {err}")),
+        }
+    }
+
     /// Re-enumerates connected host display monitors and their usable work areas.
     pub fn refresh_monitors(&mut self) {
         self.monitors = enumerate_monitors();

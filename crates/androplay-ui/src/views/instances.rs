@@ -149,6 +149,16 @@ fn render_instances_header(state: &mut AppState, ui: &mut Ui) {
             });
 
             ui.add_space(8.0);
+            if !state.cached_running.is_empty()
+                && ui
+                    .button("Tile running")
+                    .on_hover_text("Arrange running instance windows into a grid")
+                    .clicked()
+            {
+                state.tile_running_instances();
+            }
+
+            ui.add_space(8.0);
             if !state.instance_search.is_empty()
                 && ui.small_button("×").on_hover_text("Clear search").clicked()
             {

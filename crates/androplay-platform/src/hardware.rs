@@ -658,12 +658,110 @@ impl JobObjectGuard {
     }
 }
 
-/// Toggles background efficiency (idle priority class) for a running Windows process.
+/// Returns the PID owning the current foreground window on Windows, or `None` if unavailable.
+#[cfg(windows)]
+pub fn foreground_window_pid() -> Option<u32> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowThreadProcessId,
+    };
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.is_null() {
+        return None;
+    }
+    let mut pid: u32 = 0;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, &mut pid);
+    }
+    if pid != 0 {
+        Some(pid)
+    } else {
+        None
+    }
+}
+
+/// Returns the PID owning the current foreground window (non-Windows stub).
+#[cfg(not(windows))]
+pub fn foreground_window_pid() -> Option<u32> {
+    None
+}
+
+/// Toggles Windows 11 EcoQoS (`ProcessPowerThrottling` / `EXECUTION_SPEED`) on `pid`.
+///
+/// When `enable_eco_qos` is `true`, Windows schedules the process on efficiency cores
+/// at lower power/clock without starving critical OS services like `audiodg.exe`.
+#[cfg(windows)]
+pub fn set_process_power_throttling(pid: u32, enable_eco_qos: bool) -> Result<()> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, ProcessPowerThrottling, SetProcessInformation, PROCESS_SET_INFORMATION,
+    };
+
+    #[repr(C)]
+    struct ProcessPowerThrottlingState {
+        version: u32,
+        control_mask: u32,
+        state_mask: u32,
+    }
+    const PROCESS_POWER_THROTTLING_CURRENT_VERSION: u32 = 1;
+    const PROCESS_POWER_THROTTLING_EXECUTION_SPEED: u32 = 0x1;
+
+    if pid == 0 {
+        bail!("cannot set power throttling on system idle process (pid 0)");
+    }
+
+    let handle = unsafe { OpenProcess(PROCESS_SET_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        let err = std::io::Error::last_os_error();
+        return Err(err).with_context(|| format!("OpenProcess failed for pid {pid}"));
+    }
+
+    struct HandleGuard(windows_sys::Win32::Foundation::HANDLE);
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+    let _guard = HandleGuard(handle);
+
+    let state = ProcessPowerThrottlingState {
+        version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        control_mask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        state_mask: if enable_eco_qos {
+            PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+        } else {
+            0
+        },
+    };
+    let ok = unsafe {
+        SetProcessInformation(
+            handle,
+            ProcessPowerThrottling,
+            (&state as *const ProcessPowerThrottlingState).cast(),
+            std::mem::size_of::<ProcessPowerThrottlingState>() as u32,
+        )
+    };
+    if ok == 0 {
+        let err = std::io::Error::last_os_error();
+        return Err(err)
+            .with_context(|| format!("SetProcessInformation(EcoQoS) failed for pid {pid}"));
+    }
+    Ok(())
+}
+
+/// Toggles Windows 11 EcoQoS power throttling (non-Windows stub).
+#[cfg(not(windows))]
+pub fn set_process_power_throttling(_pid: u32, _enable_eco_qos: bool) -> Result<()> {
+    Ok(())
+}
+
+/// Toggles background efficiency (EcoQoS + priority class) for a running Windows process.
 #[cfg(windows)]
 pub fn set_background_efficiency(pid: u32, enabled: bool) -> Result<()> {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{
-        OpenProcess, SetPriorityClass, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS,
+        OpenProcess, SetPriorityClass, BELOW_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS,
         PROCESS_SET_INFORMATION,
     };
 
@@ -688,7 +786,7 @@ pub fn set_background_efficiency(pid: u32, enabled: bool) -> Result<()> {
     let _guard = HandleGuard(handle);
 
     let priority_class = if enabled {
-        IDLE_PRIORITY_CLASS
+        BELOW_NORMAL_PRIORITY_CLASS
     } else {
         NORMAL_PRIORITY_CLASS
     };
@@ -697,6 +795,9 @@ pub fn set_background_efficiency(pid: u32, enabled: bool) -> Result<()> {
         let err = std::io::Error::last_os_error();
         return Err(err).with_context(|| format!("SetPriorityClass failed for pid {pid}"));
     }
+
+    // Best-effort EcoQoS throttling (older Windows 10 builds may reject it).
+    let _ = set_process_power_throttling(pid, enabled);
 
     Ok(())
 }

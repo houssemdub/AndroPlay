@@ -119,6 +119,21 @@ impl eframe::App for AndroPlayApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
 
+        let dropped_bundle = ctx.input(|i| {
+            i.raw.dropped_files.iter().find_map(|f| {
+                let p = f.path.as_ref()?;
+                let ext = p.extension()?.to_str()?.to_ascii_lowercase();
+                if matches!(ext.as_str(), "apk" | "xapk" | "apkm" | "zip") {
+                    Some(p.clone())
+                } else {
+                    None
+                }
+            })
+        });
+        if let Some(path) = dropped_bundle {
+            self.state.install_bundle_path(path);
+        }
+
         top_bar::render_top_bar(&mut self.state, ctx);
         sidebar::render_sidebar(&mut self.state, ctx);
         status_bar::render_status_bar(&mut self.state, ctx);

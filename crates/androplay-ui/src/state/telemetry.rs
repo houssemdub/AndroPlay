@@ -108,6 +108,25 @@ impl AppState {
                 ctx.request_repaint_after(Duration::from_millis(300));
             }
         }
+
+        // Dynamic foreground/background EcoQoS scheduler when 2+ instances are running.
+        let active = self.instance_manager.active_instances();
+        if active.len() >= 2 {
+            let fg_pid = androplay_platform::foreground_window_pid();
+            let last_id = egui::Id::new("androplay_auto_eco_last_fg");
+            let prev_fg = ctx.data(|d| d.get_temp::<Option<u32>>(last_id)).flatten();
+            if fg_pid != prev_fg {
+                ctx.data_mut(|d| d.insert_temp(last_id, fg_pid));
+                for running in active {
+                    if self.efficiency_instances.contains(&running.instance_id) {
+                        continue;
+                    }
+                    let is_focused = fg_pid.is_some_and(|pid| pid == running.pid);
+                    let _ =
+                        androplay_platform::set_process_power_throttling(running.pid, !is_focused);
+                }
+            }
+        }
     }
 
     /// Polls background worker channels (such as QEMU `winget` install) and active keymapper repaints.

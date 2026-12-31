@@ -24,6 +24,10 @@ All notable changes to **AndroPlay** are documented in this file.
   - Updated `format_tapctl_create_args` to pass `--hwid root\tap0901` so `tapctl.exe create` installs the QEMU-compatible TAP-Windows V9 driver instead of `ovpn-dco`.
 
 ### Added (`2026-12-31`)
+- **Standalone `QemuWhpx` Polish, EcoQoS Scheduler, Tile Running & Drag-and-Drop Install (`platform`, `vmm`, `ui`)**
+  - Upgraded `build_qemu_whpx_plan_with_ports` with `-machine q35`, `-device qemu-xhci`, `-device usb-tablet`, `-audiodev dsound,id=snd0`, `-device ich9-intel-hda`, `-device hda-output,audiodev=snd0`, dynamic NAT `hostfwd=tcp:127.0.0.1:<adb_port>-:5555`, case-insensitive `.img`/`.raw` detection, and `-qmp tcp:127.0.0.1:<qmp_port>,server=on,wait=off` with graceful QMP `system_powerdown` in `stop_instance`.
+  - Added `foreground_window_pid` and `set_process_power_throttling` (Windows 11 EcoQoS `ProcessPowerThrottling`) in `androplay-platform`, wired into `set_background_efficiency` (replacing `IDLE_PRIORITY_CLASS` with `BELOW_NORMAL_PRIORITY_CLASS` + EcoQoS) and a dynamic foreground/background scheduler in `poll_telemetry` when 2+ instances are running.
+  - Added a 1-click **Tile running** button in the Instances header (`tile_running_instances` -> `arrange_windows_grid`) and global drag-and-drop `.apk`/`.xapk`/`.apkm`/`.zip` installation (`install_bundle_path`).
 - **Full-Height Instance Window & Launch Diagnostics (`androplay-core`, `androplay-platform`, `androplay-vmm`, `androplay-ui`)**
   - Added `SavedWindowBounds.full_height`, `compute_full_height_rect` / `set_window_rect`, a **Full Height** pill in the instance Window controls, and **Open with full screen height** under **Instance Settings -> Display** (automatically applied once the spawned emulator window appears).
   - Set `Stdio::null()` on spawned VM child `stdin` in `InstanceManager::launch_instance` and added `take_recently_exited_detailed()` so early/non-zero instance exits surface an actionable error banner pointing to `%LOCALAPPDATA%\AndroPlay\logs\<id>.log`.
