@@ -263,7 +263,7 @@ mod tests {
             assert!(sdk_plan
                 .args
                 .windows(2)
-                .any(|w| w == ["-netsim-args", "--slirp-native --no-test-beacons"]));
+                .any(|w| w == ["-netsim-args", "--no-test-beacons"]));
         } else {
             assert!(sdk_plan
                 .args

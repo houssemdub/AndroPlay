@@ -636,11 +636,11 @@ fn build_android_sdk_plan(
     args.push(format!("{}x{}", instance.width, instance.height));
 
     // Place `-netsim-args` at the very end as a single space-separated string per
-    // `emulator -help-netsim-args`. Enables the pure Rust native Slirp engine with TokioHost
-    // while keeping default AP mode so resumed `default_boot` snapshots stay connected to Wi-Fi.
+    // `emulator -help-netsim-args`. Keep legacy libslirp (default) because `netsimd 1.0.29`'s
+    // `--slirp-native` stalls guest Wi-Fi DHCP on "Obtaining IP address..." on Windows.
     if use_fast_netsim {
         args.push("-netsim-args".to_string());
-        args.push("--slirp-native --no-test-beacons".to_string());
+        args.push("--no-test-beacons".to_string());
     }
 
     let mut env = Vec::new();

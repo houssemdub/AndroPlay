@@ -10,7 +10,7 @@ All notable changes to **AndroPlay** are documented in this file.
 
 ### Fixed (`2026-12-31`)
 - **High-Speed Guest Networking & Adapter Prioritization (`androplay-vmm`, `androplay-adb`, `androplay-platform`)**
-  - Added `-netfast` and trailing `-netsim-args "--slirp-native --no-test-beacons"` to `build_android_sdk_plan` (enabling the pure Rust native Slirp engine with `TokioHost` while keeping default AP mode so resumed `default_boot` snapshots stay connected to Wi-Fi).
+  - Added `-netfast` and trailing `-netsim-args "--no-test-beacons"` to `build_android_sdk_plan` (reverted `--slirp-native` after observing `netsimd 1.0.29` stall guest Wi-Fi DHCP on `"Obtaining IP address..."` on Windows).
   - Set `QEMU_AUDIO_DAC_FIXED_FREQ=48000` in `build_android_sdk_plan` and switched `apply_process_tuning` from `HIGH_PRIORITY_CLASS` to `ABOVE_NORMAL_PRIORITY_CLASS` to prevent Windows `audiodg.exe` starvation and headphone crackling/static noise.
   - Wired `mac_address` into `virtio-net-pci,netdev=net0,mac=...` in `build_qemu_whpx_plan`, increased the post-boot `androplay-net-opt` readiness poll window from 20s to 60s, and batched `optimize_guest_network` as best-effort commands (`mobile_data 0`, `mobile_data_always_on 0`, `private_dns_mode off`, `captive_portal_mode 0`, `wifi_sleep_policy 2`, `wifi_scan_always_enabled 0`, `svc wifi enable`, `net.dns1/dns2`).
   - Sorted `parse_netsh_interfaces` so real `TAP-Windows` / `Bridge` adapters rank ahead of `OpenVPN Data Channel Offload` (`ovpn-dco`) and `Wintun`.
