@@ -183,6 +183,9 @@ pub struct SavedWindowBounds {
     pub aspect_locked: bool,
     /// User-selected viewport zoom/scale percentage (e.g., `100` for 100%).
     pub scale_percent: u16,
+    /// Whether to resize the instance window to the full usable screen height on launch.
+    #[serde(default)]
+    pub full_height: bool,
 }
 
 impl Default for SavedWindowBounds {
@@ -197,6 +200,7 @@ impl Default for SavedWindowBounds {
             borderless: false,
             aspect_locked: true,
             scale_percent: 100,
+            full_height: false,
         }
     }
 }

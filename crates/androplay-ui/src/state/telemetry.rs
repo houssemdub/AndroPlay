@@ -30,22 +30,64 @@ impl AppState {
             ctx.request_repaint_after(Duration::from_millis(interval_ms));
         }
 
-        let exited = self.instance_manager.take_recently_exited();
+        let exited = self.instance_manager.take_recently_exited_detailed();
         if !exited.is_empty() {
-            for (id, elapsed) in exited {
+            for (id, elapsed, exit_code) in exited {
+                self.pending_full_height.remove(&id);
                 if let Some(inst) = self.config.instances.iter_mut().find(|i| i.id == id) {
                     inst.total_runtime_secs = inst.total_runtime_secs.saturating_add(elapsed);
                     let name = inst.name.clone();
-                    self.log(format!(
-                        "Instance '{name}' exited (session {})",
-                        format_duration_hms(elapsed)
-                    ));
+                    let code_label = exit_code
+                        .map(|c| format!("code {c}"))
+                        .unwrap_or_else(|| "unknown exit code".to_string());
+                    if elapsed < 10 || exit_code.is_some_and(|c| c != 0) {
+                        self.notify(
+                            StatusLevel::Error,
+                            format!(
+                                "Instance '{name}' closed unexpectedly after {} ({code_label}). Check %LOCALAPPDATA%\\AndroPlay\\logs\\{id}.log",
+                                format_duration_hms(elapsed)
+                            ),
+                        );
+                    } else {
+                        self.log(format!(
+                            "Instance '{name}' exited (session {})",
+                            format_duration_hms(elapsed)
+                        ));
+                    }
                 }
             }
             if let Err(err) = self.config.save(&self.config_path) {
                 self.log(format!("Failed to persist runtime on exit: {err}"));
             } else {
                 self.saved_config = self.config.clone();
+            }
+        }
+
+        if !self.pending_full_height.is_empty() {
+            let pending_ids: Vec<(Uuid, std::time::Instant)> = self
+                .pending_full_height
+                .iter()
+                .map(|(id, ts)| (*id, *ts))
+                .collect();
+            for (id, started) in pending_ids {
+                if started.elapsed() > Duration::from_secs(20) {
+                    self.pending_full_height.remove(&id);
+                    continue;
+                }
+                let Some(running) = self.instance_manager.running_info(id) else {
+                    self.pending_full_height.remove(&id);
+                    continue;
+                };
+                if let Some(hwnd) = find_main_window_by_pid(running.pid) {
+                    self.pending_full_height.remove(&id);
+                    if let Err(err) = self.apply_full_height_to_hwnd(id, hwnd) {
+                        self.log(format!(
+                            "Failed to apply full-height window sizing for {id}: {err}"
+                        ));
+                    }
+                } else {
+                    ctx.request_repaint_after(Duration::from_millis(250));
+                }
             }
         }
     }

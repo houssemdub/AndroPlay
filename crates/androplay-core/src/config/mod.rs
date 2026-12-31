@@ -579,6 +579,7 @@ msaa_samples = 2
             borderless: true,
             aspect_locked: false,
             scale_percent: 125,
+            full_height: true,
         };
         let encoded = toml::to_string_pretty(&custom).unwrap();
         let decoded: SavedWindowBounds = toml::from_str(&encoded).unwrap();
@@ -592,6 +593,7 @@ width = 800
         assert_eq!(partial.height, 960);
         assert!(partial.aspect_locked);
         assert_eq!(partial.scale_percent, 100);
+        assert!(!partial.full_height);
     }
 
     #[test]
@@ -607,6 +609,7 @@ width = 800
             borderless: false,
             aspect_locked: false,
             scale_percent: 150,
+            full_height: true,
         });
 
         let cloned = original.clone_instance("Clone");

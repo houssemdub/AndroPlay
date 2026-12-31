@@ -32,10 +32,10 @@ use androplay_input::{
     GamepadSnapshot, KeymapperEngine, ProfileLibrary,
 };
 use androplay_platform::{
-    compute_scaled_window_size, enumerate_monitors, find_main_window_by_pid, get_window_bounds,
-    resize_window_to_size, set_window_always_on_top, set_window_fullscreen,
-    set_windows_gpu_preference, snap_window_to_region, toggle_borderless_window, MonitorInfo,
-    SnapRegion, WindowRect,
+    compute_full_height_rect, compute_scaled_window_size, enumerate_monitors,
+    find_main_window_by_pid, get_window_bounds, resize_window_to_size, set_window_always_on_top,
+    set_window_fullscreen, set_window_rect, set_windows_gpu_preference, snap_window_to_region,
+    toggle_borderless_window, MonitorInfo, SnapRegion, WindowRect,
 };
 use androplay_platform::{estimate_admission, AdmissionEstimate, HostHardwareInfo};
 use androplay_store::{
@@ -392,6 +392,8 @@ pub struct AppState {
     pub avd_bootstrap_rx: Option<Receiver<AvdBootstrapResult>>,
     /// Channel receiving background ADB snapshot/launch results.
     pub async_adb_rx: Option<Receiver<AsyncAdbResult>>,
+    /// Instances waiting for their main window to appear so full-height sizing can be applied.
+    pub pending_full_height: HashMap<Uuid, std::time::Instant>,
     /// Configured application store repositories.
     pub repo_config: RepoConfig,
     /// Path to `repos.toml` on disk.
@@ -635,6 +637,7 @@ impl AppState {
             avd_clone_rx: None,
             avd_bootstrap_rx: None,
             async_adb_rx: None,
+            pending_full_height: HashMap::new(),
             repo_config,
             repos_path,
             store_entries,

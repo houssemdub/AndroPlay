@@ -112,6 +112,40 @@ pub fn compute_scaled_window_size(
     )
 }
 
+/// Computes a [`WindowRect`] spanning the full usable height of `work_rect`, with width
+/// aspect-fitted to `(guest_w, guest_h)` (falling back to 9:16 if either is 0).
+///
+/// When `current_x` is `Some(x)`, the horizontal position is preserved (clamped within `work_rect`);
+/// otherwise the window is horizontally centered in `work_rect`.
+pub fn compute_full_height_rect(
+    work_rect: WindowRect,
+    guest_w: u32,
+    guest_h: u32,
+    current_x: Option<i32>,
+) -> WindowRect {
+    let max_w = (work_rect.width.max(1) as u32).max(MIN_WINDOW_DIM);
+    let max_h = (work_rect.height.max(1) as u32).max(MIN_WINDOW_DIM);
+    let (gw, gh) = if guest_w == 0 || guest_h == 0 {
+        (9, 16)
+    } else {
+        (guest_w, guest_h)
+    };
+    let (w, h) = compute_aspect_fitted_size(max_w, max_h, gw, gh, true);
+    let w_i32 = (w as i32).min(work_rect.width.max(1));
+    let h_i32 = work_rect.height.max(h as i32).min(work_rect.height.max(1));
+    let max_x = work_rect.x + (work_rect.width - w_i32).max(0);
+    let x = match current_x {
+        Some(cx) => cx.clamp(work_rect.x, max_x),
+        None => work_rect.x + (work_rect.width - w_i32).max(0) / 2,
+    };
+    WindowRect {
+        x,
+        y: work_rect.y,
+        width: w_i32,
+        height: h_i32,
+    }
+}
+
 /// Computes the exact [`WindowRect`] for `region` inside `work_rect`.
 pub fn compute_snap_rect(
     region: SnapRegion,
@@ -524,6 +558,42 @@ pub fn resize_window_to_size(
     }
 }
 
+/// Moves and resizes `hwnd` to `rect` without changing Z-order or stealing focus.
+pub fn set_window_rect(hwnd: isize, rect: WindowRect) -> Result<()> {
+    #[cfg(windows)]
+    {
+        use crate::error::bail;
+        use windows_sys::Win32::Foundation::HWND;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER,
+        };
+
+        if hwnd == 0 {
+            bail!("invalid null HWND");
+        }
+        let ok = unsafe {
+            SetWindowPos(
+                hwnd as HWND,
+                std::ptr::null_mut(),
+                rect.x,
+                rect.y,
+                rect.width.max(MIN_WINDOW_DIM as i32),
+                rect.height.max(MIN_WINDOW_DIM as i32),
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+        };
+        if ok == 0 {
+            bail!("SetWindowPos failed while positioning HWND {hwnd}");
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (hwnd, rect);
+        bail!("set_window_rect is only supported on Windows")
+    }
+}
+
 /// Sets or clears the always-on-top (`HWND_TOPMOST` / `HWND_NOTOPMOST`) flag for `hwnd`.
 pub fn set_window_always_on_top(hwnd: isize, enabled: bool) -> Result<()> {
     #[cfg(windows)]
@@ -823,6 +893,29 @@ mod tests {
         assert_eq!(center.height, 800);
         assert_eq!(center.x, 100 + (1801 - 600) / 2);
         assert_eq!(center.y, 40 + (1001 - 800) / 2);
+    }
+
+    #[test]
+    fn compute_full_height_rect_preserves_aspect_and_clamps_x() {
+        let work = WindowRect {
+            x: 0,
+            y: 40,
+            width: 1920,
+            height: 1000,
+        };
+        let portrait = compute_full_height_rect(work, 1080, 1920, None);
+        assert_eq!(portrait.y, 40);
+        assert_eq!(portrait.height, 1000);
+        assert_eq!(portrait.width, 563);
+        assert_eq!(portrait.x, (1920 - 563) / 2);
+
+        let clamped = compute_full_height_rect(work, 1080, 1920, Some(1800));
+        assert_eq!(clamped.x, 1920 - 563);
+
+        let fallback = compute_full_height_rect(work, 0, 0, Some(-50));
+        assert_eq!(fallback.x, 0);
+        assert_eq!(fallback.height, 1000);
+        assert_eq!(fallback.width, 563);
     }
 
     #[cfg(windows)]

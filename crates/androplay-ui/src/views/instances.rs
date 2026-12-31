@@ -742,6 +742,10 @@ fn render_inspector_window_section(
             if segmented_pill(ui, &state.theme, is_maximized, "Fit").clicked() {
                 state.snap_instance_window(inst.id, SnapRegion::MaximizeWorkArea, None);
             }
+            let is_full_height = inst.window_bounds.as_ref().is_some_and(|b| b.full_height);
+            if segmented_pill(ui, &state.theme, is_full_height, "Full Height").clicked() {
+                state.fit_instance_full_height(inst.id);
+            }
         });
 
         ui.add_space(6.0);
@@ -1535,11 +1539,9 @@ fn render_settings_display(state: &mut AppState, ui: &mut Ui, draft: &mut Instan
     ui.checkbox(&mut draft.vsync, "VSync");
 
     ui.add_space(6.0);
-    let aspect_locked = &mut draft
-        .window_bounds
-        .get_or_insert_with(Default::default)
-        .aspect_locked;
-    ui.checkbox(aspect_locked, "Lock window aspect ratio");
+    let bounds = draft.window_bounds.get_or_insert_with(Default::default);
+    ui.checkbox(&mut bounds.aspect_locked, "Lock window aspect ratio");
+    ui.checkbox(&mut bounds.full_height, "Open with full screen height");
 
     ui.add_space(12.0);
     let adb_online = state.is_adb_online();

@@ -276,6 +276,10 @@ impl AppState {
     pub(super) fn finish_launch_instance(&mut self, inst: &InstanceConfig) {
         match self.instance_manager.launch_instance(inst, &self.runtimes) {
             Ok(info) => {
+                if inst.window_bounds.as_ref().is_some_and(|b| b.full_height) {
+                    self.pending_full_height
+                        .insert(inst.id, std::time::Instant::now());
+                }
                 if let Some(cfg_inst) = self.config.instances.iter_mut().find(|i| i.id == inst.id) {
                     cfg_inst.last_used_at = Some(Utc::now());
                 }

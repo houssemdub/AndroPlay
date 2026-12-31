@@ -4,6 +4,11 @@ All notable changes to **AndroPlay** are documented in this file.
 
 ## [Unreleased] — Updated 2026-12-29 20:15 +01:00
 
+### Added (`2026-12-31`)
+- **Full-Height Instance Window & Launch Diagnostics (`androplay-core`, `androplay-platform`, `androplay-vmm`, `androplay-ui`)**
+  - Added `SavedWindowBounds.full_height`, `compute_full_height_rect` / `set_window_rect`, a **Full Height** pill in the instance Window controls, and **Open with full screen height** under **Instance Settings -> Display** (automatically applied once the spawned emulator window appears).
+  - Set `Stdio::null()` on spawned VM child `stdin` in `InstanceManager::launch_instance` and added `take_recently_exited_detailed()` so early/non-zero instance exits surface an actionable error banner pointing to `%LOCALAPPDATA%\AndroPlay\logs\<id>.log`.
+
 ### Changed (architecture overhaul, PLAN1 P0/P1/P2)
 - Extracted `androplay-platform` (all Win32 FFI incl. XInput/`SendInput`, `window_embed`, `gpu_tuning`, hardware probe, shared `no_window_command`), `androplay-adb` (`AdbClient` + snapshots), `androplay-updater`, `androplay-bootstrap` (QEMU/AVD/QCOW2 bootstrap), and `androplay-app` (shared UI/CLI application services); `androplay-core` is now pure config/domain types (no `windows-sys`/`ureq`/`sha2`). `androplay-store` no longer depends on `androplay-vmm`.
 - Added `lib.rs` targets and integration smoke tests for `androplay-ui` and `androplay-cli`, split `ui/state`, `cli/commands`, `core/config`, `store/repo`, and `input/dispatcher` into focused submodules, and migrated library crates (`core`, `platform`, `adb`, `vmm`, `store`, `bootstrap`, `updater`) to typed `thiserror` error enums.

@@ -72,14 +72,80 @@ impl AppState {
         }
     }
 
-    /// Scales a running instance window by `scale_percent` against the primary monitor's
-    /// work area and saves `scale_percent` in `window_bounds` when enabled.
-    pub fn scale_instance_window(&mut self, id: Uuid, scale_percent: u16) {
+    /// Resizes a running instance window to the full usable height of the primary screen
+    /// (preserving guest aspect ratio) and persists `full_height = true` when enabled.
+    pub fn fit_instance_full_height(&mut self, id: Uuid) {
+        let Some(hwnd) = self.find_instance_hwnd(id) else {
+            return;
+        };
+        if let Err(err) = self.apply_full_height_to_hwnd(id, hwnd) {
+            self.notify(
+                StatusLevel::Error,
+                format!("Failed to resize window to full height: {err}"),
+            );
+            return;
+        }
+        if let Some(inst) = self.config.instances.iter_mut().find(|i| i.id == id) {
+            let bounds = inst
+                .window_bounds
+                .get_or_insert_with(SavedWindowBounds::default);
+            bounds.full_height = true;
+            bounds.maximized = false;
+        }
+        if self.config.remember_window_bounds {
+            self.persist_window_bounds_quiet();
+        }
+        self.notify(
+            StatusLevel::Success,
+            "Resized instance window to full screen height",
+        );
+    }
+
+    pub(super) fn apply_full_height_to_hwnd(
+        &mut self,
+        id: Uuid,
+        hwnd: isize,
+    ) -> std::result::Result<(), String> {
+        let work_rect = self.primary_work_rect();
+        let (guest_w, guest_h, saved_x) = self
+            .config
+            .instances
+            .iter()
+            .find(|i| i.id == id)
+            .map(|i| {
+                (
+                    i.width,
+                    i.height,
+                    i.window_bounds.as_ref().and_then(|b| b.x),
+                )
+            })
+            .unwrap_or((720, 1280, None));
+        let current_x = get_window_bounds(hwnd).ok().map(|r| r.x).or(saved_x);
+        let rect = compute_full_height_rect(work_rect, guest_w, guest_h, current_x);
+        set_window_rect(hwnd, rect).map_err(|e| e.to_string())?;
+        self.window_resize_w = rect.width.to_string();
+        self.window_resize_h = rect.height.to_string();
+        if self.config.remember_window_bounds {
+            if let Some(inst) = self.config.instances.iter_mut().find(|i| i.id == id) {
+                let bounds = inst
+                    .window_bounds
+                    .get_or_insert_with(SavedWindowBounds::default);
+                bounds.x = Some(rect.x);
+                bounds.y = Some(rect.y);
+                bounds.width = rect.width.max(1) as u32;
+                bounds.height = rect.height.max(1) as u32;
+                bounds.maximized = false;
+            }
+            self.persist_window_bounds_quiet();
+        }
+        Ok(())
+    }
+
+    fn primary_work_rect(&mut self) -> WindowRect {
         if self.monitors.is_empty() {
             self.refresh_monitors();
         }
-        let work_rect = self
-            .monitors
+        self.monitors
             .iter()
             .find(|m| m.is_primary)
             .or_else(|| self.monitors.first())
@@ -89,7 +155,13 @@ impl AppState {
                 y: 0,
                 width: 1920,
                 height: 1080,
-            });
+            })
+    }
+
+    /// Scales a running instance window by `scale_percent` against the primary monitor's
+    /// work area and saves `scale_percent` in `window_bounds` when enabled.
+    pub fn scale_instance_window(&mut self, id: Uuid, scale_percent: u16) {
+        let work_rect = self.primary_work_rect();
         let (guest_w, guest_h) = self
             .config
             .instances

@@ -93,6 +93,7 @@ impl Drop for ManagedProcess {
 pub struct InstanceManager {
     processes: HashMap<Uuid, ManagedProcess>,
     recently_exited: Vec<(Uuid, u64)>,
+    recently_exited_detailed: Vec<(Uuid, u64, Option<i32>)>,
 }
 
 impl InstanceManager {
@@ -101,6 +102,7 @@ impl InstanceManager {
         Self {
             processes: HashMap::new(),
             recently_exited: Vec::new(),
+            recently_exited_detailed: Vec::new(),
         }
     }
 
@@ -133,6 +135,7 @@ impl InstanceManager {
 
         let mut cmd = Command::new(&plan.program);
         cmd.args(&plan.args);
+        cmd.stdin(std::process::Stdio::null());
         for (key, value) in &plan.env {
             cmd.env(key, value);
         }
@@ -382,19 +385,39 @@ impl InstanceManager {
     /// process that exited since the last call.
     pub fn take_recently_exited(&mut self) -> Vec<(Uuid, u64)> {
         self.reap_exited();
+        self.recently_exited_detailed.clear();
         std::mem::take(&mut self.recently_exited)
+    }
+
+    /// Reaps any exited child processes and returns `(instance_id, elapsed_secs, exit_code)`
+    /// for each process that exited since the last call.
+    pub fn take_recently_exited_detailed(&mut self) -> Vec<(Uuid, u64, Option<i32>)> {
+        self.reap_exited();
+        self.recently_exited.clear();
+        std::mem::take(&mut self.recently_exited_detailed)
     }
 
     fn reap_exited(&mut self) {
         let mut exited = Vec::new();
-        self.processes.retain(|id, managed| {
-            let alive = matches!(managed.child.try_wait(), Ok(None));
-            if !alive {
-                exited.push((*id, managed.info.elapsed_secs()));
-            }
-            alive
-        });
+        let mut detailed = Vec::new();
+        self.processes
+            .retain(|id, managed| match managed.child.try_wait() {
+                Ok(None) => true,
+                Ok(Some(status)) => {
+                    let elapsed = managed.info.elapsed_secs();
+                    exited.push((*id, elapsed));
+                    detailed.push((*id, elapsed, status.code()));
+                    false
+                }
+                Err(_) => {
+                    let elapsed = managed.info.elapsed_secs();
+                    exited.push((*id, elapsed));
+                    detailed.push((*id, elapsed, None));
+                    false
+                }
+            });
         self.recently_exited.extend(exited);
+        self.recently_exited_detailed.extend(detailed);
     }
 }
 

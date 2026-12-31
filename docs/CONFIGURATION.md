@@ -41,7 +41,7 @@ Edited in **Instances -> Settings** (**Performance**, **Display**, **Graphics**,
 | `cold_boot` | `bool` (default `false`) | Skip snapshot loading on boot (`-no-snapshot-load`) |
 | `device_profile` | `Pixel 8 Pro`, `ROG Phone 8`, `Galaxy S24 Ultra`, `Custom` | Test device screen, density, and profile preset |
 | `graphics` | `AdvancedGraphicsConfig` | Advanced GPU adapter, Vulkan/ANGLE, render scale, MSAA/AF, and frame pacing |
-| `window_bounds` | `Option<SavedWindowBounds>` | Saved window geometry, aspect-lock, scale %, borderless, and always-on-top preferences |
+| `window_bounds` | `Option<SavedWindowBounds>` | Saved window geometry, aspect-lock, scale %, `full_height` (open with full screen height), borderless, and always-on-top preferences |
 
 ## Advanced Graphics (`InstanceConfig.graphics`)
 
