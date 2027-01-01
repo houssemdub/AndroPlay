@@ -106,8 +106,10 @@ mod tests {
             plan.program,
             PathBuf::from(r"C:\Program Files\qemu\qemu-system-x86_64.exe")
         );
-        assert!(plan.args.windows(2).any(|w| w == ["-machine", "q35"]));
-        assert!(plan.args.windows(2).any(|w| w == ["-accel", "whpx"]));
+        assert!(plan
+            .args
+            .windows(2)
+            .any(|w| w == ["-machine", "q35,accel=whpx,kernel-irqchip=off"]));
         assert!(plan.args.windows(2).any(|w| w == ["-cpu", "host"]));
         assert!(plan.args.windows(2).any(|w| w == ["-smp", "6"]));
         assert!(plan.args.windows(2).any(|w| w == ["-m", "8192"]));

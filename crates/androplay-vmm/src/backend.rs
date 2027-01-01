@@ -1016,10 +1016,10 @@ fn build_qemu_whpx_plan_with_ports(
     let (render_w, render_h, _) = resolve_render_dimensions(instance);
 
     let mut args = vec![
+        // Use `kernel-irqchip=off` on WHPX to avoid QEMU's "Ignoring request for interrupt
+        // vector 0" APIC/MSI-X deadlock on Linux 6.x guests (BlissOS 16) during early boot.
         "-machine".to_string(),
-        "q35".to_string(),
-        "-accel".to_string(),
-        "whpx".to_string(),
+        "q35,accel=whpx,kernel-irqchip=off".to_string(),
         "-cpu".to_string(),
         "host".to_string(),
         "-smp".to_string(),
