@@ -89,29 +89,6 @@ pub(crate) fn cmd_bench(args: &BenchArgs) -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use androplay_adb::GfxFrameStats;
-
-    #[test]
-    fn bench_verdict_rates_frame_pacing() {
-        let mut s = GfxFrameStats::default();
-        assert!(bench_verdict(&s).starts_with("NO DATA"));
-        s.total_frames = 600;
-        s.janky_percent = 1.0;
-        s.p95_ms = 9.0;
-        s.p99_ms = 12.0;
-        assert!(bench_verdict(&s).starts_with("EXCELLENT"));
-        s.janky_percent = 5.0;
-        s.p99_ms = 30.0;
-        s.p95_ms = 18.0;
-        assert_eq!(bench_verdict(&s), "GOOD");
-        s.janky_percent = 20.0;
-        assert!(bench_verdict(&s).starts_with("POOR"));
-    }
-}
-
 pub(crate) fn cmd_install_apk(args: &InstallApkArgs) -> Result<()> {
     if !args.apk_path.is_file() {
         bail!("APK file not found: {}", args.apk_path.display());
@@ -152,4 +129,27 @@ pub(crate) fn cmd_optimize_app(args: &OptimizeAppArgs) -> Result<()> {
         }
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use androplay_adb::GfxFrameStats;
+
+    #[test]
+    fn bench_verdict_rates_frame_pacing() {
+        let mut s = GfxFrameStats::default();
+        assert!(bench_verdict(&s).starts_with("NO DATA"));
+        s.total_frames = 600;
+        s.janky_percent = 1.0;
+        s.p95_ms = 9.0;
+        s.p99_ms = 12.0;
+        assert!(bench_verdict(&s).starts_with("EXCELLENT"));
+        s.janky_percent = 5.0;
+        s.p99_ms = 30.0;
+        s.p95_ms = 18.0;
+        assert_eq!(bench_verdict(&s), "GOOD");
+        s.janky_percent = 20.0;
+        assert!(bench_verdict(&s).starts_with("POOR"));
+    }
 }

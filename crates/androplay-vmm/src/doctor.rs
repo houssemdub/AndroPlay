@@ -146,8 +146,8 @@ pub(crate) fn check_avd_smoothness_in_dir(avd_root: &Path, host_refresh_hz: u32)
                     } else if key == "hw.lcd.vsync" && host_refresh_hz > 0 {
                         if let Ok(vsync) = val.parse::<u32>() {
                             let aligned = vsync == host_refresh_hz
-                                || (vsync > host_refresh_hz && vsync % host_refresh_hz == 0)
-                                || (host_refresh_hz > vsync && host_refresh_hz % vsync == 0);
+                                || (vsync > host_refresh_hz && vsync.is_multiple_of(host_refresh_hz))
+                                || (host_refresh_hz > vsync && host_refresh_hz.is_multiple_of(vsync));
                             if !aligned {
                                 vsync_mismatch.push(format!("{avd_label} ({vsync}Hz vs {host_refresh_hz}Hz)"));
                             }
