@@ -176,17 +176,18 @@ impl AppState {
         let (cur_w, cur_h) = get_window_bounds(hwnd)
             .map(|r| (r.width, r.height))
             .unwrap_or(((guest_w as i32) / 2, (guest_h as i32) / 2));
-        // If Qt hasn't sized the window yet or sized it larger than the work area,
-        // aspect-fit to 85% of the work area so it never clips outside the screen borders.
+        // If the backend hasn't sized the window yet or sized it larger than the work area,
+        // aspect-fit to 90% of the work area so it never clips outside the screen borders
+        // or stretches the framebuffer.
         let (fit_w, fit_h) = if cur_w <= 100
             || cur_h <= 100
             || cur_w > work_rect.width
             || cur_h > work_rect.height
         {
-            let max_w = ((work_rect.width.max(320) as u32) * 85) / 100;
-            let max_h = ((work_rect.height.max(320) as u32) * 85) / 100;
+            let max_w = ((work_rect.width.max(320) as u32) * 90) / 100;
+            let max_h = ((work_rect.height.max(320) as u32) * 90) / 100;
             let (fw, fh) = androplay_platform::compute_aspect_fitted_size(
-                max_w, max_h, guest_w, guest_h, false,
+                max_w, max_h, guest_w, guest_h, true,
             );
             (fw as i32, fh as i32)
         } else {
@@ -202,7 +203,7 @@ impl AppState {
                 return Ok(());
             }
         }
-        set_window_rect(hwnd, rect).map_err(|e| e.to_string())?;
+        androplay_platform::set_window_rect_async(hwnd, rect).map_err(|e| e.to_string())?;
         self.window_resize_w = rect.width.to_string();
         self.window_resize_h = rect.height.to_string();
         Ok(())

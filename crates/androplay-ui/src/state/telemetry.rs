@@ -74,33 +74,53 @@ impl AppState {
                 .map(|(id, ts)| (*id, *ts))
                 .collect();
             for (id, started) in pending_ids {
-                if started.elapsed() > Duration::from_secs(6) {
-                    self.pending_full_height.remove(&id);
-                    continue;
-                }
                 let Some(running) = self.instance_manager.running_info(id) else {
                     self.pending_full_height.remove(&id);
                     continue;
                 };
-                // Only Android SDK's Qt window needs post-spawn SetWindowPos centering/resizing;
-                // cross-process synchronous SetWindowPos on SDL/OpenGL backends (QemuWhpx/Crosvm)
-                // during VirGL init can deadlock the guest SDL message pump ("Not Responding").
-                if running.backend != BackendKind::AndroidSdk {
+                // QEMU/WHPX transitions from SeaBIOS/GRUB (640x480) to VirGL (guest res)
+                // ~15-30s into boot; keep re-centering asynchronously until it reaches
+                // its target guest resolution (or 45s elapse).
+                let enforce_secs = if running.backend == BackendKind::QemuWhpx {
+                    45
+                } else {
+                    6
+                };
+                if started.elapsed() > Duration::from_secs(enforce_secs) {
                     self.pending_full_height.remove(&id);
                     continue;
                 }
-                if started.elapsed() < Duration::from_millis(500) {
+                if !matches!(
+                    running.backend,
+                    BackendKind::AndroidSdk | BackendKind::QemuWhpx
+                ) {
+                    self.pending_full_height.remove(&id);
+                    continue;
+                }
+                let initial_delay_ms = if running.backend == BackendKind::QemuWhpx {
+                    1500
+                } else {
+                    500
+                };
+                if started.elapsed() < Duration::from_millis(initial_delay_ms) {
                     ctx.request_repaint_after(Duration::from_millis(250));
                     continue;
                 }
                 if let Some(hwnd) = find_main_window_by_pid(running.pid) {
-                    let want_full_height = self
+                    let inst_info = self
                         .config
                         .instances
                         .iter()
                         .find(|i| i.id == id)
-                        .and_then(|i| i.window_bounds.as_ref())
-                        .is_some_and(|b| b.full_height);
+                        .map(|i| {
+                            (
+                                i.window_bounds.as_ref().is_some_and(|b| b.full_height),
+                                i.width,
+                                i.height,
+                            )
+                        });
+                    let (want_full_height, guest_w, guest_h) =
+                        inst_info.unwrap_or((false, 0, 0));
                     let res = if want_full_height {
                         self.apply_full_height_to_hwnd(id, hwnd)
                     } else {
@@ -108,10 +128,20 @@ impl AppState {
                     };
                     if let Err(err) = res {
                         self.log(format!("Failed to position spawned window for {id}: {err}"));
+                    } else if running.backend == BackendKind::QemuWhpx && guest_w > 0 && guest_h > 0
+                    {
+                        // Once VirGL has switched to the target guest dimensions and we centered
+                        // it, stop enforcing so the user can freely drag or maximize the window.
+                        if let Ok(bounds) = get_window_bounds(hwnd) {
+                            if bounds.width >= guest_w as i32 && bounds.height >= guest_h as i32 {
+                                self.pending_full_height.remove(&id);
+                                continue;
+                            }
+                        }
                     }
                 }
-                // Keep enforcing until 6s elapse so Qt's late framebuffer resize/restore
-                // cannot push the window off-screen after initial show.
+                // Keep enforcing until target resolution settles so late framebuffer
+                // resizes cannot push the window off-screen.
                 ctx.request_repaint_after(Duration::from_millis(300));
             }
         }

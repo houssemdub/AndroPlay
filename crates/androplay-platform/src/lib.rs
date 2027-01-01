@@ -20,7 +20,10 @@ pub use hardware::{
     probe_host_hardware, set_background_efficiency, set_process_power_throttling,
     AdmissionEstimate, GpuAdapterInfo, HostHardwareInfo, JobObjectGuard, TimerResolutionGuard,
 };
-pub use input::{is_vk_down, key_name_to_vk, send_vk, xinput_get_state, XInputRaw};
+pub use input::{
+    clipboard_sequence_number, is_vk_down, key_name_to_vk, read_clipboard_text, send_vk,
+    xinput_get_state, XInputRaw,
+};
 pub use network::{
     create_tap_adapter, find_tapctl_path, validate_adapter_name, DEFAULT_TAP_ADAPTER_NAME,
 };
@@ -31,6 +34,6 @@ pub use window_embed::{
     arrange_windows_grid, compute_aspect_fitted_size, compute_centered_rect,
     compute_full_height_rect, compute_grid_rects, compute_scaled_window_size, compute_snap_rect,
     enumerate_monitors, find_main_window_by_pid, get_window_bounds, resize_window_to_size,
-    set_window_always_on_top, set_window_fullscreen, set_window_rect, snap_window_to_region,
-    toggle_borderless_window, MonitorInfo, SnapRegion, WindowRect,
+    set_window_always_on_top, set_window_fullscreen, set_window_rect, set_window_rect_async,
+    snap_window_to_region, toggle_borderless_window, MonitorInfo, SnapRegion, WindowRect,
 };

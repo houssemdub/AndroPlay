@@ -842,9 +842,13 @@ pub fn preset_landscape_16_9(name: impl Into<String>) -> InstanceConfig {
     inst
 }
 
-/// Creates a Bliss OS QEMU/WHPX preset (`1920x1080`, `VirtIO-GPU`, `120 FPS`).
+/// Creates a Bliss OS QEMU/WHPX preset (`1600x900`, `240 DPI`, `VirtIO-GPU`, `120 FPS`)
+/// sized to fit comfortably inside a standard 1080p desktop work area with window chrome.
 pub fn preset_bliss_qemu(name: impl Into<String>) -> InstanceConfig {
     let mut inst = preset_landscape_16_9(name);
+    inst.width = 1600;
+    inst.height = 900;
+    inst.dpi = 240;
     inst.backend = BackendKind::QemuWhpx;
     inst.gpu = GpuBackend::VirtioGpu;
     inst.fps_cap = FpsCap::Fps120;
@@ -1075,6 +1079,8 @@ mod tests {
         assert_eq!(qemu.backend, BackendKind::QemuWhpx);
         assert_eq!(qemu.gpu, GpuBackend::VirtioGpu);
         assert_eq!(qemu.fps_cap, FpsCap::Fps120);
+        assert_eq!((qemu.width, qemu.height, qemu.dpi), (1600, 900, 240));
+        assert_eq!(qemu.orientation, Orientation::Landscape);
     }
 
     #[test]

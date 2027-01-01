@@ -298,6 +298,85 @@ impl InstanceManager {
         }
 
         if let Some(adb_path) = discovery.adb_path.clone() {
+            if instance.backend == BackendKind::QemuWhpx {
+                let flag_clip = Arc::clone(&alive_flag);
+                let clip_adb_path = adb_path.clone();
+                let clip_endpoint = allocated_adb_port.map(|p| format!("127.0.0.1:{p}"));
+                let clip_instance_id = instance.id;
+                let _ = std::thread::Builder::new()
+                    .name("androplay-clipboard-paste".to_string())
+                    .spawn(move || {
+                        const VK_CONTROL: u16 = 0x11;
+                        const VK_ALT: u16 = 0x12;
+                        const VK_V: u16 = 0x56;
+                        let adb = androplay_adb::AdbClient::new(clip_adb_path);
+                        let mut was_pressed = false;
+                        // Track last pasted Windows clipboard sequence number so Ctrl+V pastes
+                        // newly copied host text without double-pasting guest-copied text.
+                        // Ctrl+Alt+V always force-pastes the current host clipboard.
+                        let mut last_pasted_seq: u32 = 0;
+                        while flag_clip.load(Ordering::Acquire) {
+                            std::thread::sleep(std::time::Duration::from_millis(40));
+                            let ctrl = androplay_platform::is_vk_down(VK_CONTROL);
+                            let alt = androplay_platform::is_vk_down(VK_ALT);
+                            let v = androplay_platform::is_vk_down(VK_V);
+                            let pressed = ctrl && v;
+                            if pressed && !was_pressed {
+                                let force_paste = alt;
+                                let focused = androplay_platform::foreground_window_pid()
+                                    .is_some_and(|fg| {
+                                        fg == pid || find_descendant_pids(pid).contains(&fg)
+                                    });
+                                let seq = androplay_platform::clipboard_sequence_number();
+                                if focused && (force_paste || seq != last_pasted_seq) {
+                                    // Wait briefly for Ctrl/Alt/V release so guest virtio-keyboard
+                                    // does not merge held modifiers into `adb shell input text`.
+                                    let release_deadline = std::time::Instant::now()
+                                        + std::time::Duration::from_millis(800);
+                                    while std::time::Instant::now() < release_deadline
+                                        && (androplay_platform::is_vk_down(VK_CONTROL)
+                                            || androplay_platform::is_vk_down(VK_ALT)
+                                            || androplay_platform::is_vk_down(VK_V))
+                                    {
+                                        std::thread::sleep(std::time::Duration::from_millis(20));
+                                    }
+                                    if let Some(text) = androplay_platform::read_clipboard_text() {
+                                        if !text.is_empty() {
+                                            let serial = clip_endpoint.clone().or_else(|| {
+                                                adb.devices().ok().and_then(|devs| {
+                                                    devs.into_iter()
+                                                        .find(|d| d.state == "device")
+                                                        .map(|d| d.serial)
+                                                })
+                                            });
+                                            if let Some(serial) = serial {
+                                                match adb.paste_text(&serial, &text) {
+                                                    Ok(()) => {
+                                                        last_pasted_seq = seq;
+                                                        info!(
+                                                            instance_id = %clip_instance_id,
+                                                            serial = %serial,
+                                                            chars = text.chars().count(),
+                                                            "pasted host clipboard into QEMU guest"
+                                                        );
+                                                    }
+                                                    Err(err) => warn!(
+                                                        instance_id = %clip_instance_id,
+                                                        serial = %serial,
+                                                        error = %err,
+                                                        "host clipboard paste failed"
+                                                    ),
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            was_pressed = pressed;
+                        }
+                    });
+            }
+
             let flag_net = Arc::clone(&alive_flag);
             let instance_id = instance.id;
             let auto_opt_net = instance.auto_optimize_network;
@@ -1153,7 +1232,10 @@ fn build_qemu_whpx_plan_with_ports(
         None => "auto adapter".to_string(),
     };
 
-    let mut env = Vec::new();
+    let mut env = vec![
+        // Ask SDL2 to center the QEMU window on spawn and on framebuffer resizes.
+        ("SDL_VIDEO_CENTERED".to_string(), "1".to_string()),
+    ];
     if instance.graphics.shader_cache {
         let cache_bytes = u64::from(instance.graphics.gpu_cache_size_mb.max(64)) * 1024 * 1024;
         let shader_dir = androplay_core::AppConfig::default_data_dir()
@@ -1320,7 +1402,10 @@ fn build_crosvm_plan(
         );
     }
 
-    let mut env = Vec::new();
+    let mut env = vec![
+        // Ask SDL2 to center the QEMU window on spawn and on framebuffer resizes.
+        ("SDL_VIDEO_CENTERED".to_string(), "1".to_string()),
+    ];
     if instance.graphics.shader_cache {
         let cache_bytes = u64::from(instance.graphics.gpu_cache_size_mb.max(64)) * 1024 * 1024;
         let shader_dir = androplay_core::AppConfig::default_data_dir()

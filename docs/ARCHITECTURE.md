@@ -26,9 +26,9 @@ bootstrap      vmm       input      store      updater
 
 1. **`androplay-core`** — pure, serializable domain types: `AppConfig`, `InstanceConfig`, `AdvancedGraphicsConfig`, `FleetSpec` (`fleet.toml`), `ThemeConfig`, `AppearanceMode`. No Win32, HTTP, or UI dependencies.
 
-1a. **`androplay-platform`** — every `unsafe` Win32 call: DXGI/WHPX host probe (`probe_host_hardware`, `estimate_admission`), Job Objects (`JobObjectGuard`), CPU affinity/priority/efficiency, TAP enumeration, `window_embed`, `gpu_tuning`, registry dark-mode detection, `SendInput`/`GetAsyncKeyState`/XInput (`input`), `no_window_command()` and `open_url()` (`ShellExecuteW`, `http(s)` only).
+1a. **`androplay-platform`** — every `unsafe` Win32 call: DXGI/WHPX host probe (`probe_host_hardware`, `estimate_admission`), Job Objects (`JobObjectGuard`), CPU affinity/priority/efficiency, TAP enumeration, `window_embed` (including non-blocking `set_window_rect_async` via `SWP_ASYNCWINDOWPOS`), `gpu_tuning`, registry dark-mode detection, Win32 clipboard (`read_clipboard_text`, `clipboard_sequence_number`), `SendInput`/`GetAsyncKeyState`/XInput (`input`), `no_window_command()` and `open_url()` (`ShellExecuteW`, `http(s)` only).
 
-1b. **`androplay-adb`** — `AdbClient` (`devices`, `install_apk`, `capture_screenshot_png`, `apply_graphics_tweaks`, `query_gfxinfo`, …) and AVD `snapshots`.
+1b. **`androplay-adb`** — `AdbClient` (`devices`, `install_apk`, `paste_text`, `capture_screenshot_png`, `apply_graphics_tweaks`, `query_gfxinfo`, …) and AVD `snapshots`.
 
 1c. **`androplay-updater`** — GitHub release check, SHA-256 verification, MSI launch.
 

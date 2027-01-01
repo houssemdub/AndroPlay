@@ -35,7 +35,7 @@ Edited in **Instances -> Settings** (**Performance**, **Display**, **Graphics**,
 | `cpu_affinity` | `Auto`, `PerformanceCoresOnly`, `CustomMask(u64)` | Windows processor affinity bitmask |
 | `high_priority` | `bool` | Sets Windows `HIGH_PRIORITY_CLASS` on launch |
 | `ram_mb` | MB (e.g. `4096`, `8192`, `12288`) | Guest memory allocation |
-| `width` / `height` | Pixels (e.g. `1080` × `1920`) | Guest display resolution |
+| `width` / `height` | Pixels (e.g. `1080` × `1920`, or `1600` × `900` for BlissOS 16) | Guest display resolution (BlissOS 16 defaults to `1600×900` Landscape @ `240 DPI` so the QEMU window fits centered on 1080p screens) |
 | `dpi` | DPI (e.g. `420`) | Guest screen density |
 | `fps_cap` | `30`, `60`, `120`, `165`, `240`, `Unlimited` | Target frame rate cap (wired to `-vsync-rate`) |
 | `vsync` | `bool` | Single-source VSync toggle (in **Display**) |

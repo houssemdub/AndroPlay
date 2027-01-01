@@ -25,6 +25,12 @@ Each macro has a `name`, `trigger_key`, `repeat_count`, and ordered `MacroStep` 
 3. Macros execute via a non-blocking `ActiveMacro` deadline state machine so `MacroStep::Wait` never stalls WASD/gamepad polling, and stopping the engine automatically releases any active virtual joystick touches.
 4. Profiles are stored under `%LOCALAPPDATA%\AndroPlay\profiles\` and can be cloned, imported, or exported as TOML/JSON.
 
+## Host-to-Guest Clipboard Paste (QEMU / BlissOS)
+Because QEMU SDL has no native Android clipboard daemon, AndroPlay bridges the Windows host clipboard to running `QemuWhpx` instances via ADB (`input text`):
+- Press **`Ctrl+V`** inside the QEMU window after copying text on Windows to paste newly copied host text (uses `GetClipboardSequenceNumber()` so guest-copied text never double-pastes).
+- Press **`Ctrl+Alt+V`** inside QEMU to force-paste the current Windows clipboard again (avoids `Ctrl+Shift` keyboard-layout switchers).
+- Or click **Paste clipboard** in the **Instances** Overview panel.
+
 ## Built-in Archero 2 Profile (`com.xq.archeroii`)
 Export via CLI:
 ```powershell

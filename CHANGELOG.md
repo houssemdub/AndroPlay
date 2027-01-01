@@ -2,9 +2,17 @@
 
 All notable changes to **AndroPlay** are documented in this file.
 
-## [Unreleased] — Updated 2027-01-01
+## [0.2.0] - 2027-01-01
 
 ### Added (`2027-01-01`)
+- **Host-to-Guest Clipboard Paste for QEMU / BlissOS (`androplay-platform`, `androplay-adb`, `androplay-vmm`, `androplay-ui`)**:
+  - Added Win32 `read_clipboard_text()` (`CF_UNICODETEXT`) and `clipboard_sequence_number()` (`GetClipboardSequenceNumber`) in `androplay-platform` and multi-line `AdbClient::paste_text()` in `androplay-adb`.
+  - Added an automatic `androplay-clipboard-paste` hotkey watcher for `QemuWhpx` instances: **`Ctrl+V`** inside QEMU pastes newly copied Windows host text (tracking clipboard sequence numbers so guest-copied text never double-pastes), and **`Ctrl+Alt+V`** force-pastes the current Windows clipboard (avoiding `Ctrl+Shift` keyboard-layout switch conflicts).
+  - Added a 1-click **Paste clipboard** button next to **Capture screen** in the **Instances** Overview inspector.
+- **BlissOS 16 Desktop Resolution & Non-Blocking Async Centering (`androplay-bootstrap`, `androplay-platform`, `androplay-vmm`, `androplay-ui`)**:
+  - Updated `provision_blissos_instance` and `preset_bliss_qemu` defaults to **`1600×900 @ 240 DPI` Landscape** (fits cleanly inside standard 1080p work areas with window chrome and zero vertical clamping or stretching).
+  - Added `SDL_VIDEO_CENTERED=1` to `QemuWhpx` launch plans and non-blocking `set_window_rect_async()` (`SWP_ASYNCWINDOWPOS`) in `androplay-platform`, enabling `telemetry.rs` to re-center `QemuWhpx` windows after SeaBIOS → VirGL resolution switches without deadlocking SDL/OpenGL.
+  - Fixed `apply_center_on_spawn_to_hwnd` to preserve aspect ratio (`lock_aspect = true`) when clamping oversized windows.
 - **New-User Onboarding Hub & Guided "Add Instance" Modal (`androplay-ui`)**:
   - Replaced the sparse empty state with a full-width Quick-Start Hub displaying live host readiness (WHPX, GPU, RAM, display Hz, detected runtimes + 1-click QEMU install) and 3 visual 1-click cards (**BlissOS 16 Auto-Setup**, **Android 14 Portrait**, **Android 14 Landscape**).
   - Replaced the cramped `New instance +` dropdown with a prominent **`+ Add Instance`** modal wizard supporting template selection, custom naming, quality tiers (`Ultra 60 FPS`, `Balanced`, `Lite`), sparse disk sizing, and custom VM backends (`QEMU WHPX`, `crosvm`, `WSA ADB`, `Android SDK`).

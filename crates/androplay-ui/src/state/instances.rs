@@ -88,6 +88,63 @@ impl AppState {
         self.notify(StatusLevel::Info, "Capturing screen thumbnail...");
     }
 
+    /// Pastes the Windows host clipboard text into the currently focused field of a running
+    /// instance via ADB (`input text`), supporting multi-line text.
+    pub fn paste_host_clipboard(&mut self, id: Uuid) {
+        let Some(running) = self.instance_manager.running_info(id) else {
+            self.notify(
+                StatusLevel::Warning,
+                "Instance is not running; start it before pasting clipboard text.",
+            );
+            return;
+        };
+        let Some(adb_path) = self.runtimes.adb_path.clone() else {
+            self.notify(
+                StatusLevel::Error,
+                "Cannot paste clipboard: adb.exe not found.",
+            );
+            return;
+        };
+        let Some(text) = androplay_platform::read_clipboard_text().filter(|t| !t.is_empty())
+        else {
+            self.notify(StatusLevel::Warning, "Windows clipboard has no text to paste.");
+            return;
+        };
+        let preferred_serial = running.adb_port.map(|p| format!("127.0.0.1:{p}"));
+        let serial = preferred_serial
+            .filter(|s| {
+                self.adb_devices
+                    .iter()
+                    .any(|d| d.state == "device" && &d.serial == s)
+            })
+            .or_else(|| {
+                self.adb_devices
+                    .iter()
+                    .find(|d| d.state == "device")
+                    .map(|d| d.serial.clone())
+            });
+        let Some(serial) = serial else {
+            self.notify(
+                StatusLevel::Warning,
+                "Cannot paste clipboard: no online ADB device.",
+            );
+            return;
+        };
+
+        let char_count = text.chars().count();
+        let client = AdbClient::new(adb_path);
+        std::thread::Builder::new()
+            .name("androplay-ui-paste".to_string())
+            .spawn(move || {
+                let _ = client.paste_text(&serial, &text);
+            })
+            .ok();
+        self.notify(
+            StatusLevel::Success,
+            format!("Pasted {char_count} character(s) from host clipboard."),
+        );
+    }
+
     /// Appends a new [`InstanceConfig`] and selects it.
     pub fn add_instance(&mut self, inst: InstanceConfig) {
         let name = inst.name.clone();

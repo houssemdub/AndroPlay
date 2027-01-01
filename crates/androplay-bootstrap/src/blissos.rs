@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use androplay_core::{AppConfig, BackendKind, FpsCap, GpuBackend, InstanceConfig};
+use androplay_core::{AppConfig, BackendKind, FpsCap, GpuBackend, InstanceConfig, Orientation};
 use androplay_vmm::{discover_runtimes, RuntimeDiscovery};
 use sha2::{Digest, Sha256};
 
@@ -411,6 +411,10 @@ where
     let mut instance = InstanceConfig::create_preset_gaming_portrait(clean_name);
     instance.backend = BackendKind::QemuWhpx;
     instance.gpu = GpuBackend::VirtioGpu;
+    instance.width = 1600;
+    instance.height = 900;
+    instance.dpi = 240;
+    instance.orientation = Orientation::Landscape;
     instance.cpu_cores = 6;
     instance.ram_mb = 8192;
     instance.disk_gb = disk_gb.clamp(8, 512);

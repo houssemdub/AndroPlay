@@ -1187,6 +1187,14 @@ fn render_inspector_overview(
         {
             state.capture_running_thumbnail(inst.id);
         }
+        if ui
+            .add_enabled(running && adb_online, egui::Button::new("Paste clipboard"))
+            .on_hover_text("Paste Windows clipboard text into the focused field (or press Ctrl+V / Ctrl+Alt+V inside QEMU).")
+            .on_disabled_hover_text("Instance must be running with ADB connected.")
+            .clicked()
+        {
+            state.paste_host_clipboard(inst.id);
+        }
     });
 
     ui.add_space(12.0);

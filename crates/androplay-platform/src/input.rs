@@ -82,6 +82,65 @@ pub fn send_vk(_vk: u16, _pressed: bool) -> bool {
     false
 }
 
+/// Reads plain Unicode text (`CF_UNICODETEXT`) from the Windows host clipboard.
+#[cfg(windows)]
+pub fn read_clipboard_text() -> Option<String> {
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, GetClipboardData, OpenClipboard,
+    };
+    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+
+    const CF_UNICODETEXT: u32 = 13;
+
+    // SAFETY: Standard Win32 clipboard read; `CloseClipboard` and `GlobalUnlock` are always paired.
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return None;
+        }
+        let handle = GetClipboardData(CF_UNICODETEXT);
+        let result = if !handle.is_null() {
+            let ptr = GlobalLock(handle) as *const u16;
+            if ptr.is_null() {
+                None
+            } else {
+                let mut len = 0usize;
+                while *ptr.add(len) != 0 {
+                    len += 1;
+                }
+                let slice = std::slice::from_raw_parts(ptr, len);
+                let text = String::from_utf16_lossy(slice);
+                GlobalUnlock(handle);
+                Some(text)
+            }
+        } else {
+            None
+        };
+        CloseClipboard();
+        result
+    }
+}
+
+/// Non-Windows stub for host clipboard text reading.
+#[cfg(not(windows))]
+pub fn read_clipboard_text() -> Option<String> {
+    None
+}
+
+/// Returns the monotonically increasing Windows clipboard sequence number (increments on every
+/// host clipboard change), or `0` on non-Windows platforms.
+#[cfg(windows)]
+pub fn clipboard_sequence_number() -> u32 {
+    use windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber;
+    // SAFETY: `GetClipboardSequenceNumber` takes no pointers and is thread-safe.
+    unsafe { GetClipboardSequenceNumber() }
+}
+
+/// Non-Windows stub for clipboard sequence number.
+#[cfg(not(windows))]
+pub fn clipboard_sequence_number() -> u32 {
+    0
+}
+
 /// Raw XInput gamepad state for one controller slot.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct XInputRaw {
@@ -190,5 +249,11 @@ mod tests {
     #[test]
     fn out_of_range_slot_is_none() {
         assert_eq!(xinput_get_state(9), None);
+    }
+
+    #[test]
+    fn read_clipboard_text_does_not_panic() {
+        let val = read_clipboard_text();
+        eprintln!("read_clipboard_text() => {val:?}");
     }
 }

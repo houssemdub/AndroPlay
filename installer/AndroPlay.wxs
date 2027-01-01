@@ -3,7 +3,7 @@
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
   <Package Name="AndroPlay"
            Manufacturer="AndroPlay Contributors"
-           Version="0.1.0.0"
+           Version="0.2.0.0"
            UpgradeCode="6E2A8F9B-4C31-4E5B-9A2D-8B7C1E4F9D01"
            Scope="perMachine">
 

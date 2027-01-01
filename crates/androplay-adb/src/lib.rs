@@ -171,6 +171,22 @@ impl AdbClient {
         self.shell(serial, &format!("input text {escaped}"))
     }
 
+    /// Pastes potentially multi-line host clipboard text into the currently focused guest
+    /// input field via `adb shell input text`, emitting `KEYCODE_ENTER` between lines.
+    pub fn paste_text(&self, serial: &str, text: &str) -> Result<()> {
+        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+        let lines: Vec<&str> = normalized.split('\n').collect();
+        for (idx, line) in lines.iter().enumerate() {
+            if !line.is_empty() {
+                self.input_text(serial, line)?;
+            }
+            if idx + 1 < lines.len() {
+                self.shell(serial, "input keyevent 66")?;
+            }
+        }
+        Ok(())
+    }
+
     /// Automates the Android Google Sign-In UI via ADB + `uiautomator` (opens Add Account,
     /// skips "Sign in with ease" if shown, enters `email`, and optionally enters `password`).
     pub fn auto_google_signin(

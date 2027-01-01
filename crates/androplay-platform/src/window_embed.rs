@@ -659,16 +659,32 @@ pub fn resize_window_to_size(
 
 /// Moves and resizes `hwnd` to `rect` without changing Z-order or stealing focus.
 pub fn set_window_rect(hwnd: isize, rect: WindowRect) -> Result<()> {
+    set_window_rect_impl(hwnd, rect, false)
+}
+
+/// Non-blocking variant of [`set_window_rect`] using `SWP_ASYNCWINDOWPOS`.
+///
+/// Safe to call across process boundaries on SDL/OpenGL windows (QEMU/Crosvm) without
+/// stalling or deadlocking their message pump during VirGL initialization.
+pub fn set_window_rect_async(hwnd: isize, rect: WindowRect) -> Result<()> {
+    set_window_rect_impl(hwnd, rect, true)
+}
+
+fn set_window_rect_impl(hwnd: isize, rect: WindowRect, async_pos: bool) -> Result<()> {
     #[cfg(windows)]
     {
         use crate::error::bail;
         use windows_sys::Win32::Foundation::HWND;
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER,
+            SetWindowPos, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER,
         };
 
         if hwnd == 0 {
             bail!("invalid null HWND");
+        }
+        let mut flags = SWP_NOZORDER | SWP_NOACTIVATE;
+        if async_pos {
+            flags |= SWP_ASYNCWINDOWPOS;
         }
         let ok = unsafe {
             SetWindowPos(
@@ -678,7 +694,7 @@ pub fn set_window_rect(hwnd: isize, rect: WindowRect) -> Result<()> {
                 rect.y,
                 rect.width.max(MIN_WINDOW_DIM as i32),
                 rect.height.max(MIN_WINDOW_DIM as i32),
-                SWP_NOZORDER | SWP_NOACTIVATE,
+                flags,
             )
         };
         if ok == 0 {
@@ -688,7 +704,7 @@ pub fn set_window_rect(hwnd: isize, rect: WindowRect) -> Result<()> {
     }
     #[cfg(not(windows))]
     {
-        let _ = (hwnd, rect);
+        let _ = (hwnd, rect, async_pos);
         bail!("set_window_rect is only supported on Windows")
     }
 }

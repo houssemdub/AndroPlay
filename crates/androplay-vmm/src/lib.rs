@@ -133,6 +133,10 @@ mod tests {
             .windows(2)
             .any(|w| w == ["-device", "virtio-vga-gl,xres=1080,yres=1920"]));
         assert!(plan
+            .env
+            .iter()
+            .any(|(k, v)| k == "SDL_VIDEO_CENTERED" && v == "1"));
+        assert!(plan
             .args
             .windows(2)
             .any(|w| w == ["-device", "virtio-keyboard-pci"]));
