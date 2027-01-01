@@ -270,8 +270,10 @@ impl InstanceManager {
 
         // Emulators like Android SDK `emulator.exe` spawn child QEMU processes asynchronously
         // after initial launch; re-apply tuning shortly after spawn so child VMs inherit priority/affinity.
+        // Direct hypervisor backends (QemuWhpx/Crosvm) have no async child VM to re-tune, and
+        // re-applying affinity/priority at t=1.5s can stall WHPX/VirGL early kernel bringup.
         let alive_flag = Arc::new(AtomicBool::new(true));
-        if instance.backend != BackendKind::WsaAdb {
+        if instance.backend == BackendKind::AndroidSdk {
             let instance_id = instance.id;
             let flag_clone = Arc::clone(&alive_flag);
             let _ = std::thread::Builder::new()
@@ -307,6 +309,16 @@ impl InstanceManager {
                 .name("androplay-boot-tune".to_string())
                 .spawn(move || {
                     let adb = androplay_adb::AdbClient::new(adb_path);
+                    // Wait for early kernel/VirGL init before probing ADB so we don't leave
+                    // stale offline transports on QEMU SLiRP during the first few seconds.
+                    if qemu_adb_endpoint.is_some() {
+                        for _ in 0..8 {
+                            std::thread::sleep(std::time::Duration::from_secs(1));
+                            if !flag_net.load(Ordering::Acquire) {
+                                return;
+                            }
+                        }
+                    }
                     for _ in 0..45 {
                         std::thread::sleep(std::time::Duration::from_secs(2));
                         if !flag_net.load(Ordering::Acquire) {
