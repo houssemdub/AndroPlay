@@ -121,6 +121,34 @@ impl AppState {
                         });
                     let (want_full_height, guest_w, guest_h) =
                         inst_info.unwrap_or((false, 0, 0));
+
+                    if running.backend == BackendKind::QemuWhpx {
+                        // NEVER call SetWindowPos on QEMU SDL/OpenGL during SeaBIOS/GRUB/VGA
+                        // text mode or VirGL init (it deadlocks WGL/SDL -> "Not Responding").
+                        // Poll read-only GetWindowRect until VirGL has already switched to the
+                        // target guest resolution, then perform ONE move-only center and stop.
+                        if let Ok(bounds) = get_window_bounds(hwnd) {
+                            let target_w = (guest_w as i32).max(1024);
+                            let target_h = (guest_h as i32).max(600);
+                            if bounds.width >= target_w && bounds.height >= target_h {
+                                let res = if want_full_height {
+                                    self.apply_full_height_to_hwnd(id, hwnd)
+                                } else {
+                                    self.apply_center_on_spawn_to_hwnd(id, hwnd)
+                                };
+                                if let Err(err) = res {
+                                    self.log(format!(
+                                        "Failed to position spawned window for {id}: {err}"
+                                    ));
+                                }
+                                self.pending_full_height.remove(&id);
+                                continue;
+                            }
+                        }
+                        ctx.request_repaint_after(Duration::from_millis(500));
+                        continue;
+                    }
+
                     let res = if want_full_height {
                         self.apply_full_height_to_hwnd(id, hwnd)
                     } else {
@@ -128,16 +156,6 @@ impl AppState {
                     };
                     if let Err(err) = res {
                         self.log(format!("Failed to position spawned window for {id}: {err}"));
-                    } else if running.backend == BackendKind::QemuWhpx && guest_w > 0 && guest_h > 0
-                    {
-                        // Once VirGL has switched to the target guest dimensions and we centered
-                        // it, stop enforcing so the user can freely drag or maximize the window.
-                        if let Ok(bounds) = get_window_bounds(hwnd) {
-                            if bounds.width >= guest_w as i32 && bounds.height >= guest_h as i32 {
-                                self.pending_full_height.remove(&id);
-                                continue;
-                            }
-                        }
                     }
                 }
                 // Keep enforcing until target resolution settles so late framebuffer

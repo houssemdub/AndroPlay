@@ -202,6 +202,16 @@ impl AppState {
             {
                 return Ok(());
             }
+            // If size already matches, move only (SWP_NOSIZE) so SDL/OpenGL never receives WM_SIZE.
+            if (existing.width - rect.width).abs() <= 4
+                && (existing.height - rect.height).abs() <= 4
+            {
+                androplay_platform::move_window_async(hwnd, rect.x, rect.y)
+                    .map_err(|e| e.to_string())?;
+                self.window_resize_w = existing.width.to_string();
+                self.window_resize_h = existing.height.to_string();
+                return Ok(());
+            }
         }
         androplay_platform::set_window_rect_async(hwnd, rect).map_err(|e| e.to_string())?;
         self.window_resize_w = rect.width.to_string();

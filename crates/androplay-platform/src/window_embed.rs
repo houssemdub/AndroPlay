@@ -662,6 +662,45 @@ pub fn set_window_rect(hwnd: isize, rect: WindowRect) -> Result<()> {
     set_window_rect_impl(hwnd, rect, false)
 }
 
+/// Non-blocking move-only helper using `SWP_NOSIZE | SWP_ASYNCWINDOWPOS`.
+///
+/// Moves an SDL/OpenGL window (QEMU/Crosvm) without sending `WM_SIZE` or resizing its
+/// OpenGL swapchain.
+pub fn move_window_async(hwnd: isize, x: i32, y: i32) -> Result<()> {
+    #[cfg(windows)]
+    {
+        use crate::error::bail;
+        use windows_sys::Win32::Foundation::HWND;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+        };
+
+        if hwnd == 0 {
+            bail!("invalid null HWND");
+        }
+        let ok = unsafe {
+            SetWindowPos(
+                hwnd as HWND,
+                std::ptr::null_mut(),
+                x,
+                y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+            )
+        };
+        if ok == 0 {
+            bail!("SetWindowPos(move) failed for HWND {hwnd}");
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (hwnd, x, y);
+        bail!("move_window_async is only supported on Windows")
+    }
+}
+
 /// Non-blocking variant of [`set_window_rect`] using `SWP_ASYNCWINDOWPOS`.
 ///
 /// Safe to call across process boundaries on SDL/OpenGL windows (QEMU/Crosvm) without
