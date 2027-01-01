@@ -21,8 +21,8 @@ pub use hardware::{
     AdmissionEstimate, GpuAdapterInfo, HostHardwareInfo, JobObjectGuard, TimerResolutionGuard,
 };
 pub use input::{
-    clipboard_sequence_number, is_vk_down, key_name_to_vk, read_clipboard_text, send_vk,
-    xinput_get_state, XInputRaw,
+    clipboard_sequence_number, is_vk_down, key_name_to_vk, read_clipboard_text,
+    run_paste_hotkey_hook, send_vk, xinput_get_state, XInputRaw,
 };
 pub use network::{
     create_tap_adapter, find_tapctl_path, validate_adapter_name, DEFAULT_TAP_ADAPTER_NAME,

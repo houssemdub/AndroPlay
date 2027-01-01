@@ -257,15 +257,20 @@ impl InstanceManager {
         let pid = child.id();
         let affinity_mask = instance_affinity_mask(instance);
         let high_priority = instance.high_priority;
-        let tuned = apply_tuning_to_pid_tree_raw(instance.id, pid, affinity_mask, high_priority);
-        if tuned > 0 {
-            info!(
-                instance_id = %instance.id,
-                pid,
-                tuned_processes = tuned,
-                high_priority,
-                "spawned instance and applied process tuning"
-            );
+        // Skip t=0 affinity/priority pinning on QemuWhpx: pinning 8+ WHPX vCPUs + SDL/VirGL
+        // onto P-cores at ABOVE_NORMAL during early Linux 6.x SMP/userspace-APIC bringup
+        // can starve QEMU's main/SDL thread and trigger "QEMU (Not Responding)".
+        if instance.backend != BackendKind::QemuWhpx {
+            let tuned = apply_tuning_to_pid_tree_raw(instance.id, pid, affinity_mask, high_priority);
+            if tuned > 0 {
+                info!(
+                    instance_id = %instance.id,
+                    pid,
+                    tuned_processes = tuned,
+                    high_priority,
+                    "spawned instance and applied process tuning"
+                );
+            }
         }
 
         // Emulators like Android SDK `emulator.exe` spawn child QEMU processes asynchronously
@@ -299,81 +304,85 @@ impl InstanceManager {
 
         if let Some(adb_path) = discovery.adb_path.clone() {
             if instance.backend == BackendKind::QemuWhpx {
-                let flag_clip = Arc::clone(&alive_flag);
+                let flag_hook = Arc::clone(&alive_flag);
+                let flag_worker = Arc::clone(&alive_flag);
                 let clip_adb_path = adb_path.clone();
                 let clip_endpoint = allocated_adb_port.map(|p| format!("127.0.0.1:{p}"));
                 let clip_instance_id = instance.id;
+                let (paste_tx, paste_rx) = std::sync::mpsc::channel::<bool>();
+
+                // Worker thread executes ADB paste off the low-level keyboard hook thread.
                 let _ = std::thread::Builder::new()
-                    .name("androplay-clipboard-paste".to_string())
+                    .name("androplay-clipboard-worker".to_string())
                     .spawn(move || {
-                        const VK_CONTROL: u16 = 0x11;
-                        const VK_ALT: u16 = 0x12;
-                        const VK_V: u16 = 0x56;
                         let adb = androplay_adb::AdbClient::new(clip_adb_path);
-                        let mut was_pressed = false;
-                        // Track last pasted Windows clipboard sequence number so Ctrl+V pastes
-                        // newly copied host text without double-pasting guest-copied text.
-                        // Ctrl+Alt+V always force-pastes the current host clipboard.
                         let mut last_pasted_seq: u32 = 0;
-                        while flag_clip.load(Ordering::Acquire) {
-                            std::thread::sleep(std::time::Duration::from_millis(40));
-                            let ctrl = androplay_platform::is_vk_down(VK_CONTROL);
-                            let alt = androplay_platform::is_vk_down(VK_ALT);
-                            let v = androplay_platform::is_vk_down(VK_V);
-                            let pressed = ctrl && v;
-                            if pressed && !was_pressed {
-                                let force_paste = alt;
-                                let focused = androplay_platform::foreground_window_pid()
-                                    .is_some_and(|fg| {
-                                        fg == pid || find_descendant_pids(pid).contains(&fg)
-                                    });
-                                let seq = androplay_platform::clipboard_sequence_number();
-                                if focused && (force_paste || seq != last_pasted_seq) {
-                                    // Wait briefly for Ctrl/Alt/V release so guest virtio-keyboard
-                                    // does not merge held modifiers into `adb shell input text`.
-                                    let release_deadline = std::time::Instant::now()
-                                        + std::time::Duration::from_millis(800);
-                                    while std::time::Instant::now() < release_deadline
-                                        && (androplay_platform::is_vk_down(VK_CONTROL)
-                                            || androplay_platform::is_vk_down(VK_ALT)
-                                            || androplay_platform::is_vk_down(VK_V))
-                                    {
-                                        std::thread::sleep(std::time::Duration::from_millis(20));
-                                    }
-                                    if let Some(text) = androplay_platform::read_clipboard_text() {
-                                        if !text.is_empty() {
-                                            let serial = clip_endpoint.clone().or_else(|| {
-                                                adb.devices().ok().and_then(|devs| {
-                                                    devs.into_iter()
-                                                        .find(|d| d.state == "device")
-                                                        .map(|d| d.serial)
-                                                })
-                                            });
-                                            if let Some(serial) = serial {
-                                                match adb.paste_text(&serial, &text) {
-                                                    Ok(()) => {
-                                                        last_pasted_seq = seq;
-                                                        info!(
-                                                            instance_id = %clip_instance_id,
-                                                            serial = %serial,
-                                                            chars = text.chars().count(),
-                                                            "pasted host clipboard into QEMU guest"
-                                                        );
-                                                    }
-                                                    Err(err) => warn!(
-                                                        instance_id = %clip_instance_id,
-                                                        serial = %serial,
-                                                        error = %err,
-                                                        "host clipboard paste failed"
-                                                    ),
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
+                        while flag_worker.load(Ordering::Acquire) {
+                            let force_paste = match paste_rx
+                                .recv_timeout(std::time::Duration::from_millis(250))
+                            {
+                                Ok(force) => force,
+                                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                            };
+                            let seq = androplay_platform::clipboard_sequence_number();
+                            if !force_paste && seq == last_pasted_seq {
+                                continue;
                             }
-                            was_pressed = pressed;
+                            // Wait briefly for physical Ctrl/Alt/V release so Android's
+                            // InputManager does not merge held modifiers into `input text`.
+                            std::thread::sleep(std::time::Duration::from_millis(180));
+                            let Some(text) =
+                                androplay_platform::read_clipboard_text().filter(|t| !t.is_empty())
+                            else {
+                                continue;
+                            };
+                            let serial = clip_endpoint.clone().or_else(|| {
+                                adb.devices().ok().and_then(|devs| {
+                                    devs.into_iter()
+                                        .find(|d| d.state == "device")
+                                        .map(|d| d.serial)
+                                })
+                            });
+                            let Some(serial) = serial else {
+                                continue;
+                            };
+                            let res = adb.paste_text(&serial, &text).or_else(|_| {
+                                // Reconnect dynamic QEMU ADB port once if dropped, then retry.
+                                let _ = adb.run_adb(&["connect", &serial]);
+                                adb.paste_text(&serial, &text)
+                            });
+                            match res {
+                                Ok(()) => {
+                                    last_pasted_seq = seq;
+                                    info!(
+                                        instance_id = %clip_instance_id,
+                                        serial = %serial,
+                                        chars = text.chars().count(),
+                                        "pasted host clipboard into QEMU guest"
+                                    );
+                                }
+                                Err(err) => warn!(
+                                    instance_id = %clip_instance_id,
+                                    serial = %serial,
+                                    error = %err,
+                                    "host clipboard paste failed"
+                                ),
+                            }
                         }
+                    });
+
+                // Install WH_KEYBOARD_LL hook 1.5s after spawn so it sits ahead of QEMU's SDL hook.
+                let _ = std::thread::Builder::new()
+                    .name("androplay-clipboard-hook".to_string())
+                    .spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(1500));
+                        if !flag_hook.load(Ordering::Acquire) {
+                            return;
+                        }
+                        androplay_platform::run_paste_hotkey_hook(pid, flag_hook, move |force| {
+                            let _ = paste_tx.send(force);
+                        });
                     });
             }
 
@@ -1134,11 +1143,11 @@ fn build_qemu_whpx_plan_with_ports(
         "-display".to_string(),
         "sdl,gl=on".to_string(),
         // Host clock RTC avoids guest timer drift/catch-up stutter.
+        // Note: omit `-object iothread` on Windows WHPX + `kernel-irqchip=off`; without
+        // KVM `ioeventfd`/`irqfd`, a separate iothread contends for QEMU's BQL with
+        // userspace APIC/vCPUs during early Linux 6.x boot and can deadlock the SDL thread.
         "-rtc".to_string(),
         "base=utc,clock=host".to_string(),
-        // Dedicated I/O thread keeps disk stalls off the vCPU/main loop.
-        "-object".to_string(),
-        "iothread,id=io0".to_string(),
     ];
 
     if gl_gpu {
@@ -1224,7 +1233,7 @@ fn build_qemu_whpx_plan_with_ports(
         "-drive".to_string(),
         format!("file={escaped_disk},if=none,id=disk0,format={format},cache=writeback,aio=threads,discard=unmap,detect-zeroes=unmap"),
         "-device".to_string(),
-        "virtio-blk-pci,drive=disk0,iothread=io0".to_string(),
+        "virtio-blk-pci,drive=disk0".to_string(),
     ]);
 
     let adapter_note = match instance.graphics.gpu_adapter_index {

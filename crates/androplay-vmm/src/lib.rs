@@ -139,6 +139,11 @@ mod tests {
         assert!(plan
             .args
             .windows(2)
+            .any(|w| w == ["-device", "virtio-blk-pci,drive=disk0"]));
+        assert!(!plan.args.iter().any(|a| a.contains("iothread")));
+        assert!(plan
+            .args
+            .windows(2)
             .any(|w| w == ["-device", "virtio-keyboard-pci"]));
         assert!(plan.args.windows(2).any(|w| w == ["-display", "sdl,gl=on"]));
         assert!(plan

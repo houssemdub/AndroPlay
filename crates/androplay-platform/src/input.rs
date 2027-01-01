@@ -141,6 +141,153 @@ pub fn clipboard_sequence_number() -> u32 {
     0
 }
 
+/// Runs a Win32 `WH_KEYBOARD_LL` low-level keyboard hook that fires `on_trigger(force_paste)`
+/// whenever `Ctrl+V` (`force_paste = false`) or `Ctrl+Alt+V` (`force_paste = true`) is pressed
+/// while `target_pid` (or any of its descendants) owns the foreground window.
+///
+/// Runs on the calling thread until `alive` becomes `false`, then unhooks cleanly.
+/// Installing this hook after QEMU spawns ensures Windows invokes it before QEMU's SDL hook,
+/// avoiding missed fast taps and SDL keyboard-grab interference.
+#[cfg(windows)]
+pub fn run_paste_hotkey_hook<F>(
+    target_pid: u32,
+    alive: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    on_trigger: F,
+) where
+    F: Fn(bool) + 'static,
+{
+    use std::cell::RefCell;
+    use std::sync::atomic::Ordering;
+    use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, DispatchMessageW, MsgWaitForMultipleObjects, PeekMessageW,
+        SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, MSG,
+        PM_REMOVE, QS_ALLINPUT, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    };
+
+    const VK_CONTROL: u32 = 0x11;
+    const VK_LCONTROL: u32 = 0xA2;
+    const VK_RCONTROL: u32 = 0xA3;
+    const VK_MENU: u32 = 0x12;
+    const VK_LMENU: u32 = 0xA4;
+    const VK_RMENU: u32 = 0xA5;
+    const VK_V: u32 = 0x56;
+
+    struct HookState {
+        target_pid: u32,
+        ctrl_down: bool,
+        alt_down: bool,
+        v_down: bool,
+        callback: Box<dyn Fn(bool)>,
+    }
+
+    thread_local! {
+        static HOOK_STATE: RefCell<Option<HookState>> = const { RefCell::new(None) };
+    }
+
+    unsafe extern "system" fn ll_keyboard_proc(
+        code: i32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if code >= 0 && lparam != 0 {
+            let kb = &*(lparam as *const KBDLLHOOKSTRUCT);
+            let vk = kb.vkCode;
+            let msg = wparam as u32;
+            let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+            let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
+
+            HOOK_STATE.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(state) = guard.as_mut() {
+                        match vk {
+                            VK_CONTROL | VK_LCONTROL | VK_RCONTROL => {
+                                if is_down {
+                                    state.ctrl_down = true;
+                                } else if is_up {
+                                    state.ctrl_down = false;
+                                }
+                            }
+                            VK_MENU | VK_LMENU | VK_RMENU => {
+                                if is_down {
+                                    state.alt_down = true;
+                                } else if is_up {
+                                    state.alt_down = false;
+                                }
+                            }
+                            VK_V => {
+                                if is_down && !state.v_down && state.ctrl_down {
+                                    state.v_down = true;
+                                    let focused = crate::hardware::foreground_window_pid()
+                                        .is_some_and(|fg| {
+                                            fg == state.target_pid
+                                                || crate::hardware::find_descendant_pids(
+                                                    state.target_pid,
+                                                )
+                                                .contains(&fg)
+                                        });
+                                    if focused {
+                                        (state.callback)(state.alt_down);
+                                    }
+                                } else if is_up {
+                                    state.v_down = false;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            });
+        }
+        CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam)
+    }
+
+    HOOK_STATE.with(|cell| {
+        *cell.borrow_mut() = Some(HookState {
+            target_pid,
+            ctrl_down: false,
+            alt_down: false,
+            v_down: false,
+            callback: Box::new(on_trigger),
+        });
+    });
+
+    // SAFETY: `ll_keyboard_proc` is a valid extern "system" hook proc; thread pumps messages below.
+    let hook: HHOOK = unsafe {
+        SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_keyboard_proc), std::ptr::null_mut(), 0)
+    };
+    if !hook.is_null() {
+        let mut msg: MSG = unsafe { std::mem::zeroed() };
+        while alive.load(Ordering::Acquire) {
+            unsafe {
+                while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                MsgWaitForMultipleObjects(0, std::ptr::null(), 0, 100, QS_ALLINPUT);
+            }
+        }
+        unsafe {
+            UnhookWindowsHookEx(hook);
+        }
+    }
+
+    HOOK_STATE.with(|cell| {
+        *cell.borrow_mut() = None;
+    });
+}
+
+/// Non-Windows stub for `run_paste_hotkey_hook`.
+#[cfg(not(windows))]
+pub fn run_paste_hotkey_hook<F>(
+    _target_pid: u32,
+    _alive: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    _on_trigger: F,
+) where
+    F: Fn(bool) + 'static,
+{
+}
+
 /// Raw XInput gamepad state for one controller slot.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct XInputRaw {
