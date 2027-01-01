@@ -866,7 +866,7 @@ fn build_qemu_whpx_plan_with_ports(
         "-device".to_string(),
         "usb-tablet".to_string(),
         "-audiodev".to_string(),
-        "dsound,id=snd0".to_string(),
+        "dsound,id=snd0,out.buffer-length=20000,timer-period=5000".to_string(),
         "-device".to_string(),
         "ich9-intel-hda".to_string(),
         "-device".to_string(),
@@ -875,6 +875,12 @@ fn build_qemu_whpx_plan_with_ports(
         if gl_gpu { "none" } else { "virtio" }.to_string(),
         "-display".to_string(),
         "sdl,gl=on".to_string(),
+        // Host clock RTC avoids guest timer drift/catch-up stutter.
+        "-rtc".to_string(),
+        "base=utc,clock=host".to_string(),
+        // Dedicated I/O thread keeps disk stalls off the vCPU/main loop.
+        "-object".to_string(),
+        "iothread,id=io0".to_string(),
     ];
 
     if gl_gpu {
@@ -920,7 +926,9 @@ fn build_qemu_whpx_plan_with_ports(
         "-device".to_string(),
         net_device_arg,
         "-drive".to_string(),
-        format!("file={escaped_disk},if=virtio,format={format},cache=writeback,aio=threads"),
+        format!("file={escaped_disk},if=none,id=disk0,format={format},cache=writeback,aio=threads,discard=unmap,detect-zeroes=unmap"),
+        "-device".to_string(),
+        "virtio-blk-pci,drive=disk0,iothread=io0".to_string(),
     ]);
 
     let adapter_note = match instance.graphics.gpu_adapter_index {

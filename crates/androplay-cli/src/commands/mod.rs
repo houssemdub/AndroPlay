@@ -29,6 +29,7 @@ pub fn dispatch(command: Commands, config_path: &Path) -> Result<()> {
         Commands::Up { file } => instances::cmd_up(config_path, &file),
         Commands::Down { file } => instances::cmd_down(config_path, &file),
         Commands::InstallApk(args) => adb::cmd_install_apk(&args),
+        Commands::Bench(args) => adb::cmd_bench(&args),
         Commands::KeymapExport(args) => keymap::cmd_keymap_export(&args),
         Commands::Store { action } => store::cmd_store(&action),
         Commands::Update { action } => update::cmd_update(action),

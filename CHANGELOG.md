@@ -2,6 +2,14 @@
 
 All notable changes to **AndroPlay** are documented in this file.
 
+## [Unreleased] — Updated 2027-01-01
+
+### Added (`2027-01-01`)
+- **`androplay-cli bench <package> [--seconds N] [--serial S] [--json]`**: samples in-game frame pacing (jank %, p50/p90/p95/p99) via `dumpsys gfxinfo` and prints a verdict.
+
+### Changed (`2027-01-01`)
+- **QEMU WHPX smoothness**: dedicated `iothread` + `virtio-blk-pci` disk with `discard=unmap`, low-latency DirectSound (20 ms buffer), and host-clock RTC.
+
 ## [Unreleased] — Updated 2026-12-31
 
 ### Changed (`2026-12-31`)

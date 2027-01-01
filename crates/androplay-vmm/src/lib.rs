@@ -101,7 +101,7 @@ mod tests {
         assert!(plan
             .args
             .windows(2)
-            .any(|w| w == ["-audiodev", "dsound,id=snd0"]));
+            .any(|w| w == ["-audiodev", "dsound,id=snd0,out.buffer-length=20000,timer-period=5000"]));
         assert!(plan
             .args
             .windows(2)
@@ -336,6 +336,6 @@ mod tests {
         assert!(qemu_plan
             .args
             .iter()
-            .any(|a| a.ends_with(",if=virtio,format=qcow2,cache=writeback,aio=threads")));
+            .any(|a| a.ends_with(",if=none,id=disk0,format=qcow2,cache=writeback,aio=threads,discard=unmap,detect-zeroes=unmap")));
     }
 }

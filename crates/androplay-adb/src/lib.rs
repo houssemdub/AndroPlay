@@ -335,6 +335,13 @@ impl AdbClient {
         Ok(parse_gfxinfo_stats(&output))
     }
 
+    /// Clears accumulated `gfxinfo` frame stats for `package` so a fresh window can be sampled.
+    pub fn reset_gfxinfo(&self, serial: &str, package: &str) -> Result<()> {
+        let pkg = validate_android_package_name(package)?;
+        self.shell(serial, &format!("dumpsys gfxinfo {pkg} reset"))?;
+        Ok(())
+    }
+
     /// Captures a PNG screenshot from `serial` via `adb -s <serial> exec-out screencap -p`
     /// and writes the bytes atomically to `dest_path`, creating parent directories as needed.
     pub fn capture_screenshot_png(&self, serial: &str, dest_path: &Path) -> Result<()> {

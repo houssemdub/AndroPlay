@@ -77,6 +77,8 @@ pub enum Commands {
     },
     /// Install an APK onto a running device or emulator via ADB.
     InstallApk(InstallApkArgs),
+    /// Sample in-game frame pacing (gfxinfo jank and percentiles) for a running package.
+    Bench(BenchArgs),
     /// Export a built-in game keymap profile to TOML or JSON.
     KeymapExport(KeymapExportArgs),
     /// Manage application repositories, search packages, and install via ADB.
@@ -152,6 +154,22 @@ pub struct CloneArgs {
 pub struct TargetArgs {
     /// Target instance name or UUID.
     pub name_or_id: String,
+}
+
+/// Arguments for the `bench` subcommand.
+#[derive(Debug, Args)]
+pub struct BenchArgs {
+    /// Android package name of the running game (e.g. `com.example.game`).
+    pub package: String,
+    /// Sampling window in seconds (play the game during this time).
+    #[arg(long, default_value_t = 30)]
+    pub seconds: u64,
+    /// Optional ADB device serial.
+    #[arg(long)]
+    pub serial: Option<String>,
+    /// Output stats as JSON.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// Arguments for the `install-apk` subcommand.
