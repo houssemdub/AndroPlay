@@ -15,8 +15,9 @@ use egui::{
 };
 
 use crate::state::{
-    preset_bliss_qemu, preset_landscape_16_9, AppState, InspectorTab, InstanceSettingsTab,
-    StatusLevel,
+    apply_new_instance_quality, preset_android_sdk_landscape, preset_android_sdk_portrait,
+    preset_bliss_qemu, AppState, InspectorTab, InstanceSettingsTab, NewInstanceKind,
+    NewInstanceQuality, StatusLevel,
 };
 use crate::theme_apply::{palette, semantic, SemanticColors};
 use crate::ui_kit::{
@@ -80,6 +81,11 @@ fn render_main_instances_view(state: &mut AppState, ui: &mut Ui) {
         ui.add_space(8.0);
     }
 
+    if state.config.instances.is_empty() {
+        render_empty_instances_state(state, ui);
+        return;
+    }
+
     let total_w = ui.available_width();
     let gap = 16.0;
     let inspector_w = 340.0_f32.min((total_w - 280.0 - gap).max(240.0));
@@ -92,11 +98,7 @@ fn render_main_instances_view(state: &mut AppState, ui: &mut Ui) {
             Layout::top_down(Align::Min),
             |ui| {
                 ui.set_min_width(left_w);
-                if state.config.instances.is_empty() {
-                    render_empty_instances_state(state, ui);
-                } else {
-                    render_instances_list_pane(state, ui);
-                }
+                render_instances_list_pane(state, ui);
             },
         );
 
@@ -114,6 +116,13 @@ fn render_main_instances_view(state: &mut AppState, ui: &mut Ui) {
     });
 }
 
+fn open_new_instance_modal(state: &mut AppState, kind: NewInstanceKind) {
+    state.new_instance_kind = kind;
+    state.new_instance_name.clear();
+    state.new_instance_quality = NewInstanceQuality::Ultra60;
+    state.show_new_instance_modal = true;
+}
+
 fn render_instances_header(state: &mut AppState, ui: &mut Ui) {
     let pal = palette(&state.theme);
 
@@ -126,54 +135,43 @@ fn render_instances_header(state: &mut AppState, ui: &mut Ui) {
         );
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.menu_button("New instance +", |ui| {
-                if ui.button("Gaming portrait").clicked() {
-                    let name = format!("Gaming Portrait {}", state.config.instances.len() + 1);
-                    state.add_instance(InstanceConfig::create_preset_gaming_portrait(name));
-                    ui.close_menu();
-                }
-                if ui.button("Landscape 16:9").clicked() {
-                    let name = format!("Landscape 16:9 {}", state.config.instances.len() + 1);
-                    state.add_instance(preset_landscape_16_9(name));
-                    ui.close_menu();
-                }
-                if ui.button("Auto-Setup BlissOS (Download & Create)").clicked() {
-                    state.start_blissos_auto_setup();
-                    ui.close_menu();
-                }
-                if ui.button("Bliss QEMU").clicked() {
-                    let name = format!("Bliss QEMU {}", state.config.instances.len() + 1);
-                    state.add_instance(preset_bliss_qemu(name));
-                    ui.close_menu();
-                }
-                ui.separator();
-                if ui.button("Import fleet...").clicked() {
-                    state.import_fleet_file();
-                    ui.close_menu();
-                }
-            });
+            if primary_button(ui, &state.theme, "+ Add Instance").clicked() {
+                open_new_instance_modal(state, NewInstanceKind::BlissOsAuto);
+            }
 
             ui.add_space(8.0);
-            if !state.cached_running.is_empty()
-                && ui
+            if ui
+                .button("Import fleet")
+                .on_hover_text("Import instances from a fleet.toml manifest")
+                .clicked()
+            {
+                state.import_fleet_file();
+            }
+
+            if !state.cached_running.is_empty() {
+                ui.add_space(8.0);
+                if ui
                     .button("Tile running")
                     .on_hover_text("Arrange running instance windows into a grid")
                     .clicked()
-            {
-                state.tile_running_instances();
+                {
+                    state.tile_running_instances();
+                }
             }
 
-            ui.add_space(8.0);
-            if !state.instance_search.is_empty()
-                && ui.small_button("×").on_hover_text("Clear search").clicked()
-            {
-                state.instance_search.clear();
+            if !state.config.instances.is_empty() {
+                ui.add_space(8.0);
+                if !state.instance_search.is_empty()
+                    && ui.small_button("×").on_hover_text("Clear search").clicked()
+                {
+                    state.instance_search.clear();
+                }
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.instance_search)
+                        .hint_text("Search instances...")
+                        .desired_width(180.0),
+                );
             }
-            ui.add(
-                egui::TextEdit::singleline(&mut state.instance_search)
-                    .hint_text("Search")
-                    .desired_width(180.0),
-            );
         });
     });
 }
@@ -216,52 +214,497 @@ fn render_undo_delete_bar(state: &mut AppState, ui: &mut Ui) {
 
 fn render_empty_instances_state(state: &mut AppState, ui: &mut Ui) {
     let pal = palette(&state.theme);
+    let sem = semantic(&state.theme);
+    let provisioning = state.blissos_provision_rx.is_some();
 
     egui::ScrollArea::vertical()
         .id_salt("empty_instances_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            // ── Welcome & Host Readiness Strip ────────────────────────────────
             Frame::none()
                 .fill(pal.surface)
-                .stroke(Stroke::new(1.0_f32, pal.outline.gamma_multiply(0.35)))
+                .stroke(Stroke::new(1.0_f32, pal.outline.gamma_multiply(0.45)))
                 .rounding(Rounding::ZERO)
-                .inner_margin(Margin::same(20.0))
+                .inner_margin(Margin::same(18.0))
                 .show(ui, |ui| {
-                    ui.label(
-                        RichText::new("No instances yet")
-                            .size(15.0)
-                            .color(pal.text)
-                            .strong(),
-                    );
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new("Create an Android instance to get started.")
-                            .size(13.0)
-                            .color(pal.muted),
-                    );
-                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(
+                                RichText::new("Welcome to AndroPlay")
+                                    .size(18.0)
+                                    .color(pal.text)
+                                    .strong(),
+                            );
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(
+                                    "Pick a 1-click gaming setup below — AndroPlay auto-configures GPU, VSync, and virtual disks for your PC.",
+                                )
+                                .size(13.0)
+                                .color(pal.muted),
+                            );
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.button("System Doctor").clicked() {
+                                state.refresh_doctor();
+                            }
+                            if state.runtimes.qemu_path.is_none()
+                                && state.qemu_install_rx.is_none()
+                                && ui.button("Install QEMU").clicked()
+                            {
+                                state.start_qemu_install();
+                            }
+                        });
+                    });
+
+                    ui.add_space(10.0);
+                    subtle_divider(ui, &state.theme);
+                    ui.add_space(6.0);
+
+                    let gpu_label = state
+                        .host_info
+                        .gpu_names
+                        .first()
+                        .map(|g| compact_gpu_label(g))
+                        .unwrap_or_else(|| "Integrated GPU".to_string());
+                    let ram_gb = (state.host_info.total_ram_mb / 1024).max(1);
+                    let hz = state.host_info.primary_refresh_hz;
+                    let whpx_color = if state.host_info.whpx_supported {
+                        sem.running
+                    } else {
+                        sem.danger
+                    };
+
                     ui.horizontal_wrapped(|ui| {
-                        if primary_button(ui, &state.theme, "Gaming portrait").clicked() {
-                            state.add_instance(InstanceConfig::create_preset_gaming_portrait(
-                                "Gaming Portrait 1",
-                            ));
+                        ui.label(
+                            RichText::new(if state.host_info.whpx_supported {
+                                "WHPX Ready"
+                            } else {
+                                "WHPX Disabled"
+                            })
+                            .size(12.0)
+                            .color(whpx_color)
+                            .strong(),
+                        );
+                        ui.label(RichText::new("·").color(pal.muted));
+                        ui.label(
+                            RichText::new(format!(
+                                "{gpu_label} · {ram_gb} GB RAM · {hz} Hz display"
+                            ))
+                            .size(12.0)
+                            .color(pal.muted),
+                        );
+                        ui.label(RichText::new("·").color(pal.muted));
+                        let mut runtimes = Vec::new();
+                        if state.runtimes.android_emulator_path.is_some() {
+                            runtimes.push("Android SDK");
                         }
-                        if ui.button("Landscape 16:9").clicked() {
-                            state.add_instance(preset_landscape_16_9("Landscape 16:9"));
+                        if state.runtimes.qemu_path.is_some() {
+                            runtimes.push("QEMU");
                         }
-                        if ui.button("Auto-Setup BlissOS (Download & Create)").clicked() {
-                    state.start_blissos_auto_setup();
-                    ui.close_menu();
-                }
-                if ui.button("Bliss QEMU").clicked() {
-                            state.add_instance(preset_bliss_qemu("Bliss QEMU"));
+                        if state.runtimes.crosvm_path.is_some() {
+                            runtimes.push("crosvm");
                         }
-                        if ui.button("Import fleet...").clicked() {
-                            state.import_fleet_file();
-                        }
+                        let rt_text = if runtimes.is_empty() {
+                            "Runtimes: Auto-install ready".to_string()
+                        } else {
+                            format!("Runtimes: {}", runtimes.join(", "))
+                        };
+                        ui.label(RichText::new(rt_text).size(12.0).color(pal.muted));
                     });
                 });
+
+            ui.add_space(16.0);
+
+            // ── 3 Side-by-Side Quick-Start Cards ──────────────────────────────
+            let avail_w = ui.available_width();
+            let gap = 14.0;
+            let cols = if avail_w >= 760.0 { 3 } else { 1 };
+            let card_w = if cols == 3 {
+                ((avail_w - gap * 2.0) / 3.0).floor()
+            } else {
+                avail_w
+            };
+
+            let render_bliss_card = |ui: &mut Ui, state: &mut AppState| {
+                Frame::none()
+                    .fill(pal.surface)
+                    .stroke(Stroke::new(1.5_f32, pal.focus.gamma_multiply(0.85)))
+                    .rounding(Rounding::ZERO)
+                    .inner_margin(Margin::same(16.0))
+                    .show(ui, |ui| {
+                        ui.set_min_width((card_w - 34.0).max(180.0));
+                        ui.set_min_height(195.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("RECOMMENDED · AUTO-DOWNLOAD")
+                                    .size(10.5)
+                                    .color(pal.focus)
+                                    .strong(),
+                            );
+                        });
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new("BlissOS 16 Gaming")
+                                .size(15.5)
+                                .color(pal.text)
+                                .strong(),
+                        );
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(
+                                "Autonomous 1-click setup: installs QEMU if needed, downloads & SHA-256 verifies official BlissOS 16 (Google Play + x86_64), creates a 64 GB disk, and tunes for smooth 60 FPS.",
+                            )
+                            .size(12.5)
+                            .color(pal.muted),
+                        );
+                        ui.add_space(14.0);
+                        ui.label(
+                            RichText::new("QEMU WHPX · 6 cores · 8 GB RAM · 64 GB disk")
+                                .size(11.5)
+                                .color(pal.muted)
+                                .family(FontFamily::Monospace),
+                        );
+                        ui.add_space(12.0);
+                        let btn_label = if provisioning {
+                            "Provisioning BlissOS..."
+                        } else {
+                            "Auto-Setup BlissOS"
+                        };
+                        if ui
+                            .add_enabled(!provisioning, egui::Button::new(btn_label).fill(pal.focus))
+                            .clicked()
+                        {
+                            state.start_blissos_auto_setup();
+                        }
+                    });
+            };
+
+            let render_portrait_card = |ui: &mut Ui, state: &mut AppState| {
+                Frame::none()
+                    .fill(pal.surface)
+                    .stroke(Stroke::new(1.0_f32, pal.outline.gamma_multiply(0.45)))
+                    .rounding(Rounding::ZERO)
+                    .inner_margin(Margin::same(16.0))
+                    .show(ui, |ui| {
+                        ui.set_min_width((card_w - 34.0).max(180.0));
+                        ui.set_min_height(195.0);
+                        ui.label(
+                            RichText::new("INSTANT · PHONE PORTRAIT")
+                                .size(10.5)
+                                .color(sem.running)
+                                .strong(),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new("Android 14 Portrait")
+                                .size(15.5)
+                                .color(pal.text)
+                                .strong(),
+                        );
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(
+                                "Ready-to-boot portrait phone profile tuned for Archero 2 and vertical games with ANGLE D3D11, 4x MSAA, 16x AF, and host-aligned 60 FPS VSync.",
+                            )
+                            .size(12.5)
+                            .color(pal.muted),
+                        );
+                        ui.add_space(14.0);
+                        ui.label(
+                            RichText::new("Android SDK · 1080×1920 · 60 FPS · ANGLE D3D11")
+                                .size(11.5)
+                                .color(pal.muted)
+                                .family(FontFamily::Monospace),
+                        );
+                        ui.add_space(12.0);
+                        if ui.button("Create Portrait Instance").clicked() {
+                            state.add_instance(preset_android_sdk_portrait(
+                                "Gaming Portrait 1",
+                                NewInstanceQuality::Ultra60,
+                            ));
+                        }
+                    });
+            };
+
+            let render_landscape_card = |ui: &mut Ui, state: &mut AppState| {
+                Frame::none()
+                    .fill(pal.surface)
+                    .stroke(Stroke::new(1.0_f32, pal.outline.gamma_multiply(0.45)))
+                    .rounding(Rounding::ZERO)
+                    .inner_margin(Margin::same(16.0))
+                    .show(ui, |ui| {
+                        ui.set_min_width((card_w - 34.0).max(180.0));
+                        ui.set_min_height(195.0);
+                        ui.label(
+                            RichText::new("INSTANT · WIDESCREEN 16:9")
+                                .size(10.5)
+                                .color(sem.focus)
+                                .strong(),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new("Android 14 Landscape")
+                                .size(15.5)
+                                .color(pal.text)
+                                .strong(),
+                        );
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(
+                                "Widescreen 16:9 gaming tablet profile with ANGLE D3D11, 4x MSAA, and 60 FPS pacing for shooters, MOBAs, and action RPGs.",
+                            )
+                            .size(12.5)
+                            .color(pal.muted),
+                        );
+                        ui.add_space(14.0);
+                        ui.label(
+                            RichText::new("Android SDK · 1920×1080 · 60 FPS · ANGLE D3D11")
+                                .size(11.5)
+                                .color(pal.muted)
+                                .family(FontFamily::Monospace),
+                        );
+                        ui.add_space(12.0);
+                        if ui.button("Create Landscape Instance").clicked() {
+                            state.add_instance(preset_android_sdk_landscape(
+                                "Landscape Gaming 1",
+                                NewInstanceQuality::Ultra60,
+                            ));
+                        }
+                    });
+            };
+
+            if cols == 3 {
+                ui.horizontal_top(|ui| {
+                    render_bliss_card(ui, state);
+                    ui.add_space(gap);
+                    render_portrait_card(ui, state);
+                    ui.add_space(gap);
+                    render_landscape_card(ui, state);
+                });
+            } else {
+                render_bliss_card(ui, state);
+                ui.add_space(gap);
+                render_portrait_card(ui, state);
+                ui.add_space(gap);
+                render_landscape_card(ui, state);
+            }
+
+            ui.add_space(16.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("More options:").size(12.5).color(pal.muted));
+                if ui.button("Custom / Advanced Wizard...").clicked() {
+                    open_new_instance_modal(state, NewInstanceKind::CustomVm);
+                }
+                if ui.button("Import fleet.toml...").clicked() {
+                    state.import_fleet_file();
+                }
+            });
         });
+}
+
+/// Renders the guided "Add Instance" modal dialog for effortless instance creation.
+pub fn render_new_instance_modal(state: &mut AppState, ctx: &egui::Context) {
+    let pal = palette(&state.theme);
+    let mut open = state.show_new_instance_modal;
+    let provisioning = state.blissos_provision_rx.is_some();
+
+    egui::Window::new("Add Instance")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+        .fixed_size(Vec2::new(540.0, 410.0))
+        .show(ctx, |ui| {
+            ui.label(
+                RichText::new("1. Choose a template")
+                    .size(13.0)
+                    .color(pal.text)
+                    .strong(),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                for (kind, label) in [
+                    (NewInstanceKind::BlissOsAuto, "BlissOS 16 (Auto)"),
+                    (NewInstanceKind::AndroidSdkPortrait, "Phone Portrait"),
+                    (NewInstanceKind::AndroidSdkLandscape, "Widescreen 16:9"),
+                    (NewInstanceKind::CustomVm, "Custom VM"),
+                ] {
+                    if segmented_pill(ui, &state.theme, state.new_instance_kind == kind, label)
+                        .clicked()
+                    {
+                        state.new_instance_kind = kind;
+                    }
+                }
+            });
+
+            ui.add_space(8.0);
+            let desc = match state.new_instance_kind {
+                NewInstanceKind::BlissOsAuto => {
+                    "Autonomously installs QEMU (if missing), downloads & verifies official BlissOS 16 GApps ISO, creates a sparse QCOW2 disk, and registers a 60 FPS instance."
+                }
+                NewInstanceKind::AndroidSdkPortrait => {
+                    "Creates a ready-to-boot Android 14 portrait phone instance (1080×1920, ANGLE D3D11, host-aligned VSync) ideal for Archero 2 and vertical games."
+                }
+                NewInstanceKind::AndroidSdkLandscape => {
+                    "Creates a ready-to-boot Android 14 widescreen tablet instance (1920×1080, ANGLE D3D11, host-aligned VSync) for shooters, MOBAs, and RPGs."
+                }
+                NewInstanceKind::CustomVm => {
+                    "Creates a custom QEMU WHPX, crosvm, or WSA ADB instance. You can attach your own .qcow2, .iso, or kernel image in Settings -> Device."
+                }
+            };
+            ui.label(RichText::new(desc).size(12.5).color(pal.muted));
+
+            ui.add_space(12.0);
+            subtle_divider(ui, &state.theme);
+            ui.add_space(8.0);
+
+            ui.label(
+                RichText::new("2. Name & tuning")
+                    .size(13.0)
+                    .color(pal.text)
+                    .strong(),
+            );
+            ui.add_space(6.0);
+
+            let default_name = match state.new_instance_kind {
+                NewInstanceKind::BlissOsAuto => {
+                    format!("BlissOS 16 ({})", state.config.instances.len() + 1)
+                }
+                NewInstanceKind::AndroidSdkPortrait => {
+                    format!("Gaming Portrait {}", state.config.instances.len() + 1)
+                }
+                NewInstanceKind::AndroidSdkLandscape => {
+                    format!("Landscape Gaming {}", state.config.instances.len() + 1)
+                }
+                NewInstanceKind::CustomVm => {
+                    format!("Custom VM {}", state.config.instances.len() + 1)
+                }
+            };
+
+            egui::Grid::new("new_instance_modal_grid")
+                .num_columns(2)
+                .spacing([12.0, 10.0])
+                .show(ui, |ui| {
+                    ui.label(RichText::new("Name").color(pal.muted));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut state.new_instance_name)
+                            .hint_text(&default_name)
+                            .desired_width(320.0),
+                    );
+                    ui.end_row();
+
+                    if state.new_instance_kind == NewInstanceKind::BlissOsAuto {
+                        ui.label(RichText::new("Disk size").color(pal.muted));
+                        ui.add(
+                            egui::Slider::new(&mut state.new_instance_disk_gb, 16..=256)
+                                .suffix(" GB (sparse)"),
+                        );
+                        ui.end_row();
+                    } else {
+                        ui.label(RichText::new("Quality").color(pal.muted));
+                        ui.horizontal_wrapped(|ui| {
+                            for (q, label) in [
+                                (NewInstanceQuality::Ultra60, "Ultra 60 FPS"),
+                                (NewInstanceQuality::Balanced, "Balanced"),
+                                (NewInstanceQuality::Lite, "Lite (Multi)"),
+                            ] {
+                                if segmented_pill(
+                                    ui,
+                                    &state.theme,
+                                    state.new_instance_quality == q,
+                                    label,
+                                )
+                                .clicked()
+                                {
+                                    state.new_instance_quality = q;
+                                }
+                            }
+                        });
+                        ui.end_row();
+                    }
+
+                    if state.new_instance_kind == NewInstanceKind::CustomVm {
+                        ui.label(RichText::new("Backend").color(pal.muted));
+                        ui.horizontal_wrapped(|ui| {
+                            for (b, label) in [
+                                (BackendKind::QemuWhpx, "QEMU WHPX"),
+                                (BackendKind::CrosvmCustom, "crosvm"),
+                                (BackendKind::WsaAdb, "WSA ADB"),
+                                (BackendKind::AndroidSdk, "Android SDK"),
+                            ] {
+                                if segmented_pill(
+                                    ui,
+                                    &state.theme,
+                                    state.new_instance_backend == b,
+                                    label,
+                                )
+                                .clicked()
+                                {
+                                    state.new_instance_backend = b;
+                                }
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
+
+            ui.add_space(18.0);
+            subtle_divider(ui, &state.theme);
+            ui.add_space(8.0);
+
+            ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked() {
+                    state.show_new_instance_modal = false;
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let final_name = if state.new_instance_name.trim().is_empty() {
+                        default_name.clone()
+                    } else {
+                        state.new_instance_name.trim().to_string()
+                    };
+
+                    if state.new_instance_kind == NewInstanceKind::BlissOsAuto {
+                        let cta = if provisioning {
+                            "Provisioning..."
+                        } else {
+                            "Start Auto-Setup"
+                        };
+                        if ui
+                            .add_enabled(!provisioning, egui::Button::new(cta).fill(pal.focus))
+                            .clicked()
+                        {
+                            let disk_gb = state.new_instance_disk_gb;
+                            state.show_new_instance_modal = false;
+                            state.start_blissos_auto_setup_with(final_name, disk_gb);
+                        }
+                    } else if primary_button(ui, &state.theme, "Create Instance").clicked() {
+                        let inst = match state.new_instance_kind {
+                            NewInstanceKind::AndroidSdkPortrait => {
+                                preset_android_sdk_portrait(final_name, state.new_instance_quality)
+                            }
+                            NewInstanceKind::AndroidSdkLandscape => {
+                                preset_android_sdk_landscape(final_name, state.new_instance_quality)
+                            }
+                            NewInstanceKind::CustomVm => {
+                                let mut custom = preset_bliss_qemu(final_name);
+                                custom.backend = state.new_instance_backend;
+                                apply_new_instance_quality(&mut custom, state.new_instance_quality);
+                                custom
+                            }
+                            NewInstanceKind::BlissOsAuto => unreachable!(),
+                        };
+                        state.show_new_instance_modal = false;
+                        state.add_instance(inst);
+                    }
+                });
+            });
+        });
+
+    if !open {
+        state.show_new_instance_modal = false;
+    }
 }
 
 fn render_instances_list_pane(state: &mut AppState, ui: &mut Ui) {

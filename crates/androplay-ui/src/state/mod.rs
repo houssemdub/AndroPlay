@@ -127,6 +127,32 @@ impl NavTab {
     }
 }
 
+/// Mode selected inside the guided "Add Instance" modal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NewInstanceKind {
+    /// Autonomous 1-click BlissOS 16 x86_64 GApps setup (installs QEMU + downloads ISO + creates QCOW2).
+    #[default]
+    BlissOsAuto,
+    /// Ready-to-boot Android SDK portrait phone profile (`1080x1920`, ANGLE D3D11, 60 FPS).
+    AndroidSdkPortrait,
+    /// Ready-to-boot Android SDK landscape 16:9 tablet profile (`1920x1080`, ANGLE D3D11, 60 FPS).
+    AndroidSdkLandscape,
+    /// Custom VM (QEMU WHPX, crosvm, or WSA ADB) with user-chosen backend & image.
+    CustomVm,
+}
+
+/// Quality/resource tier selected in the guided "Add Instance" modal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NewInstanceQuality {
+    /// Ultra quality @ locked 60 FPS (6 cores, 8 GB RAM, 4x MSAA, 16x AF, 1 GB cache).
+    #[default]
+    Ultra60,
+    /// Balanced (4 cores, 6 GB RAM, 2x MSAA, 60 FPS).
+    Balanced,
+    /// Multi-instance lite (2 cores, 4 GB RAM, 30 FPS, no MSAA).
+    Lite,
+}
+
 /// Sub-tab inside the unified per-instance settings view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstanceSettingsTab {
@@ -337,6 +363,18 @@ pub struct AppState {
     pub recently_deleted: Option<(usize, InstanceConfig)>,
     /// Whether the unified per-instance settings sub-view is open.
     pub show_instance_settings: bool,
+    /// Whether the guided "Add Instance" modal is currently open.
+    pub show_new_instance_modal: bool,
+    /// Active template mode selected in the "Add Instance" modal.
+    pub new_instance_kind: NewInstanceKind,
+    /// Draft name entered in the "Add Instance" modal.
+    pub new_instance_name: String,
+    /// Selected quality tier in the "Add Instance" modal.
+    pub new_instance_quality: NewInstanceQuality,
+    /// Selected backend when `new_instance_kind == NewInstanceKind::CustomVm`.
+    pub new_instance_backend: BackendKind,
+    /// Sparse QCOW2 disk size (GB) for BlissOS auto-setup in the modal.
+    pub new_instance_disk_gb: u32,
     /// Active tab inside the per-instance settings sub-view.
     pub instance_settings_tab: InstanceSettingsTab,
     /// Draft copy of the selected instance used by `[Discard] [Save]`.
@@ -619,6 +657,12 @@ impl AppState {
             confirm_delete_id: None,
             recently_deleted: None,
             show_instance_settings: false,
+            show_new_instance_modal: false,
+            new_instance_kind: NewInstanceKind::BlissOsAuto,
+            new_instance_name: String::new(),
+            new_instance_quality: NewInstanceQuality::Ultra60,
+            new_instance_backend: BackendKind::QemuWhpx,
+            new_instance_disk_gb: 64,
             instance_settings_tab: InstanceSettingsTab::Performance,
             settings_draft: None,
             thumbnails: HashMap::new(),
@@ -918,6 +962,69 @@ pub fn clamp_ui_scale(scale: f32) -> f32 {
         scale.clamp(0.80, 1.50)
     } else {
         1.0
+    }
+}
+
+/// Creates a ready-to-boot Android SDK portrait gaming instance (`1080x1920`, ANGLE D3D11, 60 FPS).
+pub fn preset_android_sdk_portrait(name: impl Into<String>, quality: NewInstanceQuality) -> InstanceConfig {
+    let mut inst = InstanceConfig::create_preset_gaming_portrait(name);
+    inst.backend = BackendKind::AndroidSdk;
+    inst.gpu = GpuBackend::AngleD3d11;
+    inst.graphics.angle_backend = androplay_core::AngleBackend::D3d11;
+    inst.cold_boot = false;
+    apply_new_instance_quality(&mut inst, quality);
+    inst
+}
+
+/// Creates a ready-to-boot Android SDK landscape 16:9 gaming instance (`1920x1080`, ANGLE D3D11, 60 FPS).
+pub fn preset_android_sdk_landscape(name: impl Into<String>, quality: NewInstanceQuality) -> InstanceConfig {
+    let mut inst = preset_android_sdk_portrait(name, quality);
+    inst.width = 1920;
+    inst.height = 1080;
+    inst.dpi = 320;
+    inst.orientation = Orientation::Landscape;
+    inst
+}
+
+/// Applies a [`NewInstanceQuality`] tier to an [`InstanceConfig`].
+pub fn apply_new_instance_quality(inst: &mut InstanceConfig, quality: NewInstanceQuality) {
+    match quality {
+        NewInstanceQuality::Ultra60 => {
+            inst.cpu_cores = 6;
+            inst.ram_mb = 8192;
+            inst.fps_cap = FpsCap::Fps60;
+            inst.vsync = true;
+            inst.high_priority = true;
+            inst.graphics.msaa_samples = 4;
+            inst.graphics.anisotropic_filtering = 16;
+            inst.graphics.triple_buffering = true;
+            inst.graphics.low_latency_present = true;
+            inst.graphics.gpu_cache_size_mb = 1024;
+        }
+        NewInstanceQuality::Balanced => {
+            inst.cpu_cores = 4;
+            inst.ram_mb = 6144;
+            inst.fps_cap = FpsCap::Fps60;
+            inst.vsync = true;
+            inst.high_priority = false;
+            inst.graphics.msaa_samples = 2;
+            inst.graphics.anisotropic_filtering = 4;
+            inst.graphics.triple_buffering = false;
+            inst.graphics.low_latency_present = true;
+            inst.graphics.gpu_cache_size_mb = 512;
+        }
+        NewInstanceQuality::Lite => {
+            inst.cpu_cores = 2;
+            inst.ram_mb = 4096;
+            inst.fps_cap = FpsCap::Fps30;
+            inst.vsync = true;
+            inst.high_priority = false;
+            inst.graphics.msaa_samples = 0;
+            inst.graphics.anisotropic_filtering = 1;
+            inst.graphics.triple_buffering = false;
+            inst.graphics.low_latency_present = false;
+            inst.graphics.gpu_cache_size_mb = 256;
+        }
     }
 }
 

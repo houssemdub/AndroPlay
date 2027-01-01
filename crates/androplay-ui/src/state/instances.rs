@@ -404,13 +404,6 @@ impl AppState {
     /// Autonomously installs QEMU (if absent), downloads & verifies the latest official
     /// BlissOS 16 GApps ISO, creates a 64 GB sparse QCOW2 disk, and adds the instance.
     pub fn start_blissos_auto_setup(&mut self) {
-        if self.blissos_provision_rx.is_some() {
-            self.notify(
-                StatusLevel::Info,
-                "BlissOS auto-setup is already running in background...",
-            );
-            return;
-        }
         let name = if self
             .config
             .instances
@@ -421,17 +414,35 @@ impl AppState {
         } else {
             "BlissOS 16".to_string()
         };
+        self.start_blissos_auto_setup_with(name, 64);
+    }
+
+    /// Autonomously provisions a BlissOS 16 instance with a custom `name` and sparse `disk_gb`.
+    pub fn start_blissos_auto_setup_with(&mut self, name: String, disk_gb: u32) {
+        if self.blissos_provision_rx.is_some() {
+            self.notify(
+                StatusLevel::Info,
+                "BlissOS auto-setup is already running in background...",
+            );
+            return;
+        }
+        let clean_name = if name.trim().is_empty() {
+            "BlissOS 16".to_string()
+        } else {
+            name.trim().to_string()
+        };
+        let disk_gb = disk_gb.clamp(8, 512);
         let (tx, rx) = mpsc::channel();
         self.blissos_provision_rx = Some(rx);
         self.notify(
             StatusLevel::Info,
-            format!("Starting autonomous BlissOS setup for '{name}'..."),
+            format!("Starting autonomous BlissOS setup for '{clean_name}' ({disk_gb} GB)..."),
         );
         std::thread::Builder::new()
             .name("androplay-blissos-setup".to_string())
             .spawn(move || {
                 let progress_tx = tx.clone();
-                let res = provision_blissos_instance(&name, 64, None, move |ev| {
+                let res = provision_blissos_instance(&clean_name, disk_gb, None, move |ev| {
                     let _ = progress_tx.send(BlissOsProvisionEvent::Progress(ev));
                 });
                 match res {

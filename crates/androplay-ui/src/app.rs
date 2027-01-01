@@ -28,7 +28,9 @@ impl AndroPlayApp {
             )
         });
         if esc && !ctx.wants_keyboard_input() {
-            if self.state.show_instance_settings {
+            if self.state.show_new_instance_modal {
+                self.state.show_new_instance_modal = false;
+            } else if self.state.show_instance_settings {
                 self.state.show_instance_settings = false;
                 self.state.settings_draft = None;
             } else {
@@ -151,6 +153,10 @@ impl eframe::App for AndroPlayApp {
                 NavTab::Apps => views::store::render_store_view(&mut self.state, ui),
                 NavTab::Settings => views::runtimes::render_settings_view(&mut self.state, ui),
             });
+
+        if self.state.show_new_instance_modal {
+            views::instances::render_new_instance_modal(&mut self.state, ctx);
+        }
 
         if self.state.show_update_prompt {
             views::runtimes::render_update_prompt_modal(&mut self.state, ctx);

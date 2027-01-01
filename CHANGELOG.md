@@ -5,6 +5,10 @@ All notable changes to **AndroPlay** are documented in this file.
 ## [Unreleased] — Updated 2027-01-01
 
 ### Added (`2027-01-01`)
+- **New-User Onboarding Hub & Guided "Add Instance" Modal (`androplay-ui`)**:
+  - Replaced the sparse empty state with a full-width Quick-Start Hub displaying live host readiness (WHPX, GPU, RAM, display Hz, detected runtimes + 1-click QEMU install) and 3 visual 1-click cards (**BlissOS 16 Auto-Setup**, **Android 14 Portrait**, **Android 14 Landscape**).
+  - Replaced the cramped `New instance +` dropdown with a prominent **`+ Add Instance`** modal wizard supporting template selection, custom naming, quality tiers (`Ultra 60 FPS`, `Balanced`, `Lite`), sparse disk sizing, and custom VM backends (`QEMU WHPX`, `crosvm`, `WSA ADB`, `Android SDK`).
+  - Added ready-to-boot `preset_android_sdk_portrait` and `preset_android_sdk_landscape` presets pre-tuned to `ANGLE D3D11`, `60 FPS`, `4x MSAA`, and `16x AF` so 1-click Android SDK instances boot without missing-disk errors.
 - **Autonomous BlissOS 1-Click Provisioner (`androplay-bootstrap`, `androplay-ui`, `androplay-cli`)**:
   - Added `provision_blissos_instance`, `fetch_latest_blissos_release`, `download_blissos_iso` (with live streaming progress + SHA-256 verification), and `create_blank_qcow2`.
   - Wired **New instance + -> Auto-Setup BlissOS (Download & Create)** in the desktop UI and `androplay-cli setup-blissos [--name ...] [--disk-gb 64] [--iso-url ...]` to autonomously install QEMU (if absent), download/verify the official BlissOS 16 GApps ISO, create a 64 GB sparse QCOW2 disk, and register a ready-to-boot `QemuWhpx` instance.
