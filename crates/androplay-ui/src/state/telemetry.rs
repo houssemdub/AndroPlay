@@ -102,6 +102,13 @@ impl AppState {
                     if let Err(err) = res {
                         self.log(format!("Failed to position spawned window for {id}: {err}"));
                     }
+                    // Only Android SDK's Qt window needs repeated enforcement during its 6s
+                    // late framebuffer resize; SDL/OpenGL backends (QemuWhpx/Crosvm) can
+                    // deadlock ("Not Responding") if hammered with SetWindowPos during VirGL init.
+                    if running.backend != BackendKind::AndroidSdk {
+                        self.pending_full_height.remove(&id);
+                        continue;
+                    }
                 }
                 // Keep enforcing until 6s elapse so Qt's late framebuffer resize/restore
                 // cannot push the window off-screen after initial show.
