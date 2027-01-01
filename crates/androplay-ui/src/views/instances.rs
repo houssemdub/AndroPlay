@@ -317,178 +317,222 @@ fn render_empty_instances_state(state: &mut AppState, ui: &mut Ui) {
 
             ui.add_space(16.0);
 
-            // ── 3 Side-by-Side Quick-Start Cards ──────────────────────────────
+            // ── 3 Equal-Width Quick-Start Cards ───────────────────────────────
             let avail_w = ui.available_width();
-            let gap = 14.0;
-            let cols = if avail_w >= 760.0 { 3 } else { 1 };
-            let card_w = if cols == 3 {
-                ((avail_w - gap * 2.0) / 3.0).floor()
-            } else {
-                avail_w
-            };
+            let card_h = 220.0;
 
-            let render_bliss_card = |ui: &mut Ui, state: &mut AppState| {
+            let render_card = |ui: &mut Ui,
+                               state: &mut AppState,
+                               badge: &str,
+                               badge_color: Color32,
+                               border_color: Color32,
+                               border_w: f32,
+                               title: &str,
+                               desc: &str,
+                               specs: &str,
+                               btn_label: &str,
+                               is_primary: bool,
+                               enabled: bool|
+             -> bool {
+                let mut clicked = false;
+                let inner_w = (ui.available_width() - 36.0).max(160.0);
                 Frame::none()
                     .fill(pal.surface)
-                    .stroke(Stroke::new(1.5_f32, pal.focus.gamma_multiply(0.85)))
+                    .stroke(Stroke::new(border_w, border_color))
                     .rounding(Rounding::ZERO)
-                    .inner_margin(Margin::same(16.0))
+                    .inner_margin(Margin::same(18.0))
                     .show(ui, |ui| {
-                        ui.set_min_width((card_w - 34.0).max(180.0));
-                        ui.set_min_height(195.0);
-                        ui.horizontal(|ui| {
+                        ui.set_min_size(Vec2::new(inner_w, card_h - 36.0));
+                        ui.set_max_width(inner_w);
+                        ui.with_layout(Layout::top_down(Align::Min), |ui| {
                             ui.label(
-                                RichText::new("RECOMMENDED · AUTO-DOWNLOAD")
+                                RichText::new(badge)
                                     .size(10.5)
-                                    .color(pal.focus)
+                                    .color(badge_color)
                                     .strong(),
                             );
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new(title)
+                                    .size(16.0)
+                                    .color(pal.text)
+                                    .strong(),
+                            );
+                            ui.add_space(8.0);
+                            ui.add(
+                                egui::Label::new(RichText::new(desc).size(12.5).color(pal.muted))
+                                    .wrap(),
+                            );
+                            ui.add_space(12.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(specs)
+                                        .size(11.5)
+                                        .color(pal.muted)
+                                        .family(FontFamily::Monospace),
+                                )
+                                .wrap(),
+                            );
+                            ui.add_space(16.0);
+                            let resp = if is_primary {
+                                ui.add_enabled(
+                                    enabled,
+                                    egui::Button::new(
+                                        RichText::new(btn_label)
+                                            .size(13.0)
+                                            .color(Color32::WHITE)
+                                            .strong(),
+                                    )
+                                    .fill(pal.focus)
+                                    .min_size(Vec2::new(inner_w, 34.0)),
+                                )
+                            } else {
+                                ui.add_enabled(
+                                    enabled,
+                                    egui::Button::new(
+                                        RichText::new(btn_label).size(13.0).color(pal.text),
+                                    )
+                                    .min_size(Vec2::new(inner_w, 34.0)),
+                                )
+                            };
+                            if resp.clicked() {
+                                clicked = true;
+                            }
                         });
-                        ui.add_space(4.0);
-                        ui.label(
-                            RichText::new("BlissOS 16 Gaming")
-                                .size(15.5)
-                                .color(pal.text)
-                                .strong(),
-                        );
-                        ui.add_space(6.0);
-                        ui.label(
-                            RichText::new(
-                                "Autonomous 1-click setup: installs QEMU if needed, downloads & SHA-256 verifies official BlissOS 16 (Google Play + x86_64), creates a 64 GB disk, and tunes for smooth 60 FPS.",
-                            )
-                            .size(12.5)
-                            .color(pal.muted),
-                        );
-                        ui.add_space(14.0);
-                        ui.label(
-                            RichText::new("QEMU WHPX · 6 cores · 8 GB RAM · 64 GB disk")
-                                .size(11.5)
-                                .color(pal.muted)
-                                .family(FontFamily::Monospace),
-                        );
-                        ui.add_space(12.0);
-                        let btn_label = if provisioning {
-                            "Provisioning BlissOS..."
-                        } else {
-                            "Auto-Setup BlissOS"
-                        };
-                        if ui
-                            .add_enabled(!provisioning, egui::Button::new(btn_label).fill(pal.focus))
-                            .clicked()
-                        {
-                            state.start_blissos_auto_setup();
-                        }
                     });
+                let _ = state;
+                clicked
             };
 
-            let render_portrait_card = |ui: &mut Ui, state: &mut AppState| {
-                Frame::none()
-                    .fill(pal.surface)
-                    .stroke(Stroke::new(1.0_f32, pal.outline.gamma_multiply(0.45)))
-                    .rounding(Rounding::ZERO)
-                    .inner_margin(Margin::same(16.0))
-                    .show(ui, |ui| {
-                        ui.set_min_width((card_w - 34.0).max(180.0));
-                        ui.set_min_height(195.0);
-                        ui.label(
-                            RichText::new("INSTANT · PHONE PORTRAIT")
-                                .size(10.5)
-                                .color(sem.running)
-                                .strong(),
-                        );
-                        ui.add_space(4.0);
-                        ui.label(
-                            RichText::new("Android 14 Portrait")
-                                .size(15.5)
-                                .color(pal.text)
-                                .strong(),
-                        );
-                        ui.add_space(6.0);
-                        ui.label(
-                            RichText::new(
-                                "Ready-to-boot portrait phone profile tuned for Archero 2 and vertical games with ANGLE D3D11, 4x MSAA, 16x AF, and host-aligned 60 FPS VSync.",
-                            )
-                            .size(12.5)
-                            .color(pal.muted),
-                        );
-                        ui.add_space(14.0);
-                        ui.label(
-                            RichText::new("Android SDK · 1080×1920 · 60 FPS · ANGLE D3D11")
-                                .size(11.5)
-                                .color(pal.muted)
-                                .family(FontFamily::Monospace),
-                        );
-                        ui.add_space(12.0);
-                        if ui.button("Create Portrait Instance").clicked() {
-                            state.add_instance(preset_android_sdk_portrait(
-                                "Gaming Portrait 1",
-                                NewInstanceQuality::Ultra60,
-                            ));
-                        }
-                    });
+            let bliss_btn = if provisioning {
+                "Provisioning BlissOS..."
+            } else {
+                "Auto-Setup BlissOS"
             };
 
-            let render_landscape_card = |ui: &mut Ui, state: &mut AppState| {
-                Frame::none()
-                    .fill(pal.surface)
-                    .stroke(Stroke::new(1.0_f32, pal.outline.gamma_multiply(0.45)))
-                    .rounding(Rounding::ZERO)
-                    .inner_margin(Margin::same(16.0))
-                    .show(ui, |ui| {
-                        ui.set_min_width((card_w - 34.0).max(180.0));
-                        ui.set_min_height(195.0);
-                        ui.label(
-                            RichText::new("INSTANT · WIDESCREEN 16:9")
-                                .size(10.5)
-                                .color(sem.focus)
-                                .strong(),
-                        );
-                        ui.add_space(4.0);
-                        ui.label(
-                            RichText::new("Android 14 Landscape")
-                                .size(15.5)
-                                .color(pal.text)
-                                .strong(),
-                        );
-                        ui.add_space(6.0);
-                        ui.label(
-                            RichText::new(
-                                "Widescreen 16:9 gaming tablet profile with ANGLE D3D11, 4x MSAA, and 60 FPS pacing for shooters, MOBAs, and action RPGs.",
-                            )
-                            .size(12.5)
-                            .color(pal.muted),
-                        );
-                        ui.add_space(14.0);
-                        ui.label(
-                            RichText::new("Android SDK · 1920×1080 · 60 FPS · ANGLE D3D11")
-                                .size(11.5)
-                                .color(pal.muted)
-                                .family(FontFamily::Monospace),
-                        );
-                        ui.add_space(12.0);
-                        if ui.button("Create Landscape Instance").clicked() {
-                            state.add_instance(preset_android_sdk_landscape(
-                                "Landscape Gaming 1",
-                                NewInstanceQuality::Ultra60,
-                            ));
-                        }
-                    });
-            };
+            let mut action_bliss = false;
+            let mut action_portrait = false;
+            let mut action_landscape = false;
 
-            if cols == 3 {
-                ui.horizontal_top(|ui| {
-                    render_bliss_card(ui, state);
-                    ui.add_space(gap);
-                    render_portrait_card(ui, state);
-                    ui.add_space(gap);
-                    render_landscape_card(ui, state);
+            if avail_w >= 820.0 {
+                ui.columns(3, |cols| {
+                    cols[0].add_space(0.0);
+                    if render_card(
+                        &mut cols[0],
+                        state,
+                        "RECOMMENDED · AUTO-DOWNLOAD",
+                        pal.focus,
+                        pal.focus.gamma_multiply(0.85),
+                        1.5,
+                        "BlissOS 16 Gaming",
+                        "Autonomous 1-click setup: installs QEMU if needed, downloads & verifies official BlissOS 16 (Google Play + x86_64), creates a 64 GB disk, and tunes for smooth 60 FPS.",
+                        "QEMU WHPX · 6 cores · 8 GB RAM · 64 GB disk",
+                        bliss_btn,
+                        true,
+                        !provisioning,
+                    ) {
+                        action_bliss = true;
+                    }
+
+                    if render_card(
+                        &mut cols[1],
+                        state,
+                        "INSTANT · PHONE PORTRAIT",
+                        sem.running,
+                        pal.outline.gamma_multiply(0.45),
+                        1.0,
+                        "Android 14 Portrait",
+                        "Ready-to-boot portrait phone profile tuned for Archero 2 and vertical games with ANGLE D3D11, 4x MSAA, 16x AF, and host-aligned 60 FPS VSync.",
+                        "Android SDK · 1080×1920 · 60 FPS · ANGLE D3D11",
+                        "Create Portrait Instance",
+                        false,
+                        true,
+                    ) {
+                        action_portrait = true;
+                    }
+
+                    if render_card(
+                        &mut cols[2],
+                        state,
+                        "INSTANT · WIDESCREEN 16:9",
+                        sem.focus,
+                        pal.outline.gamma_multiply(0.45),
+                        1.0,
+                        "Android 14 Landscape",
+                        "Widescreen 16:9 gaming tablet profile with ANGLE D3D11, 4x MSAA, and 60 FPS pacing for shooters, MOBAs, and action RPGs.",
+                        "Android SDK · 1920×1080 · 60 FPS · ANGLE D3D11",
+                        "Create Landscape Instance",
+                        false,
+                        true,
+                    ) {
+                        action_landscape = true;
+                    }
                 });
             } else {
-                render_bliss_card(ui, state);
-                ui.add_space(gap);
-                render_portrait_card(ui, state);
-                ui.add_space(gap);
-                render_landscape_card(ui, state);
+                if render_card(
+                    ui,
+                    state,
+                    "RECOMMENDED · AUTO-DOWNLOAD",
+                    pal.focus,
+                    pal.focus.gamma_multiply(0.85),
+                    1.5,
+                    "BlissOS 16 Gaming",
+                    "Autonomous 1-click setup: installs QEMU if needed, downloads & verifies official BlissOS 16 (Google Play + x86_64), creates a 64 GB disk, and tunes for smooth 60 FPS.",
+                    "QEMU WHPX · 6 cores · 8 GB RAM · 64 GB disk",
+                    bliss_btn,
+                    true,
+                    !provisioning,
+                ) {
+                    action_bliss = true;
+                }
+                ui.add_space(12.0);
+                if render_card(
+                    ui,
+                    state,
+                    "INSTANT · PHONE PORTRAIT",
+                    sem.running,
+                    pal.outline.gamma_multiply(0.45),
+                    1.0,
+                    "Android 14 Portrait",
+                    "Ready-to-boot portrait phone profile tuned for Archero 2 and vertical games with ANGLE D3D11, 4x MSAA, 16x AF, and host-aligned 60 FPS VSync.",
+                    "Android SDK · 1080×1920 · 60 FPS · ANGLE D3D11",
+                    "Create Portrait Instance",
+                    false,
+                    true,
+                ) {
+                    action_portrait = true;
+                }
+                ui.add_space(12.0);
+                if render_card(
+                    ui,
+                    state,
+                    "INSTANT · WIDESCREEN 16:9",
+                    sem.focus,
+                    pal.outline.gamma_multiply(0.45),
+                    1.0,
+                    "Android 14 Landscape",
+                    "Widescreen 16:9 gaming tablet profile with ANGLE D3D11, 4x MSAA, and 60 FPS pacing for shooters, MOBAs, and action RPGs.",
+                    "Android SDK · 1920×1080 · 60 FPS · ANGLE D3D11",
+                    "Create Landscape Instance",
+                    false,
+                    true,
+                ) {
+                    action_landscape = true;
+                }
+            }
+
+            if action_bliss {
+                state.start_blissos_auto_setup();
+            } else if action_portrait {
+                state.add_instance(preset_android_sdk_portrait(
+                    "Gaming Portrait 1",
+                    NewInstanceQuality::Ultra60,
+                ));
+            } else if action_landscape {
+                state.add_instance(preset_android_sdk_landscape(
+                    "Landscape Gaming 1",
+                    NewInstanceQuality::Ultra60,
+                ));
             }
 
             ui.add_space(16.0);
@@ -672,7 +716,13 @@ pub fn render_new_instance_modal(state: &mut AppState, ctx: &egui::Context) {
                             "Start Auto-Setup"
                         };
                         if ui
-                            .add_enabled(!provisioning, egui::Button::new(cta).fill(pal.focus))
+                            .add_enabled(
+                                !provisioning,
+                                egui::Button::new(
+                                    RichText::new(cta).color(Color32::WHITE).strong(),
+                                )
+                                .fill(pal.focus),
+                            )
                             .clicked()
                         {
                             let disk_gb = state.new_instance_disk_gb;
