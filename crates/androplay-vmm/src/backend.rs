@@ -517,13 +517,22 @@ impl InstanceManager {
             qmp_port: allocated_qmp_port,
         };
 
+        // Only enable 1ms Windows multimedia timer resolution for AndroidSdk; on QemuWhpx
+        // with `kernel-irqchip=off`, 1ms host ticks flood QEMU's userspace APIC/BQL during
+        // early Linux 6.x boot and can stall or deadlock the SDL main thread.
+        let timer_guard = if instance.backend == BackendKind::QemuWhpx {
+            None
+        } else {
+            androplay_platform::TimerResolutionGuard::new(1).ok()
+        };
+
         self.processes.insert(
             instance.id,
             ManagedProcess {
                 child,
                 info: info.clone(),
                 _job_object: job_object,
-                _timer_guard: androplay_platform::TimerResolutionGuard::new(1).ok(),
+                _timer_guard: timer_guard,
                 alive_flag,
             },
         );
