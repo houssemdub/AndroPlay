@@ -29,7 +29,7 @@ Edited in **Instances -> Settings** (**Performance**, **Display**, **Graphics**,
 | `avd_or_image_path` | Path / AVD name | AVD name or `.qcow2`/`.img`/`.iso` disk image path |
 | `kernel_path` | Optional path | Linux/Android kernel (`bzImage` / `kernel-ranchu`) for `CrosvmCustom` or direct-boot `QemuWhpx` |
 | `initrd_path` | Optional path | Initial ramdisk (`initrd.img` / `ramdisk.img`) for `CrosvmCustom` or direct-boot `QemuWhpx` |
-| `boot_iso_path` | Optional path | Live/installer ISO (e.g. BlissOS / Android-x86) attached as `-cdrom` on `QemuWhpx` |
+| `boot_iso_path` | Optional path | Live/installer ISO (e.g. BlissOS / Android-x86) attached as `-cdrom` on `QemuWhpx`; use 1-click **Eject ISO** in **Settings -> Device** once installed to disk |
 | `gpu` | `VulkanHost`, `AngleD3d11`, `OpenGlHost`, `VirtioGpu`, `Auto` | Host GPU translation backend (`Auto` resolves to `angle_indirect` + D3D11 on Windows) |
 | `cpu_cores` | `1..=logical_cores` | Virtual CPU core count |
 | `cpu_affinity` | `Auto`, `PerformanceCoresOnly`, `CustomMask(u64)` | Windows processor affinity bitmask |
@@ -66,7 +66,7 @@ Edited in **Instances -> Settings** (**Performance**, **Display**, **Graphics**,
 
 ## Fleet-as-Code (`fleet.toml`)
 
-Provision declarative multi-instance fleets via `androplay-cli.exe up .\fleet.toml` or **Instances -> New instance -> Import fleet...**:
+Provision declarative multi-instance fleets via `androplay-cli.exe up .\fleet.toml` or **Instances -> Import fleet**:
 
 ```toml
 [fleet]

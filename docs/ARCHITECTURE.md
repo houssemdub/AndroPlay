@@ -32,12 +32,12 @@ bootstrap      vmm       input      store      updater
 
 1c. **`androplay-updater`** — GitHub release check, SHA-256 verification, MSI launch.
 
-1d. **`androplay-bootstrap`** — `winget` QEMU installation, AVD creation/cloning, and QCOW2 linked clones.
+1d. **`androplay-bootstrap`** — `winget` QEMU installation, autonomous BlissOS 16 release discovery + SHA-256 verified ISO download + sparse QCOW2 provisioning, AVD creation/cloning, and QCOW2 linked clones.
 
 1e. **`androplay-app`** — UI/CLI-agnostic application services (`adb_target`, `doctor`, `instances`, `keymapper`, `store`, `update`).
 2. **`androplay-vmm`**
    - Discovers installed virtualization/ADB runtimes across `PATH`, `%LOCALAPPDATA%\AndroPlay`, `%LOCALAPPDATA%\AndroPlay\sdk`, `%LOCALAPPDATA%\Android\Sdk`, and `C:\Program Files\qemu`.
-   - Translates `InstanceConfig` + `AdvancedGraphicsConfig` into a backend-specific `LaunchPlan` (`AndroidSdk`, `QemuWhpx`, `WsaAdb`, or `CrosvmCustom` — including `-wifi-tap`, `-vsync-rate`, `-no-snapshot-load`, `ANGLE_DEFAULT_PLATFORM`, and QEMU `cache=writeback,aio=threads`) and manages running child processes + descendant VM trees via `InstanceManager` (with post-launch tuning & post-boot network optimization).
+   - Translates `InstanceConfig` + `AdvancedGraphicsConfig` into a backend-specific `LaunchPlan` (`AndroidSdk` with Windows `ANGLE D3D11` default & host-aligned `-vsync-rate`, `QemuWhpx` with `virtio-vga-gl` VirGL OpenGL ES 3.2 + dedicated `iothread` + `cache=writeback,aio=threads,discard=unmap` + DirectSound low-latency audio, `CrosvmCustom` with WHPX `gfxstream`, or `WsaAdb`) and manages running child processes + descendant VM trees via `InstanceManager` (with post-launch P-core/priority tuning & post-boot ADB/network optimization).
    - Provides `doctor` (`run_doctor`); ADB, bootstrap, window management, and GPU tuning live in `androplay-adb`, `androplay-bootstrap`, and `androplay-platform`.
 
 3. **`androplay-input`**
@@ -48,7 +48,7 @@ bootstrap      vmm       input      store      updater
    - Indexes F-Droid (`v1`/`v2`), GitHub Releases, and custom JSON app catalogs, verifies SHA-256 digests, extracts `.xapk` bundles, and installs `.apk`/`.xapk` packages via ADB.
 
 5. **`androplay-ui`**
-   - Native GPU-accelerated `eframe`/`egui` Windows desktop application (`androplay.exe`) with centered startup, ArtCraft-inspired `0px` square design system (`Figtree` / `GeistMono`), always-centered spawned instance windows (with optional **Full Height**), and 4 focused tabs (**Instances**, **Controls**, **Apps**, **Settings**) plus unified **Instance Settings**.
+   - Native GPU-accelerated `eframe`/`egui` Windows desktop application (`androplay.exe`) with centered startup, ArtCraft-inspired `0px` square design system (`Figtree` / `GeistMono`), Quick-Start Onboarding Hub + guided **`+ Add Instance`** modal, non-blocking SDL/GL window placement (with optional **Full Height**), 1-click **Eject ISO** & **Optimize game (AOT)**, and 4 focused tabs (**Instances**, **Controls**, **Apps**, **Settings**) plus unified **Instance Settings**.
 
 6. **`androplay-cli`**
-   - Scriptable `clap` CLI (`androplay-cli.exe`) for diagnostics (`doctor`), probing, `--json` listing, instance/fleet lifecycle (`up`/`down`/`ps`/`stop`), snapshots, APK installs, store search/install, and keymap export.
+   - Scriptable `clap` CLI (`androplay-cli.exe`) for diagnostics (`doctor`), probing, `--json` listing, autonomous BlissOS provisioning (`setup-blissos`), frame-pacing benchmarks (`bench`), ART AOT compilation (`optimize-app`), instance/fleet lifecycle (`up`/`down`/`ps`/`stop`), snapshots, APK installs, store search/install, and keymap export.
