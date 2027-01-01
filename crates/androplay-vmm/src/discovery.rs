@@ -87,6 +87,14 @@ fn discover_runtimes_with_local_app_data(local_app_data: Option<&Path>) -> Runti
         let android_sdk = local.join("Android").join("Sdk");
 
         crosvm_candidates.push(androplay_dir.join("crosvm.exe"));
+        crosvm_candidates.push(
+            local
+                .join("Google")
+                .join("Play Games")
+                .join("current")
+                .join("emulator")
+                .join("crosvm.exe"),
+        );
 
         adb_candidates.push(androplay_sdk.join("platform-tools").join("adb.exe"));
         adb_candidates.push(android_sdk.join("platform-tools").join("adb.exe"));
@@ -126,6 +134,9 @@ fn discover_runtimes_with_local_app_data(local_app_data: Option<&Path>) -> Runti
     }
     adb_candidates.push(PathBuf::from(
         r"C:\Program Files\Google\Play Games\current\emulator\adb.exe",
+    ));
+    crosvm_candidates.push(PathBuf::from(
+        r"C:\Program Files\Google\Play Games\current\emulator\crosvm.exe",
     ));
 
     let qemu_candidates = vec![PathBuf::from(

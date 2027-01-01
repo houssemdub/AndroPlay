@@ -6,7 +6,9 @@ pub mod doctor;
 pub mod error;
 
 pub use backend::{
-    build_launch_plan, generate_avd_config_ini, InstanceManager, LaunchPlan, RunningInstance,
+    build_android_sdk_plan_with_host_hz, build_launch_plan, generate_avd_config_ini,
+    generate_avd_config_ini_with_host_hz, is_auxiliary_helper_process, resolve_guest_vsync_hz,
+    resolve_render_dimensions, InstanceManager, LaunchPlan, RunningInstance,
 };
 pub use discovery::{default_avd_root, discover_runtimes, RuntimeDiscovery};
 pub use doctor::{run_doctor, CheckStatus, DoctorCheck, DoctorReport};
@@ -59,9 +61,22 @@ mod tests {
         assert!(plan.args.windows(2).any(|w| w == ["-cores", "6"]));
         assert!(plan.args.windows(2).any(|w| w == ["-memory", "8192"]));
         assert!(plan.args.windows(2).any(|w| w == ["-gpu", "host"]));
+        assert!(plan
+            .args
+            .windows(2)
+            .any(|w| w == ["-feature", "-GLPipeChecksum"]));
         assert!(plan.args.windows(2).any(|w| w == ["-feature", "Vulkan"]));
+        assert!(plan
+            .args
+            .windows(2)
+            .any(|w| w == ["-feature", "VulkanBatchedDescriptorSetUpdate"]));
+        assert!(!plan.args.contains(&"-prop".to_string()));
         assert!(plan.args.contains(&"-no-boot-anim".to_string()));
         assert!(plan.args.windows(2).any(|w| w == ["-skin", "1080x1920"]));
+        assert!(plan
+            .env
+            .iter()
+            .any(|(k, v)| k == "__GL_SHADER_DISK_CACHE" && v == "1"));
         assert!(plan
             .env
             .iter()
@@ -114,7 +129,11 @@ mod tests {
         assert!(plan
             .args
             .windows(2)
-            .any(|w| w == ["-device", "virtio-gpu-gl-pci"]));
+            .any(|w| w == ["-device", "virtio-gpu-gl-pci,xres=1080,yres=1920"]));
+        assert!(plan
+            .args
+            .windows(2)
+            .any(|w| w == ["-device", "virtio-keyboard-pci"]));
         assert!(plan.args.windows(2).any(|w| w == ["-display", "sdl,gl=on"]));
         assert!(plan
             .args
@@ -128,6 +147,25 @@ mod tests {
             .args
             .iter()
             .any(|a| a.contains(r"D:\VMs\android-14.qcow2")));
+
+        // Boot ISO + direct kernel/initrd support for BlissOS / Android-x86.
+        instance.boot_iso_path = Some(r"D:\ISOs\BlissOS-16.iso".to_string());
+        instance.kernel_path = Some(r"D:\VMs\bzImage".to_string());
+        instance.initrd_path = Some(r"D:\VMs\initrd.img".to_string());
+        let iso_plan = build_launch_plan(&instance, &mock_discovery()).unwrap();
+        assert!(iso_plan
+            .args
+            .windows(2)
+            .any(|w| w == ["-cdrom", r"D:\ISOs\BlissOS-16.iso"]));
+        assert!(iso_plan.args.windows(2).any(|w| w == ["-boot", "d"]));
+        assert!(iso_plan
+            .args
+            .windows(2)
+            .any(|w| w == ["-kernel", r"D:\VMs\bzImage"]));
+        assert!(iso_plan
+            .args
+            .windows(2)
+            .any(|w| w == ["-initrd", r"D:\VMs\initrd.img"]));
     }
 
     #[test]
@@ -153,25 +191,47 @@ mod tests {
         let mut instance = InstanceConfig::create_preset_gaming_portrait("CrosvmGaming");
         instance.backend = BackendKind::CrosvmCustom;
         instance.avd_or_image_path = Some(r"D:\VMs\crosvm_userdata.img".to_string());
+        instance.kernel_path = Some(r"D:\VMs\kernel-ranchu".to_string());
+        instance.initrd_path = Some(r"D:\VMs\ramdisk.img".to_string());
 
         let plan = build_launch_plan(&instance, &mock_discovery()).unwrap();
         assert_eq!(
             plan.program,
             PathBuf::from(r"C:\Program Files\Google\Play Games\current\emulator\crosvm.exe")
         );
-        assert!(plan.args.windows(2).any(|w| w == ["--cpus", "6"]));
-        assert!(plan.args.windows(2).any(|w| w == ["--mem", "8192"]));
         assert!(plan
             .args
             .windows(2)
-            .any(|w| w == ["--gpu", "backend=gfxstream"]));
-        assert!(plan.args.iter().any(|a| a.contains("crosvm_userdata.img")));
+            .any(|w| w == ["--hypervisor", "whpx"]));
+        assert!(plan.args.windows(2).any(|w| w == ["--cpus", "6"]));
+        assert!(plan.args.windows(2).any(|w| w == ["--mem", "8192"]));
+        assert!(plan.args.contains(&"--no-balloon".to_string()));
+        assert!(plan.args.contains(&"--host-cpu-topology".to_string()));
+        assert!(plan.args.contains(&"--display-window-keyboard".to_string()));
+        assert!(plan.args.contains(&"--display-window-mouse".to_string()));
+        assert!(plan.args.contains(&"--virtio-snd".to_string()));
+        assert!(plan.args.windows(2).any(|w| {
+            w[0] == "--gpu"
+                && w[1].contains("backend=gfxstream")
+                && w[1].contains("wsi=vk")
+                && w[1].contains("width=1080")
+                && w[1].contains("height=1920")
+        }));
+        assert!(plan
+            .args
+            .windows(2)
+            .any(|w| w == ["--block", r"path=D:\VMs\crosvm_userdata.img,ro=false"]));
+        assert!(plan
+            .args
+            .windows(2)
+            .any(|w| w == ["-i", r"D:\VMs\ramdisk.img"]));
+        assert_eq!(plan.args.last().map(String::as_str), Some(r"D:\VMs\kernel-ranchu"));
     }
 
     #[test]
     fn generate_avd_config_ini_formats_expected_keys() {
         let mut instance = InstanceConfig::create_preset_gaming_portrait("AvdTest");
-        let ini = generate_avd_config_ini(&instance);
+        let ini = generate_avd_config_ini_with_host_hz(&instance, 60);
 
         assert!(ini.contains("hw.cpu.ncore=6"));
         assert!(ini.contains("hw.ramSize=8192"));
@@ -187,12 +247,39 @@ mod tests {
         assert!(ini.contains("hw.gltransport.asg.dataRingSize=131072"));
         assert!(ini.contains("hw.gltransport.asg.writeBufferSize=4194304"));
         assert!(ini.contains("disk.cachePartition.size=1024M"));
+        assert!(ini.contains("showDeviceFrame=no"));
+        assert!(ini.contains("hw.gps=no"));
 
+        // Unlimited + vsync=true matches host refresh (60 Hz) instead of 144 Hz judder.
         instance.ram_mb = 4096;
+        instance.cpu_cores = 8;
         instance.fps_cap = FpsCap::Unlimited;
-        let low_ram_ini = generate_avd_config_ini(&instance);
+        instance.vsync = true;
+        let low_ram_ini = generate_avd_config_ini_with_host_hz(&instance, 60);
         assert!(low_ram_ini.contains("vm.heapSize=256M"));
-        assert!(low_ram_ini.contains("hw.lcd.vsync=144"));
+        assert!(low_ram_ini.contains("hw.cpu.ncore=6"));
+        assert!(low_ram_ini.contains("hw.lcd.vsync=60"));
+
+        // Unlimited + vsync=false uses 2x integer multiple of host refresh (120 Hz on 60 Hz).
+        instance.vsync = false;
+        let uncapped_ini = generate_avd_config_ini_with_host_hz(&instance, 60);
+        assert!(uncapped_ini.contains("hw.lcd.vsync=120"));
+
+        // render_scale scales render width/height/dpi cleanly to even pixels.
+        instance.graphics.render_scale = 0.75;
+        let scaled_ini = generate_avd_config_ini_with_host_hz(&instance, 60);
+        assert!(scaled_ini.contains("hw.lcd.width=810"));
+        assert!(scaled_ini.contains("hw.lcd.height=1440"));
+        assert!(scaled_ini.contains("hw.lcd.density=315"));
+    }
+
+    #[test]
+    fn auxiliary_helper_process_filter_identifies_netsimd_and_adb() {
+        assert!(is_auxiliary_helper_process("netsimd.exe"));
+        assert!(is_auxiliary_helper_process("adb.exe"));
+        assert!(is_auxiliary_helper_process("crashpad_handler.exe"));
+        assert!(!is_auxiliary_helper_process("qemu-system-x86_64.exe"));
+        assert!(!is_auxiliary_helper_process("emulator.exe"));
     }
 
     #[test]
@@ -254,7 +341,7 @@ mod tests {
         assert!(qemu_plan
             .args
             .windows(2)
-            .any(|w| w == ["-device", "virtio-gpu-gl-pci"]));
+            .any(|w| w[0] == "-device" && w[1].starts_with("virtio-gpu-gl-pci")));
         assert!(qemu_plan.notes.iter().any(|n| n.contains("adapter #1")));
     }
 
@@ -305,23 +392,35 @@ mod tests {
             .windows(2)
             .any(|w| w == ["-vsync-rate", "120"]));
         assert!(sdk_plan.args.contains(&"-no-snapshot-load".to_string()));
+        assert!(sdk_plan.args.contains(&"-no-snapshot-save".to_string()));
 
-        // -vsync-rate matches fps_cap; Unlimited falls back to 144.
+        // -vsync-rate matches fps_cap; Unlimited + vsync=true matches host refresh (60 Hz).
         instance.vsync = true;
         instance.cold_boot = false;
-        let capped_plan = build_launch_plan(&instance, &mock_discovery()).unwrap();
+        let capped_plan =
+            build_android_sdk_plan_with_host_hz(&instance, &mock_discovery(), 60).unwrap();
         assert!(capped_plan
             .args
             .windows(2)
             .any(|w| w == ["-vsync-rate", "120"]));
         assert!(!capped_plan.args.contains(&"-no-snapshot-load".to_string()));
+        assert!(!capped_plan.args.contains(&"-no-snapshot-save".to_string()));
 
         instance.fps_cap = FpsCap::Unlimited;
-        let unlimited_plan = build_launch_plan(&instance, &mock_discovery()).unwrap();
-        assert!(unlimited_plan
+        let unlimited_vsync_plan =
+            build_android_sdk_plan_with_host_hz(&instance, &mock_discovery(), 60).unwrap();
+        assert!(unlimited_vsync_plan
             .args
             .windows(2)
-            .any(|w| w == ["-vsync-rate", "144"]));
+            .any(|w| w == ["-vsync-rate", "60"]));
+
+        instance.vsync = false;
+        let unlimited_uncapped_plan =
+            build_android_sdk_plan_with_host_hz(&instance, &mock_discovery(), 60).unwrap();
+        assert!(unlimited_uncapped_plan
+            .args
+            .windows(2)
+            .any(|w| w == ["-vsync-rate", "120"]));
 
         // QEMU WHPX BridgedTap & writeback/threads drive flags.
         instance.backend = BackendKind::QemuWhpx;

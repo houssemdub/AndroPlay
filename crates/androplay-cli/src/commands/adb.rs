@@ -134,3 +134,22 @@ pub(crate) fn cmd_install_apk(args: &InstallApkArgs) -> Result<()> {
     );
     Ok(())
 }
+
+pub(crate) fn cmd_optimize_app(args: &OptimizeAppArgs) -> Result<()> {
+    let discovery = discover_runtimes();
+    let adb = AdbClient::from_optional_path(discovery.adb_path.clone())?;
+    let serial = adb_target::resolve_serial(&adb, args.serial.as_deref())?;
+
+    let output = adb.compile_package_aot(&serial, &args.package)?;
+    println!(
+        "AOT compiled {} on {}{}",
+        args.package,
+        serial,
+        if output.is_empty() {
+            String::new()
+        } else {
+            format!(": {output}")
+        }
+    );
+    Ok(())
+}

@@ -353,7 +353,10 @@ impl AppState {
             return;
         }
 
-        let Some(cfg) = self.current_instance().map(|i| i.graphics.clone()) else {
+        let Some((cfg, fps_cap, vsync)) = self
+            .current_instance()
+            .map(|i| (i.graphics.clone(), i.fps_cap, i.vsync))
+        else {
             self.notify(StatusLevel::Warning, "No instance selected.");
             return;
         };
@@ -398,11 +401,46 @@ impl AppState {
                         return;
                     }
                 }
+                if let Ok(fps_cmds) = adb.apply_fps_tweaks(serial, fps_cap, vsync) {
+                    applied_cmds += fps_cmds.len();
+                }
             }
             let _ = tx.send(Ok(format!(
-                "Applied {applied_cmds} live graphics prop(s) to {} device(s).",
+                "Applied {applied_cmds} live graphics/FPS prop(s) to {} device(s).",
                 serials.len()
             )));
+        });
+    }
+
+    /// Runs ART AOT compilation (`cmd package compile -m speed-profile -f <pkg>`) on the
+    /// active ADB device to eliminate in-game DEX/JIT stutter.
+    pub fn optimize_package_aot_via_adb(&mut self) {
+        let pkg = self.gfx_stats_package.trim().to_string();
+        if pkg.is_empty() {
+            self.notify(
+                StatusLevel::Warning,
+                "Enter an Android package name before running AOT optimization.",
+            );
+            return;
+        }
+        self.spawn_adb_op("optimize game AOT", move |client, serial| {
+            match client.compile_package_aot(&serial, &pkg) {
+                Ok(out) => AsyncAdbResult::Message(
+                    StatusLevel::Success,
+                    format!(
+                        "AOT compiled {pkg} on {serial}{}",
+                        if out.is_empty() {
+                            String::new()
+                        } else {
+                            format!(": {out}")
+                        }
+                    ),
+                ),
+                Err(err) => AsyncAdbResult::Message(
+                    StatusLevel::Error,
+                    format!("AOT compile failed for {pkg}: {err}"),
+                ),
+            }
         });
     }
 

@@ -292,17 +292,32 @@ impl AdbClient {
         ))
     }
 
-    /// Disables window/transition/animator animations and enables the cached-apps freezer
-    /// for snappier guest responsiveness and lower background overhead.
+    /// Disables window/transition/animator animations, enables the cached-apps freezer,
+    /// and requests Android fixed-performance mode for snappier guest responsiveness.
     pub fn optimize_guest_performance(&self, serial: &str) -> Result<String> {
         const CMD: &str = "settings put global window_animation_scale 0 2>/dev/null || true; \
             settings put global transition_animation_scale 0 2>/dev/null || true; \
             settings put global animator_duration_scale 0 2>/dev/null || true; \
-            settings put global cached_apps_freezer enabled 2>/dev/null || true";
+            settings put global cached_apps_freezer enabled 2>/dev/null || true; \
+            cmd power set-fixed-performance-mode-enabled true 2>/dev/null || true";
         self.shell(serial, CMD)?;
         Ok(format!(
-            "Applied guest animation/freezer performance optimizations on {serial}"
+            "Applied guest animation/freezer/fixed-performance optimizations on {serial}"
         ))
+    }
+
+    /// Returns `true` when Android reports `sys.boot_completed == 1`.
+    pub fn is_boot_completed(&self, serial: &str) -> bool {
+        self.shell(serial, "getprop sys.boot_completed")
+            .map(|out| out.trim() == "1")
+            .unwrap_or(false)
+    }
+
+    /// Runs ART AOT compilation (`cmd package compile -m speed-profile -f <package>`)
+    /// to eliminate in-game DEX/JIT compilation stutters.
+    pub fn compile_package_aot(&self, serial: &str, package: &str) -> Result<String> {
+        let pkg = validate_android_package_name(package)?;
+        self.shell(serial, &format!("cmd package compile -m speed-profile -f {pkg}"))
     }
 
     /// Queries the package name of the currently focused foreground Android application.
@@ -322,6 +337,21 @@ impl AdbClient {
         cfg: &AdvancedGraphicsConfig,
     ) -> Result<Vec<String>> {
         let commands = build_graphics_tweak_commands(cfg);
+        for cmd in &commands {
+            self.shell(serial, cmd)?;
+        }
+        Ok(commands)
+    }
+
+    /// Applies live Android frame-pacing and FPS cap `setprop` tweaks derived from
+    /// [`FpsCap`] and `vsync` and returns the executed shell commands.
+    pub fn apply_fps_tweaks(
+        &self,
+        serial: &str,
+        fps_cap: FpsCap,
+        vsync: bool,
+    ) -> Result<Vec<String>> {
+        let commands = build_fps_tweak_commands(fps_cap, vsync);
         for cmd in &commands {
             self.shell(serial, cmd)?;
         }
@@ -578,16 +608,13 @@ fn write_bytes_atomically(dest_path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 /// Builds Android `setprop` shell commands for live graphics tuning from [`AdvancedGraphicsConfig`].
+///
+/// Keeps `debug.hwui.renderer` on `skiagl` because Android 14's `libhwui` (`VulkanManager`)
+/// aborts under Windows `gfxstream` when forced to `skiavk` (missing `VK_KHR_EXTERNAL_SEMAPHORE_FD`).
+/// Native Vulkan games still use host Vulkan directly via `libvulkan.so`.
 pub fn build_graphics_tweak_commands(cfg: &AdvancedGraphicsConfig) -> Vec<String> {
     vec![
-        format!(
-            "setprop debug.hwui.renderer {}",
-            if cfg.vulkan_enabled {
-                "skiavk"
-            } else {
-                "skiagl"
-            }
-        ),
+        "setprop debug.hwui.renderer skiagl".to_string(),
         format!(
             "setprop debug.egl.force_msaa {}",
             if cfg.msaa_samples > 0 { 1 } else { 0 }
@@ -770,7 +797,7 @@ Number Missed Vsync: 10
         assert_eq!(
             cmds,
             vec![
-                "setprop debug.hwui.renderer skiavk",
+                "setprop debug.hwui.renderer skiagl",
                 "setprop debug.egl.force_msaa 1",
                 "setprop debug.sf.disable_backpressure 1",
                 "setprop debug.hwui.use_buffer_age 1",

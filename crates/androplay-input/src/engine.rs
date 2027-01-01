@@ -62,8 +62,10 @@ impl KeymapperEngine {
         let targets: Vec<Arc<dyn InputDispatcher + Send + Sync>> = serials
             .into_iter()
             .map(|serial| {
-                Arc::new(PersistentAdbShellDispatcher::new(adb_path.clone(), serial))
-                    as Arc<dyn InputDispatcher + Send + Sync>
+                Arc::new(
+                    PersistentAdbShellDispatcher::new(adb_path.clone(), serial)
+                        .with_screen_size(screen_width, screen_height),
+                ) as Arc<dyn InputDispatcher + Send + Sync>
             })
             .collect();
         let dispatcher = MultiTargetDispatcher::new(targets);

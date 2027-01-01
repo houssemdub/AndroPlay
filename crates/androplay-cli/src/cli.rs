@@ -79,6 +79,8 @@ pub enum Commands {
     InstallApk(InstallApkArgs),
     /// Sample in-game frame pacing (gfxinfo jank and percentiles) for a running package.
     Bench(BenchArgs),
+    /// Run ART speed-profile AOT compilation on an installed Android package to reduce JIT stutter.
+    OptimizeApp(OptimizeAppArgs),
     /// Export a built-in game keymap profile to TOML or JSON.
     KeymapExport(KeymapExportArgs),
     /// Manage application repositories, search packages, and install via ADB.
@@ -170,6 +172,16 @@ pub struct BenchArgs {
     /// Output stats as JSON.
     #[arg(long)]
     pub json: bool,
+}
+
+/// Arguments for the `optimize-app` subcommand.
+#[derive(Debug, Args)]
+pub struct OptimizeAppArgs {
+    /// Android package name to AOT-compile (e.g. `com.habby.archero2`).
+    pub package: String,
+    /// Optional ADB device serial.
+    #[arg(long)]
+    pub serial: Option<String>,
 }
 
 /// Arguments for the `install-apk` subcommand.

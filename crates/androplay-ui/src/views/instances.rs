@@ -43,6 +43,7 @@ enum SettingsAction {
     PinWindowsGpu,
     ApplyLiveAdb,
     MeasureSmoothness,
+    OptimizeAppAot,
     Discard,
     Save,
 }
@@ -1236,6 +1237,10 @@ fn render_instance_settings_view(state: &mut AppState, ui: &mut Ui) {
             state.settings_draft = Some(draft);
             state.refresh_gfx_stats();
         }
+        SettingsAction::OptimizeAppAot => {
+            state.settings_draft = Some(draft);
+            state.optimize_package_aot_via_adb();
+        }
     }
 }
 
@@ -1967,6 +1972,16 @@ fn render_settings_graphics(
                 {
                     action = SettingsAction::MeasureSmoothness;
                 }
+                let adb_busy = state.async_adb_rx.is_some();
+                if ui
+                    .add_enabled(!adb_busy, egui::Button::new("Optimize game (AOT)"))
+                    .on_hover_text(
+                        "Runs ART speed-profile compilation on the package above to cut in-game JIT stutter.",
+                    )
+                    .clicked()
+                {
+                    action = SettingsAction::OptimizeAppAot;
+                }
             });
 
             if let Some(stats) = &state.gfx_stats {
@@ -2042,6 +2057,94 @@ fn render_settings_device(state: &AppState, ui: &mut Ui, draft: &mut InstanceCon
                 }
             });
             ui.end_row();
+
+            if matches!(
+                draft.backend,
+                BackendKind::CrosvmCustom | BackendKind::QemuWhpx
+            ) {
+                ui.label(RichText::new("Kernel path").color(pal.muted));
+                ui.horizontal(|ui| {
+                    let mut k_buf = draft.kernel_path.clone().unwrap_or_default();
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut k_buf)
+                                .hint_text("Optional bzImage / kernel-ranchu")
+                                .desired_width(240.0),
+                        )
+                        .changed()
+                    {
+                        draft.kernel_path = if k_buf.trim().is_empty() {
+                            None
+                        } else {
+                            Some(k_buf)
+                        };
+                    }
+                    if ui.button("Browse...").clicked() {
+                        if let Some(path) = rfd::FileDialog::new().pick_file() {
+                            draft.kernel_path = Some(path.display().to_string());
+                        }
+                    }
+                });
+                ui.end_row();
+
+                ui.label(RichText::new("Initrd / Ramdisk").color(pal.muted));
+                ui.horizontal(|ui| {
+                    let mut i_buf = draft.initrd_path.clone().unwrap_or_default();
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut i_buf)
+                                .hint_text("Optional initrd.img / ramdisk.img")
+                                .desired_width(240.0),
+                        )
+                        .changed()
+                    {
+                        draft.initrd_path = if i_buf.trim().is_empty() {
+                            None
+                        } else {
+                            Some(i_buf)
+                        };
+                    }
+                    if ui.button("Browse...").clicked() {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("Initrd / Ramdisk", &["img", "gz", "lz4"])
+                            .pick_file()
+                        {
+                            draft.initrd_path = Some(path.display().to_string());
+                        }
+                    }
+                });
+                ui.end_row();
+            }
+
+            if draft.backend == BackendKind::QemuWhpx {
+                ui.label(RichText::new("Boot ISO (BlissOS)").color(pal.muted));
+                ui.horizontal(|ui| {
+                    let mut iso_buf = draft.boot_iso_path.clone().unwrap_or_default();
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut iso_buf)
+                                .hint_text("Optional Android-x86 / BlissOS .iso")
+                                .desired_width(240.0),
+                        )
+                        .changed()
+                    {
+                        draft.boot_iso_path = if iso_buf.trim().is_empty() {
+                            None
+                        } else {
+                            Some(iso_buf)
+                        };
+                    }
+                    if ui.button("Browse...").clicked() {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("ISO Images", &["iso"])
+                            .pick_file()
+                        {
+                            draft.boot_iso_path = Some(path.display().to_string());
+                        }
+                    }
+                });
+                ui.end_row();
+            }
         });
 
     if draft.backend == BackendKind::QemuWhpx {

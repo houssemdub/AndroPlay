@@ -19,7 +19,7 @@ androplay-cli.exe list --json
 ```
 
 ### `doctor`
-Runs pre-flight system diagnostics (WHPX, DXGI GPU, disk space, runtimes, ADB port `5037`, RAM headroom).
+Runs pre-flight system diagnostics (WHPX, DXGI GPU, disk space, runtimes, ADB port `5037`, RAM headroom, and AVD `gltransport`/VSync smoothness checks).
 ```powershell
 androplay-cli.exe doctor
 androplay-cli.exe doctor --json
@@ -91,6 +91,13 @@ androplay-cli.exe start "Gaming_Portrait_1"
 Installs an APK onto a connected ADB device.
 ```powershell
 androplay-cli.exe install-apk .\game.apk --serial emulator-5554
+```
+
+### `optimize-app`
+Runs ART `speed-profile` AOT compilation on an installed Android package (`cmd package compile -m speed-profile -f <package>`) to eliminate in-game DEX/JIT stutter.
+```powershell
+androplay-cli.exe optimize-app com.habby.archero2
+androplay-cli.exe optimize-app com.habby.archero2 --serial emulator-5554
 ```
 
 ### `keymap-export`

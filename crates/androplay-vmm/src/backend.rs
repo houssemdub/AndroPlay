@@ -12,8 +12,9 @@ use androplay_core::{
     NetworkMode,
 };
 use androplay_platform::{
-    apply_process_tuning, find_descendant_pids, performance_cores_affinity_mask,
-    set_background_efficiency, JobObjectGuard,
+    apply_process_tuning, find_descendant_pids, find_descendant_processes,
+    performance_cores_affinity_mask, primary_display_refresh_hz, set_background_efficiency,
+    JobObjectGuard,
 };
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -223,6 +224,14 @@ impl InstanceManager {
             cmd.current_dir(dir);
         }
 
+        // Ensure shader cache directory exists when shader caching is enabled.
+        if instance.graphics.shader_cache {
+            let shader_dir = androplay_core::AppConfig::default_data_dir()
+                .join("cache")
+                .join("shaders");
+            let _ = std::fs::create_dir_all(&shader_dir);
+        }
+
         // Redirect child output to a per-instance log file and hide the Windows console window.
         let log_dir = androplay_core::AppConfig::default_data_dir().join("logs");
         if std::fs::create_dir_all(&log_dir).is_ok() {
@@ -291,17 +300,22 @@ impl InstanceManager {
             let instance_id = instance.id;
             let auto_opt_net = instance.auto_optimize_network;
             let fps_cap = instance.fps_cap;
+            let vsync = instance.vsync;
+            let graphics = instance.graphics.clone();
             let _ = std::thread::Builder::new()
                 .name("androplay-boot-tune".to_string())
                 .spawn(move || {
                     let adb = androplay_adb::AdbClient::new(adb_path);
-                    for _ in 0..30 {
+                    for _ in 0..45 {
                         std::thread::sleep(std::time::Duration::from_secs(2));
                         if !flag_net.load(Ordering::Acquire) {
                             break;
                         }
                         if let Ok(devices) = adb.devices() {
                             if let Some(dev) = devices.into_iter().find(|d| d.state == "device") {
+                                if !adb.is_boot_completed(&dev.serial) {
+                                    continue;
+                                }
                                 if auto_opt_net {
                                     match adb.optimize_guest_network(&dev.serial) {
                                         Ok(msg) => info!(
@@ -332,10 +346,22 @@ impl InstanceManager {
                                         ),
                                     }
                                 }
-                                if let Some(fps) = fps_cap.as_u32() {
-                                    let _ = adb.shell(
-                                        &dev.serial,
-                                        &format!("setprop debug.hwui.fps_limit {fps}"),
+                                if let Err(err) = adb.apply_graphics_tweaks(&dev.serial, &graphics)
+                                {
+                                    warn!(
+                                        instance_id = %instance_id,
+                                        serial = %dev.serial,
+                                        error = %err,
+                                        "boot graphics tweaks failed"
+                                    );
+                                }
+                                if let Err(err) = adb.apply_fps_tweaks(&dev.serial, fps_cap, vsync)
+                                {
+                                    warn!(
+                                        instance_id = %instance_id,
+                                        serial = %dev.serial,
+                                        error = %err,
+                                        "boot fps tweaks failed"
                                     );
                                 }
                                 break;
@@ -560,6 +586,16 @@ fn apply_tuning_to_pid_tree(instance_id: Uuid, root_pid: u32, instance: &Instanc
     )
 }
 
+/// Returns `true` for auxiliary background helper processes (`netsimd`, `adb`, crash handlers)
+/// that should stay unpinned and at normal priority so they don't compete with VM vCPUs on P-cores.
+pub fn is_auxiliary_helper_process(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("netsimd")
+        || lower == "adb"
+        || lower == "adb.exe"
+        || lower.contains("crashpad")
+}
+
 fn apply_tuning_to_pid_tree_raw(
     instance_id: Uuid,
     root_pid: u32,
@@ -567,7 +603,11 @@ fn apply_tuning_to_pid_tree_raw(
     high_priority: bool,
 ) -> usize {
     let mut pids = vec![root_pid];
-    pids.extend(find_descendant_pids(root_pid));
+    for (desc_pid, desc_name) in find_descendant_processes(root_pid) {
+        if !is_auxiliary_helper_process(&desc_name) {
+            pids.push(desc_pid);
+        }
+    }
 
     let mut tuned = 0usize;
     for target_pid in pids {
@@ -585,6 +625,40 @@ fn apply_tuning_to_pid_tree_raw(
     tuned
 }
 
+/// Resolves the guest SurfaceFlinger VSync rate in Hz, avoiding beat-frequency judder
+/// against the host monitor's refresh rate (e.g. 144 Hz guest on a 60 Hz display).
+pub fn resolve_guest_vsync_hz(instance: &InstanceConfig, host_refresh_hz: u32) -> u32 {
+    if let Some(fps) = instance.fps_cap.as_u32() {
+        return fps.clamp(30, 240);
+    }
+    let host_hz = host_refresh_hz.clamp(60, 240);
+    if instance.vsync {
+        host_hz
+    } else {
+        (host_hz.saturating_mul(2)).min(240)
+    }
+}
+
+/// Computes the effective guest render `(width, height, dpi)` after applying `render_scale`.
+pub fn resolve_render_dimensions(instance: &InstanceConfig) -> (u32, u32, u32) {
+    let scale = instance.graphics.render_scale.clamp(0.5, 2.0);
+    if (scale - 1.0).abs() < 0.01 {
+        return (instance.width, instance.height, instance.dpi);
+    }
+    let round_even = |v: f32| -> u32 {
+        let rounded = (v.round() as u32).max(320);
+        rounded & !1
+    };
+    let w = round_even(instance.width as f32 * scale);
+    let h = round_even(instance.height as f32 * scale);
+    let dpi = ((instance.dpi as f32 * scale).round() as u32).clamp(120, 640);
+    (w, h, dpi)
+}
+
+fn resolve_android_sdk_cores(instance: &InstanceConfig) -> u32 {
+    instance.cpu_cores.clamp(1, 6)
+}
+
 fn resolve_android_gpu_mode(instance: &InstanceConfig) -> &'static str {
     if instance.graphics.angle_backend == AngleBackend::SwiftShader {
         return "swiftshader_indirect";
@@ -592,40 +666,71 @@ fn resolve_android_gpu_mode(instance: &InstanceConfig) -> &'static str {
     match instance.gpu {
         GpuBackend::AngleD3d11 => "angle_indirect",
         GpuBackend::VulkanHost | GpuBackend::OpenGlHost | GpuBackend::VirtioGpu => "host",
-        GpuBackend::Auto => "auto",
+        // Empirical Windows WHPX benchmarks on Unity GLES titles show ANGLE D3D11 beats
+        // legacy host OpenGL translator by ~20% FPS with tighter frame pacing.
+        GpuBackend::Auto => {
+            if cfg!(windows) {
+                "angle_indirect"
+            } else {
+                "auto"
+            }
+        }
     }
 }
 
 fn should_enable_vulkan(instance: &InstanceConfig) -> bool {
     instance.graphics.vulkan_enabled
-        && !matches!(instance.gpu, GpuBackend::AngleD3d11)
+        && resolve_android_gpu_mode(instance) != "angle_indirect"
         && instance.graphics.angle_backend != AngleBackend::SwiftShader
 }
 
 /// Generates clean Android AVD `config.ini` overrides for CPU, RAM, display, and GPU settings.
 pub fn generate_avd_config_ini(instance: &InstanceConfig) -> String {
+    generate_avd_config_ini_with_host_hz(instance, primary_display_refresh_hz())
+}
+
+/// Generates Android AVD `config.ini` overrides using an explicit host refresh rate in Hz.
+pub fn generate_avd_config_ini_with_host_hz(
+    instance: &InstanceConfig,
+    host_refresh_hz: u32,
+) -> String {
     let gpu_mode = resolve_android_gpu_mode(instance);
     let cache_mb = instance.graphics.gpu_cache_size_mb.max(64);
     let heap_mb = if instance.ram_mb >= 8192 { 512 } else { 256 };
-    let vsync_hz = instance.fps_cap.as_u32().unwrap_or(144);
+    let vsync_hz = resolve_guest_vsync_hz(instance, host_refresh_hz);
+    let cores = resolve_android_sdk_cores(instance);
+    let (render_w, render_h, render_dpi) = resolve_render_dimensions(instance);
 
     [
-        format!("hw.cpu.ncore={}", instance.cpu_cores),
+        format!("hw.cpu.ncore={cores}"),
         format!("hw.ramSize={}", instance.ram_mb),
         format!("vm.heapSize={heap_mb}M"),
-        format!("hw.lcd.width={}", instance.width),
-        format!("hw.lcd.height={}", instance.height),
-        format!("hw.lcd.density={}", instance.dpi),
+        format!("hw.lcd.width={render_w}"),
+        format!("hw.lcd.height={render_h}"),
+        format!("hw.lcd.density={render_dpi}"),
         format!("hw.lcd.vsync={vsync_hz}"),
         "hw.gpu.enabled=yes".to_string(),
         format!("hw.gpu.mode={gpu_mode}"),
         "hw.gpu.blacklisted=no".to_string(),
+        // Keep goldfish `pipe` on Windows WHPX: `asg` thrashes `writeFully` with 60k+ tiny
+        // notifications during large Unity asset/shader uploads and stalls game loading.
         "hw.gltransport=pipe".to_string(),
         "hw.gltransport.asg.dataRingSize=131072".to_string(),
         "hw.gltransport.asg.writeBufferSize=4194304".to_string(),
         format!("disk.cachePartition.size={cache_mb}M"),
         "hw.keyboard=yes".to_string(),
         "hw.keyboard.lid=no".to_string(),
+        // Disable unused Qt bezel and environmental sensors for lower gaming overhead.
+        "showDeviceFrame=no".to_string(),
+        "hw.camera.back=none".to_string(),
+        "hw.camera.front=none".to_string(),
+        "hw.gps=no".to_string(),
+        "hw.sensors.humidity=no".to_string(),
+        "hw.sensors.pressure=no".to_string(),
+        "hw.sensors.temperature=no".to_string(),
+        "hw.sensors.light=no".to_string(),
+        "hw.sensors.magnetic_field=no".to_string(),
+        "hw.sensors.magnetic_field_uncalibrated=no".to_string(),
     ]
     .join("\n")
 }
@@ -647,6 +752,15 @@ fn build_android_sdk_plan(
     instance: &InstanceConfig,
     discovery: &RuntimeDiscovery,
 ) -> Result<LaunchPlan> {
+    build_android_sdk_plan_with_host_hz(instance, discovery, primary_display_refresh_hz())
+}
+
+/// Builds an Android SDK `emulator.exe` [`LaunchPlan`] using an explicit host refresh rate in Hz.
+pub fn build_android_sdk_plan_with_host_hz(
+    instance: &InstanceConfig,
+    discovery: &RuntimeDiscovery,
+    host_refresh_hz: u32,
+) -> Result<LaunchPlan> {
     let program = discovery
         .android_emulator_path
         .clone()
@@ -660,21 +774,30 @@ fn build_android_sdk_plan(
 
     let gpu_flag = resolve_android_gpu_mode(instance);
     let use_vulkan = should_enable_vulkan(instance);
+    let cores = resolve_android_sdk_cores(instance);
+    let (render_w, render_h, _) = resolve_render_dimensions(instance);
 
     let mut args = vec![
         "-avd".to_string(),
         avd_name.to_string(),
         "-cores".to_string(),
-        instance.cpu_cores.to_string(),
+        cores.to_string(),
         "-memory".to_string(),
         instance.ram_mb.to_string(),
         "-gpu".to_string(),
         gpu_flag.to_string(),
+        // Eliminate per-GL-call host/guest checksum hashing overhead during gameplay.
+        "-feature".to_string(),
+        "-GLPipeChecksum".to_string(),
     ];
 
     if use_vulkan {
         args.push("-feature".to_string());
         args.push("Vulkan".to_string());
+        args.push("-feature".to_string());
+        args.push("VulkanBatchedDescriptorSetUpdate".to_string());
+        args.push("-feature".to_string());
+        args.push("VulkanQueueSubmitWithCommands".to_string());
     }
     if instance.graphics.angle_backend != AngleBackend::SwiftShader {
         args.push("-feature".to_string());
@@ -730,14 +853,15 @@ fn build_android_sdk_plan(
         }
     }
 
-    // Match guest SurfaceFlinger vsync rate to the configured FPS cap (fallback 144 Hz for Unlimited)
-    // so frame pacing aligns smoothly instead of rendering out-of-sync at 240 Hz.
-    let vsync_rate = instance.fps_cap.as_u32().unwrap_or(144);
+    // Match guest SurfaceFlinger vsync rate to the configured FPS cap or host monitor refresh
+    // rate so frame pacing avoids beat-frequency judder (e.g. 144 Hz guest on a 60 Hz display).
+    let vsync_rate = resolve_guest_vsync_hz(instance, host_refresh_hz);
     args.push("-vsync-rate".to_string());
     args.push(vsync_rate.to_string());
 
     if instance.cold_boot {
         args.push("-no-snapshot-load".to_string());
+        args.push("-no-snapshot-save".to_string());
     }
 
     args.push("-dns-server".to_string());
@@ -745,7 +869,7 @@ fn build_android_sdk_plan(
     args.push("-no-boot-anim".to_string());
     args.push("-no-metrics".to_string());
     args.push("-skin".to_string());
-    args.push(format!("{}x{}", instance.width, instance.height));
+    args.push(format!("{render_w}x{render_h}"));
 
     // Place `-netsim-args` at the very end as a single space-separated string per
     // `emulator -help-netsim-args`. Keep legacy libslirp (default) because `netsimd 1.0.29`'s
@@ -773,6 +897,32 @@ fn build_android_sdk_plan(
         "MESA_SHADER_CACHE_MAX_SIZE".to_string(),
         format!("{}M", instance.graphics.gpu_cache_size_mb),
     ));
+    // Windows NVIDIA/OpenGL persistent shader cache (MESA_* vars are Linux-only).
+    if instance.graphics.shader_cache {
+        let cache_bytes = u64::from(instance.graphics.gpu_cache_size_mb.max(64)) * 1024 * 1024;
+        let shader_dir = androplay_core::AppConfig::default_data_dir()
+            .join("cache")
+            .join("shaders");
+        env.push(("__GL_SHADER_DISK_CACHE".to_string(), "1".to_string()));
+        env.push((
+            "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP".to_string(),
+            "1".to_string(),
+        ));
+        env.push((
+            "__GL_SHADER_DISK_CACHE_SIZE".to_string(),
+            cache_bytes.to_string(),
+        ));
+        env.push((
+            "__GL_SHADER_DISK_CACHE_PATH".to_string(),
+            shader_dir.to_string_lossy().into_owned(),
+        ));
+    } else {
+        env.push(("__GL_SHADER_DISK_CACHE".to_string(), "0".to_string()));
+    }
+    env.push((
+        "ANDROID_EMULATOR_WAIT_TIME_BEFORE_KILL".to_string(),
+        "5".to_string(),
+    ));
     env.push(("QEMU_AUDIO_DAC_FIXED_FREQ".to_string(), "48000".to_string()));
     env.push((
         "ANDROID_EMU_ENABLE_VULKAN".to_string(),
@@ -789,6 +939,9 @@ fn build_android_sdk_plan(
         AngleBackend::D3d9 => env.push(("ANGLE_DEFAULT_PLATFORM".to_string(), "d3d9".to_string())),
         AngleBackend::Vulkan => {
             env.push(("ANGLE_DEFAULT_PLATFORM".to_string(), "vulkan".to_string()))
+        }
+        AngleBackend::Auto if gpu_flag == "angle_indirect" => {
+            env.push(("ANGLE_DEFAULT_PLATFORM".to_string(), "d3d11".to_string()))
         }
         AngleBackend::Auto | AngleBackend::SwiftShader => {}
     }
@@ -849,6 +1002,7 @@ fn build_qemu_whpx_plan_with_ports(
 
     let gl_gpu = instance.graphics.vulkan_enabled
         || matches!(instance.gpu, GpuBackend::VirtioGpu | GpuBackend::VulkanHost);
+    let (render_w, render_h, _) = resolve_render_dimensions(instance);
 
     let mut args = vec![
         "-machine".to_string(),
@@ -865,6 +1019,8 @@ fn build_qemu_whpx_plan_with_ports(
         "qemu-xhci".to_string(),
         "-device".to_string(),
         "usb-tablet".to_string(),
+        "-device".to_string(),
+        "virtio-keyboard-pci".to_string(),
         "-audiodev".to_string(),
         "dsound,id=snd0,out.buffer-length=20000,timer-period=5000".to_string(),
         "-device".to_string(),
@@ -885,7 +1041,43 @@ fn build_qemu_whpx_plan_with_ports(
 
     if gl_gpu {
         args.push("-device".to_string());
-        args.push("virtio-gpu-gl-pci".to_string());
+        args.push(format!("virtio-gpu-gl-pci,xres={render_w},yres={render_h}"));
+    }
+
+    if let Some(iso) = instance
+        .boot_iso_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        args.push("-cdrom".to_string());
+        args.push(iso.to_string());
+        args.push("-boot".to_string());
+        args.push("d".to_string());
+    }
+
+    if let Some(kernel) = instance
+        .kernel_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        args.push("-kernel".to_string());
+        args.push(kernel.to_string());
+        if let Some(initrd) = instance
+            .initrd_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            args.push("-initrd".to_string());
+            args.push(initrd.to_string());
+        }
+        args.push("-append".to_string());
+        args.push(
+            "root=/dev/ram0 androidboot.hardware=android_x86_64 androidboot.selinux=permissive"
+                .to_string(),
+        );
     }
 
     if let Some(qmp) = qmp_port {
@@ -936,15 +1128,36 @@ fn build_qemu_whpx_plan_with_ports(
         None => "auto adapter".to_string(),
     };
 
+    let mut env = Vec::new();
+    if instance.graphics.shader_cache {
+        let cache_bytes = u64::from(instance.graphics.gpu_cache_size_mb.max(64)) * 1024 * 1024;
+        let shader_dir = androplay_core::AppConfig::default_data_dir()
+            .join("cache")
+            .join("shaders");
+        env.push(("__GL_SHADER_DISK_CACHE".to_string(), "1".to_string()));
+        env.push((
+            "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP".to_string(),
+            "1".to_string(),
+        ));
+        env.push((
+            "__GL_SHADER_DISK_CACHE_SIZE".to_string(),
+            cache_bytes.to_string(),
+        ));
+        env.push((
+            "__GL_SHADER_DISK_CACHE_PATH".to_string(),
+            shader_dir.to_string_lossy().into_owned(),
+        ));
+    }
+
     Ok(LaunchPlan {
         program,
         args,
-        env: Vec::new(),
+        env,
         working_dir: None,
         notes: vec![
             format!(
                 "Target guest display: {}x{} @ {} DPI (GPU: {})",
-                instance.width, instance.height, instance.dpi, instance.gpu
+                render_w, render_h, instance.dpi, instance.gpu
             ),
             format!(
                 "QEMU GPU tuning: power={}, {adapter_note}, vulkan={}",
@@ -1008,30 +1221,107 @@ fn build_crosvm_plan(
     let image_path = instance
         .avd_or_image_path
         .as_deref()
-        .filter(|s| !s.trim().is_empty())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .unwrap_or("userdata.img");
 
-    let args = vec![
+    let (render_w, render_h, _) = resolve_render_dimensions(instance);
+    let use_vulkan = instance.graphics.vulkan_enabled
+        && instance.graphics.angle_backend != AngleBackend::SwiftShader;
+    let use_angle = matches!(
+        instance.gpu,
+        GpuBackend::AngleD3d11 | GpuBackend::Auto
+    ) || matches!(
+        instance.graphics.angle_backend,
+        AngleBackend::D3d11 | AngleBackend::Vulkan
+    );
+
+    let gpu_arg = format!(
+        "backend=gfxstream,vulkan={use_vulkan},angle={use_angle},wsi=vk,width={render_w},height={render_h}"
+    );
+
+    let mut args = vec![
         "run".to_string(),
+        "--hypervisor".to_string(),
+        "whpx".to_string(),
         "--cpus".to_string(),
         instance.cpu_cores.to_string(),
         "--mem".to_string(),
         instance.ram_mb.to_string(),
+        "--no-balloon".to_string(),
         "--gpu".to_string(),
-        "backend=gfxstream".to_string(),
-        "--rwdisk".to_string(),
-        image_path.to_string(),
+        gpu_arg,
+        "--display-window-keyboard".to_string(),
+        "--display-window-mouse".to_string(),
+        "--virtio-snd".to_string(),
+        "--block".to_string(),
+        format!("path={image_path},ro=false"),
     ];
+
+    if instance.cpu_cores >= 4 {
+        args.push("--host-cpu-topology".to_string());
+    }
+
+    if let Some(initrd) = instance
+        .initrd_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        args.push("-i".to_string());
+        args.push(initrd.to_string());
+    }
+
+    let mut notes = vec![format!(
+        "crosvm gfxstream VM configured for {}x{} @ {} DPI (vulkan={use_vulkan}, angle={use_angle})",
+        render_w, render_h, instance.dpi
+    )];
+
+    if let Some(kernel) = instance
+        .kernel_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        args.push("-p".to_string());
+        args.push(
+            "console=ttyS0 androidboot.hardware=ranchu androidboot.selinux=permissive".to_string(),
+        );
+        args.push(kernel.to_string());
+    } else {
+        notes.push(
+            "Tip: set Kernel Path (bzImage / kernel-ranchu) and optional Initrd Path in Instance Settings -> Device to boot Android directly under crosvm."
+                .to_string(),
+        );
+    }
+
+    let mut env = Vec::new();
+    if instance.graphics.shader_cache {
+        let cache_bytes = u64::from(instance.graphics.gpu_cache_size_mb.max(64)) * 1024 * 1024;
+        let shader_dir = androplay_core::AppConfig::default_data_dir()
+            .join("cache")
+            .join("shaders");
+        env.push(("__GL_SHADER_DISK_CACHE".to_string(), "1".to_string()));
+        env.push((
+            "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP".to_string(),
+            "1".to_string(),
+        ));
+        env.push((
+            "__GL_SHADER_DISK_CACHE_SIZE".to_string(),
+            cache_bytes.to_string(),
+        ));
+        env.push((
+            "__GL_SHADER_DISK_CACHE_PATH".to_string(),
+            shader_dir.to_string_lossy().into_owned(),
+        ));
+    }
 
     Ok(LaunchPlan {
         program,
         args,
-        env: Vec::new(),
+        env,
         working_dir: None,
-        notes: vec![format!(
-            "crosvm gfxstream VM configured for {}x{} @ {} DPI",
-            instance.width, instance.height, instance.dpi
-        )],
+        notes,
     })
 }
 

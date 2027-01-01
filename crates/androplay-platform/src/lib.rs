@@ -15,10 +15,10 @@ pub use error::{PlatformError, Result};
 pub use gpu_tuning::{format_gpu_preference_value, set_windows_gpu_preference};
 pub use hardware::{
     apply_process_tuning, compute_p_core_mask, enumerate_tap_adapters, estimate_admission,
-    find_descendant_pids, foreground_window_pid, parse_netsh_interfaces,
-    performance_cores_affinity_mask, probe_host_hardware, set_background_efficiency,
-    set_process_power_throttling, AdmissionEstimate, GpuAdapterInfo, HostHardwareInfo,
-    JobObjectGuard, TimerResolutionGuard,
+    find_descendant_pids, find_descendant_processes, foreground_window_pid,
+    parse_netsh_interfaces, performance_cores_affinity_mask, primary_display_refresh_hz,
+    probe_host_hardware, set_background_efficiency, set_process_power_throttling,
+    AdmissionEstimate, GpuAdapterInfo, HostHardwareInfo, JobObjectGuard, TimerResolutionGuard,
 };
 pub use input::{is_vk_down, key_name_to_vk, send_vk, xinput_get_state, XInputRaw};
 pub use network::{

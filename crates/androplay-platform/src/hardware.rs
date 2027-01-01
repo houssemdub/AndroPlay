@@ -122,15 +122,14 @@ pub fn probe_host_hardware() -> HostHardwareInfo {
     }
 }
 
+/// Returns the primary display refresh rate in Hz (fast Win32 GDI query; falls back to 60).
 #[cfg(windows)]
-fn probe_windows_capabilities() -> (Vec<GpuAdapterInfo>, Vec<String>, u32, bool) {
-    use windows_sys::Win32::Foundation::FreeLibrary;
+pub fn primary_display_refresh_hz() -> u32 {
     use windows_sys::Win32::Graphics::Gdi::{
         EnumDisplaySettingsW, DEVMODEW, ENUM_CURRENT_SETTINGS,
     };
-    use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
 
-    let refresh_hz = unsafe {
+    unsafe {
         let mut dev_mode: DEVMODEW = std::mem::zeroed();
         dev_mode.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
         if EnumDisplaySettingsW(std::ptr::null(), ENUM_CURRENT_SETTINGS, &mut dev_mode) != 0
@@ -140,7 +139,21 @@ fn probe_windows_capabilities() -> (Vec<GpuAdapterInfo>, Vec<String>, u32, bool)
         } else {
             60
         }
-    };
+    }
+}
+
+/// Returns the primary display refresh rate in Hz (non-Windows fallback: 60).
+#[cfg(not(windows))]
+pub fn primary_display_refresh_hz() -> u32 {
+    60
+}
+
+#[cfg(windows)]
+fn probe_windows_capabilities() -> (Vec<GpuAdapterInfo>, Vec<String>, u32, bool) {
+    use windows_sys::Win32::Foundation::FreeLibrary;
+    use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
+
+    let refresh_hz = primary_display_refresh_hz();
 
     let mut gpu_adapters = enumerate_dxgi_adapters();
     if gpu_adapters.is_empty() {
@@ -862,6 +875,14 @@ pub fn set_background_efficiency(_pid: u32, _enabled: bool) -> Result<()> {
 ///
 /// Walks `parent()` links across all live host processes using `sysinfo::System`.
 pub fn find_descendant_pids(root_pid: u32) -> Vec<u32> {
+    find_descendant_processes(root_pid)
+        .into_iter()
+        .map(|(pid, _)| pid)
+        .collect()
+}
+
+/// Returns `(pid, process_name)` for all descendants of `root_pid` (excluding `root_pid` itself).
+pub fn find_descendant_processes(root_pid: u32) -> Vec<(u32, String)> {
     if root_pid == 0 {
         return Vec::new();
     }
@@ -875,7 +896,17 @@ pub fn find_descendant_pids(root_pid: u32) -> Vec<u32> {
         .map(|(pid, proc_info)| (pid.as_u32(), proc_info.parent().map(|p| p.as_u32())))
         .collect();
 
-    collect_descendant_pids(root_pid, &pid_parents)
+    let descendants = collect_descendant_pids(root_pid, &pid_parents);
+    descendants
+        .into_iter()
+        .map(|pid| {
+            let name = sys
+                .process(sysinfo::Pid::from_u32(pid))
+                .map(|p| p.name().to_string_lossy().into_owned())
+                .unwrap_or_default();
+            (pid, name)
+        })
+        .collect()
 }
 
 fn collect_descendant_pids(root_pid: u32, pid_parents: &[(u32, Option<u32>)]) -> Vec<u32> {
@@ -1130,9 +1161,11 @@ mod tests {
     #[test]
     fn find_descendant_pids_on_zero_and_self_is_safe() {
         assert!(find_descendant_pids(0).is_empty());
+        assert!(find_descendant_processes(0).is_empty());
         let self_pid = std::process::id();
         let descendants = find_descendant_pids(self_pid);
         assert!(!descendants.contains(&self_pid));
+        assert!(primary_display_refresh_hz() >= 30);
     }
 
     #[test]

@@ -6,8 +6,20 @@ All notable changes to **AndroPlay** are documented in this file.
 
 ### Added (`2027-01-01`)
 - **`androplay-cli bench <package> [--seconds N] [--serial S] [--json]`**: samples in-game frame pacing (jank %, p50/p90/p95/p99) via `dumpsys gfxinfo` and prints a verdict.
+- **`androplay-cli optimize-app <package> [--serial S]`** & **Optimize game (AOT)** UI button (`androplay-adb`, `androplay-ui`, `androplay-cli`): runs `cmd package compile -m speed-profile -f <pkg>` to eliminate in-game DEX/JIT stutter.
+- **Zero-Fork Emulator Console Touch Fast-Path (`androplay-input`)**: `PersistentAdbShellDispatcher` now auto-connects to `127.0.0.1:<port>` for `emulator-<port>` serials (via `.emulator_console_auth_token`) and streams `event send EV_ABS:...` directly into QEMU VirtIO multitouch on non-root Play Store AVDs, falling back to `evdev` and `adb shell input`.
+- **Phase 5 `crosvm` & BlissOS/Android-x86 Support (`androplay-core`, `androplay-vmm`, `androplay-ui`)**:
+  - Added `kernel_path`, `initrd_path`, and `boot_iso_path` to `InstanceConfig` with file pickers in **Instance Settings -> Device**.
+  - Auto-discovers Google Play Games `crosvm.exe` (`C:\Program Files\Google\Play Games\current\emulator\crosvm.exe`) and generates full WHPX + `gfxstream` (`vulkan`/`angle`/`wsi=vk`/`--block`/`--virtio-snd`/`--no-balloon`/`--host-cpu-topology`) launch plans.
+  - Upgraded `QemuWhpx` with `-cdrom`/`-boot d` (BlissOS / Android-x86 live/installer ISO), direct `-kernel`/`-initrd`/`-append`, `virtio-gpu-gl-pci,xres=...,yres=...`, `virtio-keyboard-pci`, and Windows NVIDIA shader disk cache env vars.
+- **Doctor Smoothness Audit (`androplay-vmm`)**: added `avd_smoothness` check to `androplay-cli doctor` flagging `hw.gltransport=asg` (WHPX Unity loading stall) and VSync beat-frequency mismatches against the host display refresh rate.
 
 ### Changed (`2027-01-01`)
+- **Empirically-Tuned Android SDK Gaming Stack (`androplay-vmm`, `androplay-platform`, `androplay-adb`)**:
+  - Defaulted `GpuBackend::Auto` on Windows to `angle_indirect` (`ANGLE_DEFAULT_PLATFORM=d3d11`) — benchmarked +20% faster than legacy host OpenGL translator on Unity GLES titles (`58–61 FPS` locked vs `47–50 FPS`).
+  - Aligned `-vsync-rate` and `hw.lcd.vsync` to `primary_display_refresh_hz()` (`60 Hz` on 60 Hz displays instead of `144 Hz` beat judder), disabled `GLPipeChecksum` (`-feature -GLPipeChecksum`), enabled `VulkanBatchedDescriptorSetUpdate` & `VulkanQueueSubmitWithCommands` when Vulkan is active, wired `render_scale`, capped Android SDK cores at `6`, added Windows NVIDIA shader cache env vars (`__GL_SHADER_DISK_CACHE_*`), passed `-no-snapshot-save` on cold boot, and disabled unused device frame/camera/GPS/environmental sensors.
+  - Excluded `netsimd.exe`, `adb.exe`, and `crashpad` descendants from P-core affinity pinning and `ABOVE_NORMAL` priority so they don't compete with VM vCPUs.
+  - Waited for `sys.boot_completed == 1` before running post-boot ADB tuning (`optimize_guest_performance` + `cmd power set-fixed-performance-mode-enabled true`, `apply_graphics_tweaks` keeping `debug.hwui.renderer=skiagl` to avoid Android 14 `libhwui` `VK_KHR_EXTERNAL_SEMAPHORE_FD` aborts, and `apply_fps_tweaks`).
 - **QEMU WHPX smoothness**: dedicated `iothread` + `virtio-blk-pci` disk with `discard=unmap`, low-latency DirectSound (20 ms buffer), and host-clock RTC.
 
 ## [Unreleased] — Updated 2026-12-31

@@ -234,4 +234,26 @@ add device 1: /dev/input/event2
 ";
         assert_eq!(parse_evdev_probe_output(sample_unprivileged), None);
     }
+
+    #[test]
+    fn emulator_console_port_and_touch_formatting_work_for_playstore_avds() {
+        assert_eq!(parse_emulator_console_port("emulator-5554"), Some(5554));
+        assert_eq!(parse_emulator_console_port("emulator-5556"), Some(5556));
+        assert_eq!(parse_emulator_console_port("127.0.0.1:58526"), None);
+        assert_eq!(parse_emulator_console_port("emulator-80"), None);
+
+        assert_eq!(parse_tap_line("input tap 540 960\n"), Some((540, 960)));
+        assert_eq!(parse_tap_line("input keyevent KEYCODE_SPACE\n"), None);
+
+        let down = format_emu_console_touch_line(MotionAction::Down, 540, 960, 1080, 1920);
+        assert!(down.starts_with("event send EV_ABS:ABS_MT_SLOT:0 EV_ABS:ABS_MT_TRACKING_ID:1 "));
+        assert!(down.contains("EV_ABS:ABS_MT_POSITION_X:16383"));
+        assert!(down.contains("EV_ABS:ABS_MT_POSITION_Y:16383"));
+        assert!(down.contains("EV_KEY:BTN_TOUCH:1"));
+        assert!(down.ends_with("EV_SYN:SYN_REPORT:0\r\n"));
+
+        let up = format_emu_console_touch_line(MotionAction::Up, 540, 960, 1080, 1920);
+        assert!(up.contains("EV_ABS:ABS_MT_TRACKING_ID:-1"));
+        assert!(up.contains("EV_KEY:BTN_TOUCH:0"));
+    }
 }

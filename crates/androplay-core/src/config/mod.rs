@@ -104,6 +104,15 @@ pub struct InstanceConfig {
     pub device_profile: DeviceProfile,
     /// Optional path to an existing AVD directory or disk image.
     pub avd_or_image_path: Option<String>,
+    /// Optional kernel image path (`bzImage` / `kernel-ranchu`) for `CrosvmCustom` or direct-boot `QemuWhpx`.
+    #[serde(default)]
+    pub kernel_path: Option<String>,
+    /// Optional initial ramdisk (`initrd.img` / `ramdisk.img`) for `CrosvmCustom` or direct-boot `QemuWhpx`.
+    #[serde(default)]
+    pub initrd_path: Option<String>,
+    /// Optional live/installer ISO path (e.g. BlissOS / Android-x86) attached as `-cdrom` on `QemuWhpx`.
+    #[serde(default)]
+    pub boot_iso_path: Option<String>,
     /// Optional Google account ID associated with this instance.
     #[serde(default)]
     pub account_id: Option<Uuid>,

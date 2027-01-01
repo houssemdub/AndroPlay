@@ -99,9 +99,109 @@ pub fn run_doctor(hw: &HostHardwareInfo, runtimes: &RuntimeDiscovery) -> DoctorR
         check_runtimes(runtimes),
         check_adb_port(),
         check_ram_headroom(hw),
+        check_avd_smoothness(hw),
     ];
 
     DoctorReport::from_checks(checks)
+}
+
+fn check_avd_smoothness(hw: &HostHardwareInfo) -> DoctorCheck {
+    let Some(avd_root) = crate::discovery::default_avd_root() else {
+        return DoctorCheck {
+            id: "avd_smoothness".to_string(),
+            title: "AVD Graphics & VSync Tuning".to_string(),
+            status: CheckStatus::Pass,
+            detail: "No AVD directory configured yet.".to_string(),
+            fix_hint: None,
+        };
+    };
+    check_avd_smoothness_in_dir(&avd_root, hw.primary_refresh_hz)
+}
+
+pub(crate) fn check_avd_smoothness_in_dir(avd_root: &Path, host_refresh_hz: u32) -> DoctorCheck {
+    let mut legacy_pipe = Vec::new();
+    let mut vsync_mismatch = Vec::new();
+    let mut scanned = 0usize;
+
+    if let Ok(entries) = std::fs::read_dir(avd_root) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !path.is_dir() || !name.to_ascii_lowercase().ends_with(".avd") {
+                continue;
+            }
+            let ini_path = path.join("config.ini");
+            let Ok(content) = std::fs::read_to_string(&ini_path) else {
+                continue;
+            };
+            scanned += 1;
+            let avd_label = &name[..name.len() - 4];
+            for line in content.lines() {
+                let trimmed = line.trim();
+                if let Some((k, v)) = trimmed.split_once('=') {
+                    let key = k.trim();
+                    let val = v.trim();
+                    if key == "hw.gltransport" && val.eq_ignore_ascii_case("asg") {
+                        legacy_pipe.push(avd_label.to_string());
+                    } else if key == "hw.lcd.vsync" && host_refresh_hz > 0 {
+                        if let Ok(vsync) = val.parse::<u32>() {
+                            let aligned = vsync == host_refresh_hz
+                                || (vsync > host_refresh_hz && vsync % host_refresh_hz == 0)
+                                || (host_refresh_hz > vsync && host_refresh_hz % vsync == 0);
+                            if !aligned {
+                                vsync_mismatch.push(format!("{avd_label} ({vsync}Hz vs {host_refresh_hz}Hz)"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if scanned == 0 {
+        return DoctorCheck {
+            id: "avd_smoothness".to_string(),
+            title: "AVD Graphics & VSync Tuning".to_string(),
+            status: CheckStatus::Pass,
+            detail: "No local AVDs found to audit.".to_string(),
+            fix_hint: None,
+        };
+    }
+
+    let mut issues = Vec::new();
+    if !legacy_pipe.is_empty() {
+        issues.push(format!(
+            "unstable gltransport=asg on {} (stalls Unity loads on WHPX)",
+            legacy_pipe.join(", ")
+        ));
+    }
+    if !vsync_mismatch.is_empty() {
+        issues.push(format!(
+            "VSync beat-frequency mismatch on {}",
+            vsync_mismatch.join(", ")
+        ));
+    }
+
+    if issues.is_empty() {
+        DoctorCheck {
+            id: "avd_smoothness".to_string(),
+            title: "AVD Graphics & VSync Tuning".to_string(),
+            status: CheckStatus::Pass,
+            detail: format!("Audited {scanned} AVD(s): GL transport & host-aligned VSync OK."),
+            fix_hint: None,
+        }
+    } else {
+        DoctorCheck {
+            id: "avd_smoothness".to_string(),
+            title: "AVD Graphics & VSync Tuning".to_string(),
+            status: CheckStatus::Warn,
+            detail: issues.join("; "),
+            fix_hint: Some(
+                "Relaunch the instance via AndroPlay to auto-apply hw.gltransport=pipe and host-aligned VSync."
+                    .to_string(),
+            ),
+        }
+    }
 }
 
 fn check_whpx(hw: &HostHardwareInfo) -> DoctorCheck {
@@ -376,7 +476,7 @@ mod tests {
     #[test]
     fn run_doctor_reports_healthy_for_capable_host() {
         let report = run_doctor(&healthy_hw(), &healthy_runtimes());
-        assert_eq!(report.checks.len(), 6);
+        assert_eq!(report.checks.len(), 7);
         assert!(report.is_healthy());
         assert_eq!(report.failed, 0);
 
@@ -475,5 +575,32 @@ mod tests {
         assert_eq!(report.warned, 1);
         assert_eq!(report.failed, 1);
         assert!(!report.is_healthy());
+    }
+
+    #[test]
+    fn avd_smoothness_check_flags_asg_and_vsync_mismatch() {
+        let tmp = env::temp_dir().join(format!("androplay_doc_avd_{}", uuid::Uuid::new_v4()));
+        let avd = tmp.join("TestGame.avd");
+        std::fs::create_dir_all(&avd).unwrap();
+        std::fs::write(
+            avd.join("config.ini"),
+            "hw.gltransport=asg\nhw.lcd.vsync=144\n",
+        )
+        .unwrap();
+
+        let warn_check = check_avd_smoothness_in_dir(&tmp, 60);
+        assert_eq!(warn_check.status, CheckStatus::Warn);
+        assert!(warn_check.detail.contains("gltransport=asg"));
+        assert!(warn_check.detail.contains("144Hz vs 60Hz"));
+
+        std::fs::write(
+            avd.join("config.ini"),
+            "hw.gltransport=pipe\nhw.lcd.vsync=60\n",
+        )
+        .unwrap();
+        let pass_check = check_avd_smoothness_in_dir(&tmp, 60);
+        assert_eq!(pass_check.status, CheckStatus::Pass);
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

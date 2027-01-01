@@ -1,11 +1,13 @@
 //! ADB-backed input dispatchers (one-shot, persistent shell, and multi-target sync).
 
 use std::collections::{HashSet, VecDeque};
-use std::io::{BufWriter, Write};
+use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use tracing::{debug, warn};
 
@@ -434,9 +436,162 @@ fn spawn_adb_shell(
     Ok((child, BufWriter::new(stdin)))
 }
 
-fn run_persistent_adb_worker(adb_path: PathBuf, serial: String, state: Arc<PersistentQueueState>) {
+pub(super) fn parse_emulator_console_port(serial: &str) -> Option<u16> {
+    let port_str = serial.trim().strip_prefix("emulator-")?;
+    let port: u16 = port_str.parse().ok()?;
+    (port >= 5554).then_some(port)
+}
+
+/// Formats an Android Emulator Console `event send` command for Type-B multitouch
+/// injection directly into QEMU's VirtIO input device (works on non-root Play Store AVDs
+/// with sub-millisecond latency and zero Android `app_process` forks).
+pub(super) fn format_emu_console_touch_line(
+    action: MotionAction,
+    px: u32,
+    py: u32,
+    screen_width: u32,
+    screen_height: u32,
+) -> String {
+    const VIRTIO_MT_MAX: i64 = 32767;
+    let sx = screen_width.max(1) as i64;
+    let sy = screen_height.max(1) as i64;
+    let ax = ((px as i64 * VIRTIO_MT_MAX) / sx).clamp(0, VIRTIO_MT_MAX);
+    let ay = ((py as i64 * VIRTIO_MT_MAX) / sy).clamp(0, VIRTIO_MT_MAX);
+    match action {
+        MotionAction::Down => format!(
+            "event send EV_ABS:ABS_MT_SLOT:0 EV_ABS:ABS_MT_TRACKING_ID:1 EV_ABS:ABS_MT_POSITION_X:{ax} EV_ABS:ABS_MT_POSITION_Y:{ay} EV_KEY:BTN_TOUCH:1 EV_SYN:SYN_REPORT:0\r\n"
+        ),
+        MotionAction::Move => format!(
+            "event send EV_ABS:ABS_MT_SLOT:0 EV_ABS:ABS_MT_POSITION_X:{ax} EV_ABS:ABS_MT_POSITION_Y:{ay} EV_SYN:SYN_REPORT:0\r\n"
+        ),
+        MotionAction::Up => {
+            "event send EV_ABS:ABS_MT_SLOT:0 EV_ABS:ABS_MT_TRACKING_ID:-1 EV_KEY:BTN_TOUCH:0 EV_SYN:SYN_REPORT:0\r\n"
+                .to_string()
+        }
+    }
+}
+
+pub(super) fn parse_tap_line(line: &str) -> Option<(u32, u32)> {
+    let mut parts = line.split_whitespace();
+    if parts.next()? != "input" || parts.next()? != "tap" {
+        return None;
+    }
+    let x = parts.next()?.parse::<u32>().ok()?;
+    let y = parts.next()?.parse::<u32>().ok()?;
+    Some((x, y))
+}
+
+struct EmulatorConsoleClient {
+    reader: BufReader<TcpStream>,
+    writer: TcpStream,
+    screen_width: u32,
+    screen_height: u32,
+}
+
+impl EmulatorConsoleClient {
+    fn connect(port: u16, screen_width: u32, screen_height: u32) -> Option<Self> {
+        let auth_path = std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(|h| PathBuf::from(h).join(".emulator_console_auth_token"))?;
+        let token = std::fs::read_to_string(auth_path).ok()?;
+        let token = token.trim();
+        if token.is_empty() {
+            return None;
+        }
+
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
+        let stream = TcpStream::connect_timeout(&addr, Duration::from_millis(250)).ok()?;
+        let _ = stream.set_nodelay(true);
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
+        let mut reader = BufReader::new(stream.try_clone().ok()?);
+        let mut writer = stream;
+
+        // Drain initial greeting lines until "OK".
+        let mut line = String::new();
+        for _ in 0..16 {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => return None,
+                Ok(_) if line.trim() == "OK" => break,
+                Ok(_) => {}
+            }
+        }
+
+        writer
+            .write_all(format!("auth {token}\r\n").as_bytes())
+            .ok()?;
+        writer.flush().ok()?;
+
+        let mut authed = false;
+        for _ in 0..8 {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) if line.trim() == "OK" => {
+                    authed = true;
+                    break;
+                }
+                Ok(_) if line.trim_start().starts_with("KO") => break,
+                Ok(_) => {}
+            }
+        }
+
+        if !authed {
+            return None;
+        }
+
+        debug!(
+            port,
+            screen = %format!("{screen_width}x{screen_height}"),
+            "enabled Android Emulator Console direct touch fast-path"
+        );
+        Some(Self {
+            reader,
+            writer,
+            screen_width: screen_width.max(1),
+            screen_height: screen_height.max(1),
+        })
+    }
+
+    fn send_command(&mut self, cmd: &str) -> bool {
+        if self.writer.write_all(cmd.as_bytes()).is_err() || self.writer.flush().is_err() {
+            return false;
+        }
+        let mut line = String::new();
+        for _ in 0..4 {
+            line.clear();
+            match self.reader.read_line(&mut line) {
+                Ok(0) | Err(_) => return false,
+                Ok(_) if line.trim() == "OK" => return true,
+                Ok(_) if line.trim_start().starts_with("KO") => return false,
+                Ok(_) => {}
+            }
+        }
+        false
+    }
+
+    fn send_motion(&mut self, action: MotionAction, px: u32, py: u32) -> bool {
+        let cmd = format_emu_console_touch_line(
+            action,
+            px,
+            py,
+            self.screen_width,
+            self.screen_height,
+        );
+        self.send_command(&cmd)
+    }
+}
+
+fn run_persistent_adb_worker(
+    adb_path: PathBuf,
+    serial: String,
+    screen_size: Option<(u32, u32)>,
+    state: Arc<PersistentQueueState>,
+) {
     let mut writer_opt: Option<BufWriter<ChildStdin>> = None;
     let mut evdev_probed: Option<Option<EvdevTouchDevice>> = None;
+    let mut emu_console_probed: Option<Option<EmulatorConsoleClient>> = None;
 
     let kill_active_child = |state: &PersistentQueueState| {
         if let Ok(mut child_guard) = state.active_child.lock() {
@@ -462,6 +617,33 @@ fn run_persistent_adb_worker(adb_path: PathBuf, serial: String, state: Arc<Persi
         let Some(item) = item else {
             continue;
         };
+
+        // Fast-path 1: Android Emulator Console TCP direct VirtIO touch injection
+        // (zero Java forks, works on non-root Play Store AVDs).
+        if emu_console_probed.is_none() {
+            let client = parse_emulator_console_port(&serial).and_then(|port| {
+                let (w, h) = screen_size.unwrap_or((1080, 1920));
+                EmulatorConsoleClient::connect(port, w, h)
+            });
+            emu_console_probed = Some(client);
+        }
+
+        if let Some(Some(console)) = emu_console_probed.as_mut() {
+            if let Some((action, x, y)) = parse_motion_line(&item.line) {
+                if console.send_motion(action, x, y) {
+                    continue;
+                }
+                // Connection dropped; fall through to ADB shell fallback.
+                emu_console_probed = Some(None);
+            } else if let Some((x, y)) = parse_tap_line(&item.line) {
+                if console.send_motion(MotionAction::Down, x, y)
+                    && console.send_motion(MotionAction::Up, x, y)
+                {
+                    continue;
+                }
+                emu_console_probed = Some(None);
+            }
+        }
 
         if evdev_probed.is_none() {
             evdev_probed = Some(probe_evdev_touch_device(&adb_path, &serial));
@@ -528,6 +710,7 @@ fn run_persistent_adb_worker(adb_path: PathBuf, serial: String, state: Arc<Persi
 pub struct PersistentAdbShellDispatcher {
     adb_path: PathBuf,
     serial: String,
+    screen_size: Option<(u32, u32)>,
     dry_run: bool,
     state: Arc<PersistentQueueState>,
     worker: Mutex<Option<JoinHandle<()>>>,
@@ -539,6 +722,7 @@ impl PersistentAdbShellDispatcher {
         Self {
             adb_path: adb_path.into(),
             serial: serial.into(),
+            screen_size: None,
             dry_run: false,
             state: Arc::new(PersistentQueueState {
                 inner: Mutex::new(PersistentQueueInner::default()),
@@ -547,6 +731,14 @@ impl PersistentAdbShellDispatcher {
             }),
             worker: Mutex::new(None),
         }
+    }
+
+    /// Sets the target guest screen dimensions in pixels for direct Emulator Console touch scaling.
+    pub fn with_screen_size(mut self, width: u32, height: u32) -> Self {
+        if width > 0 && height > 0 {
+            self.screen_size = Some((width, height));
+        }
+        self
     }
 
     /// Enables or disables dry-run mode (no subprocess spawned).
@@ -560,10 +752,11 @@ impl PersistentAdbShellDispatcher {
         if worker_guard.is_none() {
             let adb_path = self.adb_path.clone();
             let serial = self.serial.clone();
+            let screen_size = self.screen_size;
             let state = Arc::clone(&self.state);
             let handle = thread::Builder::new()
                 .name("androplay-adb-input".to_string())
-                .spawn(move || run_persistent_adb_worker(adb_path, serial, state))?;
+                .spawn(move || run_persistent_adb_worker(adb_path, serial, screen_size, state))?;
             *worker_guard = Some(handle);
         }
         Ok(())
