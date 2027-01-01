@@ -2643,6 +2643,14 @@ fn render_settings_device(state: &AppState, ui: &mut Ui, draft: &mut InstanceCon
                             draft.boot_iso_path = Some(path.display().to_string());
                         }
                     }
+                    if draft.boot_iso_path.is_some()
+                        && ui
+                            .button("Eject ISO")
+                            .on_hover_text("Detach installer ISO so QEMU boots from the installed QCOW2 disk")
+                            .clicked()
+                    {
+                        draft.boot_iso_path = None;
+                    }
                 });
                 ui.end_row();
             }

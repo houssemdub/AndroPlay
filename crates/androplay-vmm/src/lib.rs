@@ -129,7 +129,7 @@ mod tests {
         assert!(plan
             .args
             .windows(2)
-            .any(|w| w == ["-device", "virtio-gpu-gl-pci,xres=1080,yres=1920"]));
+            .any(|w| w == ["-device", "virtio-vga-gl,xres=1080,yres=1920"]));
         assert!(plan
             .args
             .windows(2)
@@ -333,7 +333,7 @@ mod tests {
             .iter()
             .any(|(k, v)| k == "ANDROID_EMU_ENABLE_VULKAN" && v == "0"));
 
-        // QEMU WHPX includes virtio-gpu-gl-pci when Vulkan/VirtioGpu is enabled.
+        // QEMU WHPX includes virtio-vga-gl when Vulkan/VirtioGpu is enabled.
         instance.backend = BackendKind::QemuWhpx;
         instance.graphics.angle_backend = AngleBackend::Auto;
         instance.graphics.vulkan_enabled = true;
@@ -341,7 +341,7 @@ mod tests {
         assert!(qemu_plan
             .args
             .windows(2)
-            .any(|w| w[0] == "-device" && w[1].starts_with("virtio-gpu-gl-pci")));
+            .any(|w| w[0] == "-device" && w[1].starts_with("virtio-vga-gl")));
         assert!(qemu_plan.notes.iter().any(|n| n.contains("adapter #1")));
     }
 

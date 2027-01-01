@@ -302,6 +302,7 @@ impl InstanceManager {
             let fps_cap = instance.fps_cap;
             let vsync = instance.vsync;
             let graphics = instance.graphics.clone();
+            let qemu_adb_endpoint = allocated_adb_port.map(|p| format!("127.0.0.1:{p}"));
             let _ = std::thread::Builder::new()
                 .name("androplay-boot-tune".to_string())
                 .spawn(move || {
@@ -311,8 +312,18 @@ impl InstanceManager {
                         if !flag_net.load(Ordering::Acquire) {
                             break;
                         }
+                        if let Some(ref endpoint) = qemu_adb_endpoint {
+                            let _ = adb.run_adb(&["connect", endpoint]);
+                        }
                         if let Ok(devices) = adb.devices() {
-                            if let Some(dev) = devices.into_iter().find(|d| d.state == "device") {
+                            let target_dev = if let Some(ref endpoint) = qemu_adb_endpoint {
+                                devices
+                                    .into_iter()
+                                    .find(|d| d.state == "device" && &d.serial == endpoint)
+                            } else {
+                                devices.into_iter().find(|d| d.state == "device")
+                            };
+                            if let Some(dev) = target_dev {
                                 if !adb.is_boot_completed(&dev.serial) {
                                     continue;
                                 }
@@ -1040,8 +1051,10 @@ fn build_qemu_whpx_plan_with_ports(
     ];
 
     if gl_gpu {
+        // Use `virtio-vga-gl` (not `virtio-gpu-gl-pci`) so SeaBIOS/GRUB has a VGA framebuffer
+        // before handing off to VirGL hardware-accelerated OpenGL ES 3.2 in BlissOS/Android-x86.
         args.push("-device".to_string());
-        args.push(format!("virtio-gpu-gl-pci,xres={render_w},yres={render_h}"));
+        args.push(format!("virtio-vga-gl,xres={render_w},yres={render_h}"));
     }
 
     if let Some(iso) = instance
