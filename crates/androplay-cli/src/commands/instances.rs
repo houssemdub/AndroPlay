@@ -338,3 +338,58 @@ pub(crate) fn cmd_create_bridge(name: &str) -> Result<()> {
     println!("Bridge adapter ready: {created}");
     Ok(())
 }
+
+pub(crate) fn cmd_setup_blissos(config_path: &Path, args: &SetupBlissosArgs) -> Result<()> {
+    let provisioned = androplay_bootstrap::provision_blissos_instance(
+        &args.name,
+        args.disk_gb,
+        args.iso_url.as_deref(),
+        |progress| match progress {
+            androplay_bootstrap::ProvisionProgress::Stage(msg) => println!("{msg}"),
+            androplay_bootstrap::ProvisionProgress::Downloading {
+                filename,
+                downloaded_bytes,
+                total_bytes,
+            } => {
+                let dl_mb = downloaded_bytes as f64 / (1024.0 * 1024.0);
+                if let Some(total) = total_bytes {
+                    let tot_mb = total as f64 / (1024.0 * 1024.0);
+                    let pct = (downloaded_bytes as f64 / total.max(1) as f64) * 100.0;
+                    println!("Downloading {filename}: {dl_mb:.1} / {tot_mb:.1} MB ({pct:.0}%)");
+                } else {
+                    println!("Downloading {filename}: {dl_mb:.1} MB");
+                }
+            }
+            androplay_bootstrap::ProvisionProgress::Verifying(filename) => {
+                println!("Verifying SHA-256 checksum for {filename}...");
+            }
+        },
+    )?;
+
+    let mut config = AppConfig::load_or_default(config_path)?;
+    let name = provisioned.instance.name.clone();
+    if let Some(slot) = config
+        .instances
+        .iter_mut()
+        .find(|i| i.name.eq_ignore_ascii_case(&name))
+    {
+        *slot = provisioned.instance.clone();
+    } else {
+        config.instances.push(provisioned.instance.clone());
+    }
+    config.save(config_path)?;
+
+    println!(
+        "BlissOS instance '{}' is ready! Disk: {} | ISO: {} ({})",
+        name,
+        provisioned.disk_path.display(),
+        provisioned.iso_path.display(),
+        if provisioned.downloaded_iso {
+            "downloaded & verified"
+        } else {
+            "reused from cache"
+        }
+    );
+    println!("Launch via `androplay-cli start \"{name}\"` or AndroPlay UI.");
+    Ok(())
+}

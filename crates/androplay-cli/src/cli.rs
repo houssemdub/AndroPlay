@@ -101,6 +101,8 @@ pub enum Commands {
         #[arg(long, default_value = "AndroPlay-TAP")]
         name: String,
     },
+    /// Autonomously install QEMU (if missing), download & verify BlissOS 16 GApps ISO, create QCOW2 disk, and register a ready-to-launch instance.
+    SetupBlissos(SetupBlissosArgs),
 }
 
 /// Arguments for the `probe` subcommand.
@@ -182,6 +184,20 @@ pub struct OptimizeAppArgs {
     /// Optional ADB device serial.
     #[arg(long)]
     pub serial: Option<String>,
+}
+
+/// Arguments for the `setup-blissos` subcommand.
+#[derive(Debug, Args)]
+pub struct SetupBlissosArgs {
+    /// Display name for the created BlissOS instance.
+    #[arg(long, default_value = "BlissOS 16")]
+    pub name: String,
+    /// Sparse QCOW2 virtual disk size in gigabytes (8..=512).
+    #[arg(long, default_value_t = 64)]
+    pub disk_gb: u32,
+    /// Optional explicit HTTPS URL to a BlissOS / Android-x86 `.iso` (auto-discovers latest BlissOS 16 GApps if omitted).
+    #[arg(long)]
+    pub iso_url: Option<String>,
 }
 
 /// Arguments for the `install-apk` subcommand.

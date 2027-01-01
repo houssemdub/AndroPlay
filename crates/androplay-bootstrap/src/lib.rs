@@ -8,8 +8,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use androplay_core::InstanceConfig;
+pub mod blissos;
 pub mod error;
 
+pub use blissos::{
+    create_blank_qcow2, download_blissos_iso, extract_iso_filename, fetch_latest_blissos_release,
+    find_qemu_img_exe, parse_blissos_rss, parse_sha256_hex, provision_blissos_instance,
+    BlissOsRelease, ProvisionProgress, ProvisionedBlissOs, BLISSOS_RSS_URL,
+};
 pub use error::{BootstrapError, Result};
 
 use error::ResultExt;

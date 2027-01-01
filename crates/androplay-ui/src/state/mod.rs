@@ -20,7 +20,8 @@ use androplay_adb::{
     save_avd_snapshot, AdbClient, AdbDevice, GfxFrameStats, SnapshotInfo,
 };
 use androplay_bootstrap::{
-    clone_avd_data, create_avd_if_missing, install_qemu_via_winget, sanitize_avd_name,
+    clone_avd_data, create_avd_if_missing, install_qemu_via_winget, provision_blissos_instance,
+    sanitize_avd_name, ProvisionProgress, ProvisionedBlissOs,
 };
 use androplay_core::{
     delete_saved_accounts_file, format_duration_hms, AppConfig, AppearanceMode, BackendKind,
@@ -247,6 +248,16 @@ pub enum UpdateCheckState {
     Error(String),
 }
 
+/// Events emitted by the background autonomous BlissOS provisioner thread.
+pub enum BlissOsProvisionEvent {
+    /// Incremental stage, download, or checksum progress update.
+    Progress(ProvisionProgress),
+    /// Provisioning completed with a ready-to-launch `InstanceConfig`.
+    Completed(Box<ProvisionedBlissOs>),
+    /// Provisioning failed with an error message.
+    Failed(String),
+}
+
 /// Events emitted by the background update downloader and verifier thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateDownloadEvent {
@@ -372,6 +383,8 @@ pub struct AppState {
     pub keymapper_engine: Option<KeymapperEngine>,
     /// Channel receiving completion status for background `winget` QEMU install.
     pub qemu_install_rx: Option<Receiver<Result<String, String>>>,
+    /// Channel receiving background autonomous BlissOS provisioning events.
+    pub blissos_provision_rx: Option<Receiver<BlissOsProvisionEvent>>,
     /// Latest parsed frame-timing telemetry from `adb shell dumpsys gfxinfo`.
     pub gfx_stats: Option<GfxFrameStats>,
     /// Target Android package name for `dumpsys gfxinfo` frame-time sampling.
@@ -629,6 +642,7 @@ impl AppState {
             total_ram_gb,
             keymapper_engine: None,
             qemu_install_rx: None,
+            blissos_provision_rx: None,
             gfx_stats: None,
             gfx_stats_package: "com.xq.archeroii".to_string(),
             gfx_stats_rx: None,

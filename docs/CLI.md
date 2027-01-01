@@ -125,6 +125,13 @@ androplay-cli.exe update install --yes
 
 ### `create-bridge`
 Creates a Windows TAP network bridge adapter (installing OpenVPN TAP-Windows via `winget` if `tapctl.exe` is not yet present).
+
+### `setup-blissos`
+Autonomously installs QEMU (if missing), discovers and downloads the latest official BlissOS 16 x86_64 GApps `.iso` with SHA-256 verification, creates a sparse QCOW2 virtual disk, and saves a ready-to-launch `QemuWhpx` instance to `config.toml`.
+```powershell
+androplay-cli.exe setup-blissos
+androplay-cli.exe setup-blissos --name "BlissOS Gaming" --disk-gb 64
+```
 ```powershell
 androplay-cli.exe create-bridge
 androplay-cli.exe create-bridge --name "AndroPlay-TAP"

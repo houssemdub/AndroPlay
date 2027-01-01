@@ -35,6 +35,7 @@ pub fn dispatch(command: Commands, config_path: &Path) -> Result<()> {
         Commands::Store { action } => store::cmd_store(&action),
         Commands::Update { action } => update::cmd_update(action),
         Commands::CreateBridge { name } => instances::cmd_create_bridge(&name),
+        Commands::SetupBlissos(args) => instances::cmd_setup_blissos(config_path, &args),
     }
 }
 

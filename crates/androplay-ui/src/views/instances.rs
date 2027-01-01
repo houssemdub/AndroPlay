@@ -137,6 +137,10 @@ fn render_instances_header(state: &mut AppState, ui: &mut Ui) {
                     state.add_instance(preset_landscape_16_9(name));
                     ui.close_menu();
                 }
+                if ui.button("Auto-Setup BlissOS (Download & Create)").clicked() {
+                    state.start_blissos_auto_setup();
+                    ui.close_menu();
+                }
                 if ui.button("Bliss QEMU").clicked() {
                     let name = format!("Bliss QEMU {}", state.config.instances.len() + 1);
                     state.add_instance(preset_bliss_qemu(name));
@@ -245,7 +249,11 @@ fn render_empty_instances_state(state: &mut AppState, ui: &mut Ui) {
                         if ui.button("Landscape 16:9").clicked() {
                             state.add_instance(preset_landscape_16_9("Landscape 16:9"));
                         }
-                        if ui.button("Bliss QEMU").clicked() {
+                        if ui.button("Auto-Setup BlissOS (Download & Create)").clicked() {
+                    state.start_blissos_auto_setup();
+                    ui.close_menu();
+                }
+                if ui.button("Bliss QEMU").clicked() {
                             state.add_instance(preset_bliss_qemu("Bliss QEMU"));
                         }
                         if ui.button("Import fleet...").clicked() {

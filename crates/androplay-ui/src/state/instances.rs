@@ -400,4 +400,49 @@ impl AppState {
             })
             .ok();
     }
+
+    /// Autonomously installs QEMU (if absent), downloads & verifies the latest official
+    /// BlissOS 16 GApps ISO, creates a 64 GB sparse QCOW2 disk, and adds the instance.
+    pub fn start_blissos_auto_setup(&mut self) {
+        if self.blissos_provision_rx.is_some() {
+            self.notify(
+                StatusLevel::Info,
+                "BlissOS auto-setup is already running in background...",
+            );
+            return;
+        }
+        let name = if self
+            .config
+            .instances
+            .iter()
+            .any(|i| i.name.eq_ignore_ascii_case("BlissOS 16"))
+        {
+            format!("BlissOS 16 ({})", self.config.instances.len() + 1)
+        } else {
+            "BlissOS 16".to_string()
+        };
+        let (tx, rx) = mpsc::channel();
+        self.blissos_provision_rx = Some(rx);
+        self.notify(
+            StatusLevel::Info,
+            format!("Starting autonomous BlissOS setup for '{name}'..."),
+        );
+        std::thread::Builder::new()
+            .name("androplay-blissos-setup".to_string())
+            .spawn(move || {
+                let progress_tx = tx.clone();
+                let res = provision_blissos_instance(&name, 64, None, move |ev| {
+                    let _ = progress_tx.send(BlissOsProvisionEvent::Progress(ev));
+                });
+                match res {
+                    Ok(provisioned) => {
+                        let _ = tx.send(BlissOsProvisionEvent::Completed(Box::new(provisioned)));
+                    }
+                    Err(err) => {
+                        let _ = tx.send(BlissOsProvisionEvent::Failed(err.to_string()));
+                    }
+                }
+            })
+            .ok();
+    }
 }

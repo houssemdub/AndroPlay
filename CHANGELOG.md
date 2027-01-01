@@ -5,6 +5,9 @@ All notable changes to **AndroPlay** are documented in this file.
 ## [Unreleased] — Updated 2027-01-01
 
 ### Added (`2027-01-01`)
+- **Autonomous BlissOS 1-Click Provisioner (`androplay-bootstrap`, `androplay-ui`, `androplay-cli`)**:
+  - Added `provision_blissos_instance`, `fetch_latest_blissos_release`, `download_blissos_iso` (with live streaming progress + SHA-256 verification), and `create_blank_qcow2`.
+  - Wired **New instance + -> Auto-Setup BlissOS (Download & Create)** in the desktop UI and `androplay-cli setup-blissos [--name ...] [--disk-gb 64] [--iso-url ...]` to autonomously install QEMU (if absent), download/verify the official BlissOS 16 GApps ISO, create a 64 GB sparse QCOW2 disk, and register a ready-to-boot `QemuWhpx` instance.
 - **`androplay-cli bench <package> [--seconds N] [--serial S] [--json]`**: samples in-game frame pacing (jank %, p50/p90/p95/p99) via `dumpsys gfxinfo` and prints a verdict.
 - **`androplay-cli optimize-app <package> [--serial S]`** & **Optimize game (AOT)** UI button (`androplay-adb`, `androplay-ui`, `androplay-cli`): runs `cmd package compile -m speed-profile -f <pkg>` to eliminate in-game DEX/JIT stutter.
 - **Zero-Fork Emulator Console Touch Fast-Path (`androplay-input`)**: `PersistentAdbShellDispatcher` now auto-connects to `127.0.0.1:<port>` for `emulator-<port>` serials (via `.emulator_console_auth_token`) and streams `event send EV_ABS:...` directly into QEMU VirtIO multitouch on non-root Play Store AVDs, falling back to `evdev` and `adb shell input`.

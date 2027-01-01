@@ -158,6 +158,70 @@ impl AppState {
             }
         }
 
+        if self.blissos_provision_rx.is_some() {
+            while let Some(rx) = self.blissos_provision_rx.as_ref() {
+                match rx.try_recv() {
+                    Ok(BlissOsProvisionEvent::Progress(prog)) => {
+                        let msg = match prog {
+                            ProvisionProgress::Stage(s) => s,
+                            ProvisionProgress::Downloading {
+                                filename,
+                                downloaded_bytes,
+                                total_bytes,
+                            } => {
+                                let dl_mb = downloaded_bytes as f64 / (1024.0 * 1024.0);
+                                if let Some(total) = total_bytes {
+                                    let tot_mb = total as f64 / (1024.0 * 1024.0);
+                                    let pct = (downloaded_bytes as f64 / total.max(1) as f64) * 100.0;
+                                    format!("Downloading {filename}: {dl_mb:.0}/{tot_mb:.0} MB ({pct:.0}%)")
+                                } else {
+                                    format!("Downloading {filename}: {dl_mb:.0} MB")
+                                }
+                            }
+                            ProvisionProgress::Verifying(f) => {
+                                format!("Verifying SHA-256 for {f}...")
+                            }
+                        };
+                        self.status_banner = Some((StatusLevel::Info, msg));
+                        ctx.request_repaint_after(Duration::from_millis(100));
+                    }
+                    Ok(BlissOsProvisionEvent::Completed(provisioned)) => {
+                        self.blissos_provision_rx = None;
+                        self.refresh_runtimes_and_devices();
+                        let name = provisioned.instance.name.clone();
+                        self.add_instance(provisioned.instance);
+                        self.notify(
+                            StatusLevel::Success,
+                            format!(
+                                "BlissOS '{name}' is ready (ISO + 64 GB QCOW2 provisioned). Click Start to boot!"
+                            ),
+                        );
+                        break;
+                    }
+                    Ok(BlissOsProvisionEvent::Failed(err)) => {
+                        self.blissos_provision_rx = None;
+                        self.notify(
+                            StatusLevel::Error,
+                            format!("BlissOS auto-setup failed: {err}"),
+                        );
+                        break;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {
+                        ctx.request_repaint_after(Duration::from_millis(200));
+                        break;
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.blissos_provision_rx = None;
+                        self.notify(
+                            StatusLevel::Error,
+                            "BlissOS auto-setup worker disconnected unexpectedly.",
+                        );
+                        break;
+                    }
+                }
+            }
+        }
+
         if let Some(rx) = self.store_fetch_rx.as_ref() {
             match rx.try_recv() {
                 Ok(Ok((entries, warnings))) => {
